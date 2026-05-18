@@ -27,8 +27,8 @@ use clap::Parser;
 use rusqlite::Connection;
 
 use tube_scout_core::db::{
-    open_writable, INSERT_COMPARISON_RESULT, UPDATE_RUN_PROGRESS, UPDATE_RUN_TERMINAL,
-    UPSERT_CHECKPOINT,
+    open_writable, DELETE_CHECKPOINT, INSERT_COMPARISON_RESULT, UPDATE_RUN_PROGRESS,
+    UPDATE_RUN_TERMINAL, UPSERT_CHECKPOINT,
 };
 use tube_scout_core::parquet_io::{load_embeddings, EmbeddingsMatrix};
 use tube_scout_core::types::{ConfidenceLabel, Pair};
@@ -42,6 +42,13 @@ use tube_scout_reuse::tier2::{self, CaptionSegment, SideInputs, Tier2Outcome};
 /// worker binary matches the SQLite schema version it expects before
 /// spawning a long-running analysis (worker-protocol.md §10).
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (sqlite-schema v5)");
+
+/// Default checkpoint commit cadence in pairs. Used both as the clap
+/// `default_value_t` for `--checkpoint-every` and as the fallback when a
+/// caller passes a non-positive value at runtime (research.md §10 —
+/// 1024-pair transactions amortize the SQLite write tax while keeping
+/// the recovery window bounded).
+const DEFAULT_CHECKPOINT_EVERY: i64 = 1024;
 
 /// Worker CLI surface. Mirrors `worker-protocol.md §2` one-to-one.
 #[derive(Parser, Debug)]
@@ -89,7 +96,7 @@ struct Args {
     resume_from: Option<i64>,
 
     /// Checkpoint commit cadence (default 1024).
-    #[arg(long, default_value_t = 1024)]
+    #[arg(long, default_value_t = DEFAULT_CHECKPOINT_EVERY)]
     checkpoint_every: i64,
 
     /// Rayon thread count.
@@ -268,7 +275,7 @@ fn run_analyze(args: &Args) -> Result<()> {
         .context("emit initial tier2 progress")?;
 
     let checkpoint_every: usize = if args.checkpoint_every <= 0 {
-        1024
+        DEFAULT_CHECKPOINT_EVERY as usize
     } else {
         args.checkpoint_every as usize
     };
@@ -336,10 +343,15 @@ fn run_analyze(args: &Args) -> Result<()> {
         .context("emit final tier2 progress")?;
 
     // ── Writing phase + terminal UPDATE ────────────────────────────
+    //
+    // `total_pairs_completed` is already persisted because the final
+    // `commit_batch` above wrote it inside its transaction via
+    // `UPDATE_RUN_PROGRESS`. `finalize_run` only flips the terminal
+    // columns and drops the now-redundant checkpoint row.
     emitter
         .emit(Phase::Writing, 0, 0)
         .context("emit writing progress")?;
-    finalize_run(&conn, &args.run_id, total_pairs_completed)
+    finalize_run(&mut conn, &args.run_id)
         .context("finalize reuse_runs row")?;
 
     // ── Done summary ───────────────────────────────────────────────
@@ -391,11 +403,7 @@ fn commit_batch(
         for (pair, outcome) in batch.iter() {
             let span_json = serde_json::to_string(&outcome.spans)
                 .context("serialize span_info_json")?;
-            let confidence_str = match outcome.confidence {
-                ConfidenceLabel::High => "high",
-                ConfidenceLabel::Medium => "medium",
-                ConfidenceLabel::Low => "low",
-            };
+            let confidence_str = outcome.confidence.as_str();
             // tier1_cosine_score / tier1_fp_hamming are recomputed
             // inside tier1::run but the value is not propagated out
             // today — leave them NULL until T060 plumbs the scores
@@ -435,26 +443,46 @@ fn commit_batch(
     Ok(())
 }
 
-/// Write the terminal `success` row on `reuse_runs`.
+/// Write the terminal `success` row on `reuse_runs` and drop the
+/// resume checkpoint.
 ///
 /// `reuse_runs.total_pairs_completed` is already up-to-date because the
 /// final `commit_batch` (or the last full-cadence one) wrote it inside
 /// the same transaction as the comparison_results rows. The terminal
 /// UPDATE only flips status / resumable / worker_exit_code and stamps
-/// `ended_at` — see sqlite-schema.md §5.4.
-fn finalize_run(conn: &Connection, run_id: &str, _total_completed: u64) -> Result<()> {
-    let mut stmt = conn
-        .prepare_cached(UPDATE_RUN_TERMINAL)
-        .context("prepare UPDATE_RUN_TERMINAL")?;
-    // (status, reason, resumable, worker_exit_code, run_id)
-    stmt.execute(rusqlite::params![
-        "success",
-        rusqlite::types::Null,
-        0_i64,
-        0_i64,
-        run_id,
-    ])
-    .context("UPDATE reuse_runs terminal row")?;
+/// `ended_at` — see sqlite-schema.md §5.4. Per the same section the
+/// `reuse_checkpoints` row is also removed on a successful run
+/// ("checkpoint 삭제 (정상 종료 시 보존 불필요)"). Both writes go inside
+/// a single transaction so a crash between them cannot leave a
+/// successful run with a stale checkpoint that would lure a future
+/// resume attempt into reprocessing already-committed pairs.
+fn finalize_run(conn: &mut Connection, run_id: &str) -> Result<()> {
+    let tx = conn
+        .transaction()
+        .context("begin finalize_run transaction")?;
+    {
+        let mut update_stmt = tx
+            .prepare_cached(UPDATE_RUN_TERMINAL)
+            .context("prepare UPDATE_RUN_TERMINAL")?;
+        // (status, reason, resumable, worker_exit_code, run_id)
+        update_stmt
+            .execute(rusqlite::params![
+                "success",
+                rusqlite::types::Null,
+                0_i64,
+                0_i64,
+                run_id,
+            ])
+            .context("UPDATE reuse_runs terminal row")?;
+
+        let mut delete_stmt = tx
+            .prepare_cached(DELETE_CHECKPOINT)
+            .context("prepare DELETE_CHECKPOINT")?;
+        delete_stmt
+            .execute(rusqlite::params![run_id])
+            .context("DELETE reuse_checkpoints row on success")?;
+    }
+    tx.commit().context("commit finalize_run transaction")?;
     Ok(())
 }
 
@@ -516,9 +544,23 @@ fn load_captions_for_pool(
                 Ok(s) => s,
                 Err(_) => continue,
             };
-            if let Ok(parsed) = serde_json::from_str::<Vec<CaptionSegment>>(&raw) {
-                out.insert(vid.clone(), parsed);
-                break;
+            // Boundary rule (Constitution §3.2.1): this is filesystem
+            // I/O, so a missing file is silent (handled by `.exists()`
+            // above) but a present-but-malformed file gets an explicit
+            // stderr warning. Without it an operator with a corrupt
+            // transcript would see a silently smaller candidate set
+            // and have no breadcrumb to investigate.
+            match serde_json::from_str::<Vec<CaptionSegment>>(&raw) {
+                Ok(parsed) => {
+                    out.insert(vid.clone(), parsed);
+                    break;
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[tube-scout-worker] WARN: failed to parse captions for {vid} at {}: {err}",
+                        candidate.display()
+                    );
+                }
             }
         }
     }

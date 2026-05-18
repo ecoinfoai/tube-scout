@@ -14,6 +14,8 @@
 //! * [`UPDATE_RUN_PROGRESS`] / [`UPDATE_RUN_TERMINAL`] — progress and
 //!   terminal-state writes on `reuse_runs`.
 //! * [`SELECT_RESUME_FROM`] — read `last_completed_pair_idx` for resume.
+//! * [`DELETE_CHECKPOINT`] — drop the resume row on successful run
+//!   termination (sqlite-schema.md §5.4).
 //!
 //! The test module below is intentionally written against undefined
 //! names; cargo emits unresolved-import / unresolved-name errors which
@@ -103,6 +105,16 @@ pub const SELECT_RESUME_FROM: &str = r#"
 SELECT last_completed_pair_idx
 FROM reuse_checkpoints
 WHERE run_id = ?1
+"#;
+
+/// Drop the resume row for a `run_id` once the worker has reached its
+/// terminal success state (sqlite-schema.md §5.4 — "checkpoint 삭제
+/// (정상 종료 시 보존 불필요)"). Issued inside the same transaction as
+/// the terminal `UPDATE_RUN_TERMINAL` so a crash between the two cannot
+/// leave a successful run with a stale checkpoint row that would lure
+/// a later resume attempt into reprocessing already-committed pairs.
+pub const DELETE_CHECKPOINT: &str = r#"
+DELETE FROM reuse_checkpoints WHERE run_id = ?1
 "#;
 
 #[cfg(test)]

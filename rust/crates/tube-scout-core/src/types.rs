@@ -70,6 +70,21 @@ pub enum ConfidenceLabel {
     Low,
 }
 
+impl ConfidenceLabel {
+    /// Lowercase wire-format string matching `comparison_results.confidence`
+    /// values per data-model.md §"Comparison Result". Mirrors the
+    /// `serde(rename_all = "lowercase")` representation so callers
+    /// writing directly to SQLite (which does not go through serde) get
+    /// byte-identical column values to a JSON round-trip.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ConfidenceLabel::High => "high",
+            ConfidenceLabel::Medium => "medium",
+            ConfidenceLabel::Low => "low",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +203,16 @@ mod tests {
             serde_json::to_string(&ConfidenceLabel::Low).expect("ser low"),
             "\"low\""
         );
+    }
+
+    #[test]
+    fn test_confidence_label_as_str_matches_wire_format() {
+        // Pins the SQLite column-value mapping (comparison_results.confidence)
+        // to the same lowercase strings the serde representation produces.
+        // Any divergence would surface as a silent data-shape regression
+        // for downstream readers (Python orchestrator, audit log).
+        assert_eq!(ConfidenceLabel::High.as_str(), "high");
+        assert_eq!(ConfidenceLabel::Medium.as_str(), "medium");
+        assert_eq!(ConfidenceLabel::Low.as_str(), "low");
     }
 }
