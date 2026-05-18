@@ -12,10 +12,9 @@
 //! emitted as `(i, j)` with `i < j` in row-major lex order — i.e.
 //! `(ids[0], ids[1]), (ids[0], ids[2]), ..., (ids[N-2], ids[N-1])`.
 //!
-//! T036 scope: stub surface + RED unit tests. T038 will implement
-//! `PairIterator::new_full` and `Iterator::next` for full-mode nC2; the
-//! incremental K×N + new-K-nC2 variant arrives later (see spec.md FR-016
-//! and the incremental-mode plan).
+//! Full-mode implementation lives here (T038). The incremental K×N +
+//! new-K-nC2 variant arrives later via a separate constructor (see
+//! spec.md FR-016 and the incremental-mode plan in T053).
 
 use tube_scout_core::types::Pair;
 
@@ -25,7 +24,6 @@ use tube_scout_core::types::Pair;
 /// (`new_full`, future `new_incremental`) rather than a mode enum so each
 /// path can carry its own pre-sorted input invariant without runtime
 /// branching inside `next`.
-#[allow(dead_code)]
 pub struct PairIterator {
     /// Lex-sorted, deduplicated video ids. `next` indexes into this slice.
     sorted_ids: Vec<String>,
@@ -38,10 +36,13 @@ pub struct PairIterator {
 impl PairIterator {
     /// Build an iterator yielding every full-mode nC2 pair over `video_ids`.
     ///
-    /// Caller may pass `video_ids` in any order; the constructor must take
-    /// ownership of a sorted, deduplicated copy so that two builds with the
-    /// same input set yield byte-identical pair sequences regardless of
-    /// caller-side ordering.
+    /// Caller may pass `video_ids` in any order; the constructor takes a
+    /// sorted, deduplicated copy so that two builds with the same input
+    /// set yield byte-identical pair sequences regardless of caller-side
+    /// ordering. This is the determinism contract pinned by
+    /// `specs/019-reuse-rust-worker/contracts/worker-protocol.md` §7
+    /// ("Pair iterator 결정성", NON-NEGOTIABLE) — the orchestrator's
+    /// `--resume-from <pair_idx>` flow relies on a stable order.
     ///
     /// Args:
     ///     video_ids: department video pool. May be unsorted; duplicates
@@ -50,9 +51,40 @@ impl PairIterator {
     /// Returns:
     ///     A `PairIterator` whose `Iterator` impl yields `N*(N-1)/2`
     ///     pairs, each satisfying `a < b`, in lex-tuple ascending order.
-    #[allow(unused_variables)]
+    ///     `N = 0` or `N = 1` is accepted and yields zero pairs.
     pub fn new_full(video_ids: &[String]) -> Self {
-        unimplemented!("T038 will implement PairIterator::new_full");
+        let mut sorted_ids: Vec<String> = video_ids.to_vec();
+        sorted_ids.sort();
+        sorted_ids.dedup();
+        PairIterator {
+            sorted_ids,
+            i: 0,
+            j: 1,
+        }
+    }
+
+    /// Remaining pair count for the current iterator state.
+    ///
+    /// Used by both `Iterator::size_hint` (for downstream ETA) and as an
+    /// internal helper. For an iterator that has yielded `k` pairs out of
+    /// `total = N*(N-1)/2`, this returns `total - k`.
+    fn remaining(&self) -> usize {
+        let n = self.sorted_ids.len();
+        if n < 2 || self.i >= n {
+            return 0;
+        }
+        // Pairs left in the current row `i`: ids at index j..n.
+        let in_row = n.saturating_sub(self.j);
+        // Pairs left in the rows strictly after `i`: sum_{r=i+1..n-1}(n-1-r)
+        //   = sum_{m=1..n-2-i} m = (n - 1 - i) * (n - 2 - i) / 2.
+        let after_rows = if self.i + 1 < n {
+            let k = n - 1 - self.i; // number of rows strictly after `i`
+            // After-row count = (n-2-i)*(n-1-i)/2 = k*(k-1)/2.
+            k * (k - 1) / 2
+        } else {
+            0
+        };
+        in_row + after_rows
     }
 }
 
@@ -60,7 +92,32 @@ impl Iterator for PairIterator {
     type Item = Pair;
 
     fn next(&mut self) -> Option<Self::Item> {
-        unimplemented!("T038 will implement Iterator::next for PairIterator");
+        let n = self.sorted_ids.len();
+        if n < 2 {
+            return None;
+        }
+        // Advance to the next valid (i, j) with i < j < n. If the inner
+        // index has walked past the end of the row, drop to the next row
+        // with j = i + 1.
+        while self.i < n - 1 && self.j >= n {
+            self.i += 1;
+            self.j = self.i + 1;
+        }
+        if self.i >= n - 1 {
+            return None;
+        }
+        let a = self.sorted_ids[self.i].clone();
+        let b = self.sorted_ids[self.j].clone();
+        self.j += 1;
+        // After the post-sort invariant `a < b` holds structurally;
+        // `Pair::new` re-normalizes defensively and documents the
+        // contract at the type boundary (Constitution §3.2.1).
+        Some(Pair::new(a, b))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.remaining();
+        (remaining, Some(remaining))
     }
 }
 
