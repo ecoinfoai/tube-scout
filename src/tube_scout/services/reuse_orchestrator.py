@@ -135,6 +135,7 @@ def run_analyze(
     isatty: bool | None = None,
     now: datetime | None = None,
     run_id: str | None = None,
+    threads: int | None = None,
 ) -> RunOutcome:
     """Spawn the Rust worker, stream progress, finalize, return the outcome.
 
@@ -337,6 +338,7 @@ def run_analyze(
         run_id=resolved_run_id,
         input=input,
         resume_from=resume_from,
+        threads=threads,
     )
     _logger.info(
         "reuse_orchestrator: spawning worker run_id=%s department=%s mode=%s",
@@ -459,6 +461,7 @@ def _build_worker_argv(
     run_id: str,
     input: AnalysisInput,
     resume_from: int | None = None,
+    threads: int | None = None,
 ) -> list[str]:
     """Build the worker argv from the IPC contract.
 
@@ -470,6 +473,8 @@ def _build_worker_argv(
         input: Operator-supplied :class:`AnalysisInput`.
         resume_from: Pair index from ``reuse_checkpoints`` to resume
             past. ``None`` means a fresh run.
+        threads: Operator-supplied rayon thread count override (T074 /
+            FR-019). ``None`` lets the worker pick its own default.
 
     Returns:
         argv list ready for :func:`subprocess.Popen`. ``--progress-format``
@@ -501,6 +506,8 @@ def _build_worker_argv(
         argv.append("--no-new-pair-nc2")
     if resume_from is not None and resume_from >= 0:
         argv.extend(["--resume-from", str(resume_from)])
+    if threads is not None:
+        argv.extend(["--threads", str(threads)])
     return argv
 
 
