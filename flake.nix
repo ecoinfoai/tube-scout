@@ -203,6 +203,64 @@
           '';
         };
 
+        # Standalone Rust worker binary derivation (spec 019 T008).
+        # Built with `nix build .#tube-scout-worker`. Used by Python
+        # orchestrator via `subprocess.Popen([./bin/tube-scout-worker, ...])`.
+        # MUST NOT pull CUDA into the closure (research.md §5) — the worker
+        # is CPU-only and links system openblas via `openblas-system`
+        # feature on ndarray-linalg.
+        packages.tube-scout-worker = pkgs.rustPlatform.buildRustPackage {
+          pname = "tube-scout-worker";
+          version = "0.1.0";
+
+          # Limit the source to ./rust so changes to Python sources do not
+          # invalidate the Rust build cache. The workspace lockfile must be
+          # checked in (`rust/Cargo.lock`) — see `cargoLock` below.
+          src = ./rust;
+
+          # `cargoLock.lockFile` is preferred over `cargoHash` when the
+          # lockfile lives in-repo: it does not require a vendored-tarball
+          # hash re-computation on every dependency bump. Network access
+          # during fixed-output dependency fetch is controlled by Nix.
+          cargoLock = {
+            lockFile = ./rust/Cargo.lock;
+          };
+
+          # Build only the worker binary; the core crate is a lib pulled
+          # in transitively.
+          cargoBuildFlags = [ "--bin" "tube-scout-worker" ];
+
+          # ndarray-linalg["openblas-system"] links against system openblas.
+          # rusqlite uses bundled by default; we still expose system sqlite
+          # for parity with devShells.rust and future `bundled-sqlite` =
+          # off opt-ins.
+          # openssl: transitive build-time dep via openblas-build → ureq
+          # → native-tls. With `openblas-system` the download path is dead
+          # at runtime but openssl-sys still compiles.
+          nativeBuildInputs = [
+            pkgs.pkg-config
+          ];
+          buildInputs = [
+            pkgs.openblas
+            pkgs.sqlite
+            pkgs.chromaprint
+            pkgs.openssl
+          ];
+
+          # `cargo test` runs in the buildRustPackage `checkPhase`; the
+          # spec 019 contract tests need SQLite/chromaprint at runtime
+          # which are already in buildInputs. Disable until T010+ wire up
+          # the real test surface (current stub has no tests).
+          doCheck = false;
+
+          meta = with pkgs.lib; {
+            description = "tube-scout content-reuse analysis worker (Rust)";
+            license = licenses.mit;
+            mainProgram = "tube-scout-worker";
+            platforms = platforms.linux;
+          };
+        };
+
         # Rust-only shell: minimal closure for working inside ./rust
         # without pulling the full Python toolchain. Used by spec 019
         # CI lanes and contributors who only edit the Rust worker.
@@ -216,10 +274,15 @@
             pkgs.openblas
             pkgs.sqlite
             pkgs.chromaprint
+            # openssl: transitive dep of openblas-build (via ureq/native-tls).
+            # With `openblas-system` feature we link against the system
+            # openblas, so the download path is dead — but cargo still
+            # compiles openssl-sys at build time. spec 019 T008.
+            pkgs.openssl
           ];
 
           shellHook = ''
-            export PKG_CONFIG_PATH="${pkgs.openblas}/lib/pkgconfig:''${PKG_CONFIG_PATH}"
+            export PKG_CONFIG_PATH="${pkgs.openblas}/lib/pkgconfig:${pkgs.openssl.dev}/lib/pkgconfig:''${PKG_CONFIG_PATH}"
           '';
         };
       });
