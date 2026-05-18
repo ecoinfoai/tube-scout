@@ -12,3 +12,4 @@
 pub mod pair_iter;
 pub mod progress;
 pub mod tier1;
+pub mod tier2;
