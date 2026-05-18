@@ -20,7 +20,9 @@ The helpers exposed here cover the four reads the orchestrator performs:
 * :func:`fetch_checkpoint` — resume-point reader for
   ``reuse_checkpoints``.
 * :func:`list_new_videos` — incremental-mode helper returning videos
-  ingested at or after the supplied cutoff timestamp.
+  ingested at or after the supplied cutoff timestamp. Validates the
+  ISO-8601 ``since_ts`` at the boundary and raises ``ValueError`` on a
+  malformed value (Constitution §3.2.1).
 
 References:
     specs/019-reuse-rust-worker/contracts/sqlite-schema.md §4.2, §5.1,
@@ -34,6 +36,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 from tube_scout.models.reuse import ReportRow, ReuseRun
@@ -316,16 +319,34 @@ def list_new_videos(
     surface stays consistent with the minimal v4 schema seeded in
     ``tests/unit/test_reuse_db.py``.
 
+    ``since_ts`` is validated at the boundary (Constitution §3.2.1):
+    the value must parse via :meth:`datetime.fromisoformat`, otherwise
+    a :class:`ValueError` is raised before any SQL is issued. This
+    fail-fast guard prevents malformed cutoff strings from silently
+    returning empty lists, which would otherwise look like "no new
+    videos" to the incremental orchestrator.
+
     Args:
         conn: SQLite connection (read-only is fine).
         department: Department alias (accepted but not yet applied —
             see TODO above).
-        since_ts: ISO-8601 cutoff; only videos with
-            ``ingested_at >= since_ts`` are returned.
+        since_ts: ISO-8601 cutoff (``YYYY-MM-DD`` or
+            ``YYYY-MM-DDTHH:MM:SS``); only videos with
+            ``ingested_at >= since_ts`` are returned. Inclusive on the
+            left boundary.
 
     Returns:
         List of ``video_id`` strings sorted lexicographically.
+
+    Raises:
+        ValueError: If ``since_ts`` does not parse as ISO-8601.
     """
+    try:
+        datetime.fromisoformat(since_ts)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Invalid ISO-8601 since timestamp: {since_ts!r}"
+        ) from exc
     # TODO(spec-019 T053+): JOIN channel_metadata once the alias column
     # is wired so department-scoped incremental runs filter correctly.
     del department

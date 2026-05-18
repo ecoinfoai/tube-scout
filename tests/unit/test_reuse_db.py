@@ -542,3 +542,89 @@ def test_list_new_videos_filters_by_ingested_at(v5_db: Path) -> None:
 
     assert "old001" not in new_ids
     assert set(new_ids) >= {"mid002", "new003"}
+
+
+def test_list_new_videos_returns_empty_when_no_videos_after_since(
+    v5_db: Path,
+) -> None:
+    """All videos older than cutoff → empty result (no incremental work)."""
+    _insert_video(
+        v5_db, video_id="old001", title="old1", ingested_at="2026-03-01T00:00:00"
+    )
+    _insert_video(
+        v5_db, video_id="old002", title="old2", ingested_at="2026-03-15T00:00:00"
+    )
+    _insert_video(
+        v5_db, video_id="old003", title="old3", ingested_at="2026-04-01T00:00:00"
+    )
+
+    conn = open_readonly(v5_db)
+    try:
+        new_ids = list_new_videos(
+            conn, department="간호학과", since_ts="2026-05-01T00:00:00"
+        )
+    finally:
+        conn.close()
+    assert new_ids == []
+
+
+def test_list_new_videos_returns_lex_sorted(v5_db: Path) -> None:
+    """Result is sorted lexicographically regardless of insertion order."""
+    # Insert in deliberately scrambled order — the ORDER BY must enforce
+    # lex order so the worker's pair iteration stays deterministic.
+    _insert_video(
+        v5_db, video_id="zzz", title="z", ingested_at="2026-05-15T00:00:00"
+    )
+    _insert_video(
+        v5_db, video_id="aaa", title="a", ingested_at="2026-05-16T00:00:00"
+    )
+    _insert_video(
+        v5_db, video_id="mmm", title="m", ingested_at="2026-05-17T00:00:00"
+    )
+    _insert_video(
+        v5_db, video_id="bbb", title="b", ingested_at="2026-05-18T00:00:00"
+    )
+
+    conn = open_readonly(v5_db)
+    try:
+        new_ids = list_new_videos(
+            conn, department="간호학과", since_ts="2026-05-01T00:00:00"
+        )
+    finally:
+        conn.close()
+    assert new_ids == ["aaa", "bbb", "mmm", "zzz"]
+
+
+def test_list_new_videos_inclusive_boundary(v5_db: Path) -> None:
+    """A video at exactly ``since_ts`` is included (``>=``, not ``>``)."""
+    _insert_video(
+        v5_db,
+        video_id="boundary",
+        title="boundary",
+        ingested_at="2026-05-01T00:00:00",
+    )
+    _insert_video(
+        v5_db,
+        video_id="before",
+        title="before",
+        ingested_at="2026-04-30T23:59:59",
+    )
+
+    conn = open_readonly(v5_db)
+    try:
+        new_ids = list_new_videos(
+            conn, department="간호학과", since_ts="2026-05-01T00:00:00"
+        )
+    finally:
+        conn.close()
+    assert new_ids == ["boundary"]
+
+
+def test_list_new_videos_raises_on_malformed_since_ts(v5_db: Path) -> None:
+    """Malformed ``since_ts`` fails fast at the boundary (§3.2.1)."""
+    conn = open_readonly(v5_db)
+    try:
+        with pytest.raises(ValueError, match="Invalid ISO-8601 since timestamp"):
+            list_new_videos(conn, department="간호학과", since_ts="not a date")
+    finally:
+        conn.close()
