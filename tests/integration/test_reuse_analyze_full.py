@@ -330,12 +330,3 @@ def _find_report_file(root: Path, name: str) -> Path | None:
     """Locate ``name`` anywhere under ``root`` (output dir layout TBD by T044)."""
     matches = sorted(root.rglob(name))
     return matches[0] if matches else None
-
-
-__all__ = [
-    "test_reuse_analyze_full_exit_zero_on_dept_mini",
-    "test_reuse_analyze_full_evaluates_all_ten_pairs_tier1",
-    "test_reuse_analyze_full_reports_duplicate_pair_as_high_confidence",
-    "test_reuse_analyze_full_materializes_report_files",
-    "test_reuse_analyze_full_reuse_runs_row_status_success",
-]

@@ -33,6 +33,7 @@ Schema notes:
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -187,9 +188,10 @@ def _fingerprint_for(video_id: str) -> bytes:
     ``--fp-distance-threshold`` (default 50) and therefore guaranteed to
     pass tier 1 in the integration test.
     """
-    # Treat vid_2 and vid_4 as identical so they collide on hamming.
     bucket = "duplicate" if video_id in DUPLICATE_PAIR else video_id
-    seed = hash(bucket) & 0xFFFFFFFF
+    seed = int.from_bytes(
+        hashlib.sha256(bucket.encode("utf-8")).digest()[:4], "big"
+    )
     raw = bytearray(64)
     for i in range(64):
         raw[i] = (seed >> (i % 24)) & 0xFF
@@ -233,7 +235,9 @@ def _embedding_for(video_id: str) -> list[float]:
 
     # Linear congruential generator keeps the fixture reproducible
     # without relying on numpy / random module state.
-    state = abs(hash(bucket)) & 0xFFFFFFFF
+    state = int.from_bytes(
+        hashlib.sha256(bucket.encode("utf-8")).digest()[:4], "big"
+    )
     out: list[float] = []
     for _ in range(EMBEDDING_DIM):
         state = (state * 1103515245 + 12345) & 0x7FFFFFFF
