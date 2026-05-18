@@ -1,0 +1,124 @@
+// Production types (Pair, RunMeta, ProgressPhase, ConfidenceLabel, ...)
+// are intentionally NOT defined here yet. T025 (GREEN) will add them
+// above this test module. T024 (RED) is the failing-test step.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pair_normalizes_when_a_less_than_b() {
+        let p = Pair::new("aaa".to_string(), "bbb".to_string());
+        assert_eq!(p.a, "aaa");
+        assert_eq!(p.b, "bbb");
+    }
+
+    #[test]
+    fn test_pair_normalizes_when_a_greater_than_b() {
+        let p = Pair::new("zzz".to_string(), "aaa".to_string());
+        assert_eq!(p.a, "aaa");
+        assert_eq!(p.b, "zzz");
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_pair_rejects_equal_ids() {
+        // T025 may panic or return Err. If it returns Err, this test
+        // will be revisited; for the RED signal, the unresolved Pair
+        // name is sufficient.
+        let _ = Pair::new("vid".to_string(), "vid".to_string());
+    }
+
+    #[test]
+    fn test_run_meta_serde_roundtrip_full_mode() {
+        let meta = RunMeta {
+            run_id: "run-2026-05-18-001".to_string(),
+            department: "computer-science".to_string(),
+            mode: "full".to_string(),
+            since_ts: None,
+            cosine_threshold: 0.85,
+            fp_distance_threshold: 12,
+        };
+        let json = serde_json::to_string(&meta).expect("serialize RunMeta");
+        let back: RunMeta = serde_json::from_str(&json).expect("deserialize RunMeta");
+        assert_eq!(back.run_id, meta.run_id);
+        assert_eq!(back.department, meta.department);
+        assert_eq!(back.mode, meta.mode);
+        assert_eq!(back.since_ts, meta.since_ts);
+        assert_eq!(back.cosine_threshold, meta.cosine_threshold);
+        assert_eq!(back.fp_distance_threshold, meta.fp_distance_threshold);
+    }
+
+    #[test]
+    fn test_run_meta_serde_roundtrip_incremental_mode() {
+        let meta = RunMeta {
+            run_id: "run-2026-05-18-002".to_string(),
+            department: "nursing".to_string(),
+            mode: "incremental".to_string(),
+            since_ts: Some("2026-05-10T00:00:00Z".to_string()),
+            cosine_threshold: 0.90,
+            fp_distance_threshold: 8,
+        };
+        let json = serde_json::to_string(&meta).expect("serialize RunMeta");
+        let back: RunMeta = serde_json::from_str(&json).expect("deserialize RunMeta");
+        assert_eq!(back.since_ts, Some("2026-05-10T00:00:00Z".to_string()));
+        assert_eq!(back.mode, "incremental");
+        assert_eq!(back.cosine_threshold, 0.90);
+    }
+
+    #[test]
+    fn test_run_meta_clone_and_debug() {
+        let meta = RunMeta {
+            run_id: "run-x".to_string(),
+            department: "dx".to_string(),
+            mode: "full".to_string(),
+            since_ts: None,
+            cosine_threshold: 0.80,
+            fp_distance_threshold: 10,
+        };
+        let cloned = meta.clone();
+        assert_eq!(cloned.run_id, meta.run_id);
+        let dbg = format!("{:?}", meta);
+        assert!(dbg.contains("run-x"));
+    }
+
+    #[test]
+    fn test_progress_phase_serde_lowercase() {
+        assert_eq!(
+            serde_json::to_string(&ProgressPhase::Init).expect("ser init"),
+            "\"init\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ProgressPhase::Tier1).expect("ser tier1"),
+            "\"tier1\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ProgressPhase::Tier2).expect("ser tier2"),
+            "\"tier2\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ProgressPhase::Writing).expect("ser writing"),
+            "\"writing\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ProgressPhase::Done).expect("ser done"),
+            "\"done\""
+        );
+    }
+
+    #[test]
+    fn test_confidence_label_serde_lowercase() {
+        assert_eq!(
+            serde_json::to_string(&ConfidenceLabel::High).expect("ser high"),
+            "\"high\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ConfidenceLabel::Medium).expect("ser medium"),
+            "\"medium\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ConfidenceLabel::Low).expect("ser low"),
+            "\"low\""
+        );
+    }
+}
