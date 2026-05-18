@@ -16,6 +16,8 @@ module and T047 will register the Typer subcommand.
 
 from __future__ import annotations
 
+import json as _json
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
@@ -848,6 +850,487 @@ def test_since_propagates_to_orchestrator_audit_inputs(tmp_path: Path) -> None:
     )
 
 
+# ─── 7. T065 RED — `reuse status` + `reuse rebuild` action contract ────────
+#
+# cli-commands.md §1.2 (`reuse status`) + §1.3 (`reuse rebuild`).
+# T073 (status) + T072 (rebuild) own the implementation. These tests
+# stay RED until those tasks land:
+#
+# * `status` action does not exist on the Typer app yet → Typer surfaces
+#   ``Usage: …`` + exit 2 instead of the documented run table.
+# * `rebuild` action does not exist on the Typer app yet → same.
+#
+# Both actions are implemented as thin façades; the tests exercise the
+# CLI surface (option parsing, dispatch shape) — not the orchestrator /
+# DB internals, which are covered by T064 (integration) and the
+# `reuse_db.list_runs` unit tests planned in T073.
+
+def _seed_reuse_runs(tmp_path: Path, runs: list[dict[str, object]]) -> Path:
+    """Materialise a minimal v5 reuse.db with operator-supplied rows.
+
+    Schema fields are restricted to what ``reuse status`` needs to read
+    per cli-commands.md §1.2: run_id, department, mode, status,
+    started_at, ended_at, cosine_threshold, fp_distance_threshold,
+    reason, resumable, total_pairs_planned, total_pairs_completed.
+
+    Args:
+        tmp_path: Test-scoped temp directory.
+        runs: Iterable of column dicts. Missing columns default to NULL.
+
+    Returns:
+        Path to the data root containing the seeded department.
+    """
+    department = "nursing"
+    data_root = tmp_path / "data"
+    reuse_dir = data_root / department / "02_analyze" / "reuse"
+    reuse_dir.mkdir(parents=True)
+    db_path = reuse_dir / "reuse.db"
+    (reuse_dir / "embeddings.parquet").write_bytes(b"")
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE schema_version (
+                version    INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );
+            INSERT INTO schema_version (version, applied_at)
+                VALUES (5, datetime('now'));
+            CREATE TABLE reuse_runs (
+                run_id                  TEXT PRIMARY KEY,
+                department              TEXT NOT NULL,
+                mode                    TEXT NOT NULL,
+                since_ts                TEXT,
+                cosine_threshold        REAL NOT NULL,
+                fp_distance_threshold   INTEGER NOT NULL,
+                started_at              TEXT NOT NULL,
+                ended_at                TEXT,
+                status                  TEXT NOT NULL,
+                reason                  TEXT,
+                resumable               INTEGER NOT NULL DEFAULT 0,
+                total_pairs_planned     INTEGER,
+                total_pairs_completed   INTEGER,
+                excluded_videos_count   INTEGER NOT NULL DEFAULT 0,
+                worker_exit_code        INTEGER
+            );
+            """
+        )
+        for run in runs:
+            conn.execute(
+                """
+                INSERT INTO reuse_runs (
+                    run_id, department, mode, since_ts,
+                    cosine_threshold, fp_distance_threshold,
+                    started_at, ended_at, status, reason,
+                    resumable, total_pairs_planned,
+                    total_pairs_completed, excluded_videos_count,
+                    worker_exit_code
+                ) VALUES (
+                    :run_id, :department, :mode, :since_ts,
+                    :cosine_threshold, :fp_distance_threshold,
+                    :started_at, :ended_at, :status, :reason,
+                    :resumable, :total_pairs_planned,
+                    :total_pairs_completed, :excluded_videos_count,
+                    :worker_exit_code
+                )
+                """,
+                {
+                    "since_ts": None,
+                    "ended_at": None,
+                    "reason": None,
+                    "resumable": 0,
+                    "total_pairs_planned": 0,
+                    "total_pairs_completed": 0,
+                    "excluded_videos_count": 0,
+                    "worker_exit_code": None,
+                    **run,
+                },
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return data_root
+
+
+def test_reuse_status_lists_runs_in_table_format(tmp_path: Path) -> None:
+    """``tube-scout reuse status`` must surface a table with run rows.
+
+    cli-commands.md §1.2 (line 111-149): default output is a Rich table
+    showing ``run_id``, ``dept``, ``mode``, ``status``, pair progress,
+    threshold, and ``started_at``. Two seeded rows must both appear.
+    """
+    data_root = _seed_reuse_runs(
+        tmp_path,
+        [
+            {
+                "run_id": "aaaa1111-aaaa-aaaa-aaaa-aaaa11110001",
+                "department": "nursing",
+                "mode": "full",
+                "cosine_threshold": 0.55,
+                "fp_distance_threshold": 50,
+                "started_at": "2026-05-18T10:00:00",
+                "status": "success",
+                "total_pairs_planned": 10,
+                "total_pairs_completed": 10,
+            },
+            {
+                "run_id": "bbbb2222-bbbb-bbbb-bbbb-bbbb22220002",
+                "department": "nursing",
+                "mode": "incremental",
+                "cosine_threshold": 0.55,
+                "fp_distance_threshold": 50,
+                "started_at": "2026-05-19T11:00:00",
+                "status": "partial",
+                "total_pairs_planned": 121000,
+                "total_pairs_completed": 42000,
+            },
+        ],
+    )
+    result = _runner().invoke(
+        app,
+        ["reuse", "status", "--data-dir", str(data_root)],
+    )
+    assert result.exit_code == 0, (
+        f"`reuse status` must exit 0 with no run-id filter "
+        f"(cli-commands.md §1.2); got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    combined = _combined_output(result)
+    # Short-form (first 4 hex chars) and full run_id are both valid
+    # surface representations — cli-commands.md §1.2 shows ``9e3a...``
+    # truncated form. Accept either.
+    for short_uid in ("aaaa1111", "bbbb2222"):
+        assert short_uid in combined, (
+            f"Seeded run prefix {short_uid!r} missing from table output "
+            f"(cli-commands.md §1.2); combined={combined!r}"
+        )
+    assert "nursing" in combined, (
+        "Department column must be rendered (cli-commands.md §1.2 "
+        f"table sample); combined={combined!r}"
+    )
+    assert "success" in combined and "partial" in combined, (
+        "Status column must surface both seeded states "
+        f"(cli-commands.md §1.2); combined={combined!r}"
+    )
+
+
+def test_reuse_status_filter_by_department_returns_subset(
+    tmp_path: Path,
+) -> None:
+    """``--department <alias>`` must scope status output to that alias.
+
+    cli-commands.md §1.2 line 119-120: optional department filter; when
+    supplied, rows from other departments must not appear. We seed a
+    second department row by hand so the filter has something to drop.
+    """
+    data_root = _seed_reuse_runs(
+        tmp_path,
+        [
+            {
+                "run_id": "cccc3333-cccc-cccc-cccc-cccc33330003",
+                "department": "nursing",
+                "mode": "full",
+                "cosine_threshold": 0.55,
+                "fp_distance_threshold": 50,
+                "started_at": "2026-05-18T12:00:00",
+                "status": "success",
+            },
+        ],
+    )
+    # Seed an additional non-nursing row in the same DB to verify the
+    # filter excludes it. ``cli-commands.md §1.2`` scopes the query at
+    # the reuse_runs.department column, not at the data/ directory tree,
+    # so a single SQLite file is sufficient for the test.
+    db_path = data_root / "nursing" / "02_analyze" / "reuse" / "reuse.db"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            """
+            INSERT INTO reuse_runs (
+                run_id, department, mode, cosine_threshold,
+                fp_distance_threshold, started_at, status
+            ) VALUES (
+                'dddd4444-dddd-dddd-dddd-dddd44440004',
+                'radiology', 'full', 0.55, 50,
+                '2026-05-18T13:00:00', 'success'
+            )
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    result = _runner().invoke(
+        app,
+        [
+            "reuse",
+            "status",
+            "--department",
+            "nursing",
+            "--data-dir",
+            str(data_root),
+        ],
+    )
+    assert result.exit_code == 0, (
+        f"--department filter must exit 0; got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    combined = _combined_output(result)
+    assert "cccc3333" in combined, (
+        f"Nursing run must appear under --department nursing; "
+        f"combined={combined!r}"
+    )
+    assert "dddd4444" not in combined and "radiology" not in combined, (
+        "Non-nursing run must be filtered out (cli-commands.md §1.2 "
+        f"line 119-120); combined={combined!r}"
+    )
+
+
+def test_reuse_status_specific_run_id_shows_detail(tmp_path: Path) -> None:
+    """``--run-id <uuid>`` must render the run detail view.
+
+    cli-commands.md §1.2 line 121-122: with ``--run-id`` the surface
+    switches from list-of-runs to a single-run detail view exposing
+    pair progress, reason, resumable flag, and the report path.
+    """
+    run_id = "eeee5555-eeee-eeee-eeee-eeee55550005"
+    data_root = _seed_reuse_runs(
+        tmp_path,
+        [
+            {
+                "run_id": run_id,
+                "department": "nursing",
+                "mode": "full",
+                "cosine_threshold": 0.55,
+                "fp_distance_threshold": 50,
+                "started_at": "2026-05-18T14:00:00",
+                "ended_at": "2026-05-18T14:15:00",
+                "status": "partial",
+                "reason": "worker_terminated",
+                "resumable": 1,
+                "total_pairs_planned": 100,
+                "total_pairs_completed": 37,
+                "worker_exit_code": 130,
+            }
+        ],
+    )
+    result = _runner().invoke(
+        app,
+        [
+            "reuse",
+            "status",
+            "--run-id",
+            run_id,
+            "--data-dir",
+            str(data_root),
+        ],
+    )
+    assert result.exit_code == 0, (
+        f"--run-id must exit 0 when the run exists; got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    combined = _combined_output(result)
+    # Detail view must expose progress + reason at minimum.
+    assert run_id in combined or "eeee5555" in combined, (
+        f"Detail view must echo the run_id; combined={combined!r}"
+    )
+    assert "worker_terminated" in combined, (
+        "Detail view must surface the reason column "
+        f"(cli-commands.md §1.2 line 121-122); combined={combined!r}"
+    )
+    assert "37" in combined and "100" in combined, (
+        "Detail view must surface pair progress (37/100); "
+        f"combined={combined!r}"
+    )
+
+
+def test_reuse_status_unknown_run_id_exits_2(tmp_path: Path) -> None:
+    """``--run-id`` against a nonexistent UUID must exit 2.
+
+    cli-commands.md §1.2 line 128-130: ``Exit codes`` row "2: 사용자
+    오류 (run_id 미존재 등)".
+    """
+    data_root = _seed_reuse_runs(
+        tmp_path,
+        [
+            {
+                "run_id": "ffff6666-ffff-ffff-ffff-ffff66660006",
+                "department": "nursing",
+                "mode": "full",
+                "cosine_threshold": 0.55,
+                "fp_distance_threshold": 50,
+                "started_at": "2026-05-18T15:00:00",
+                "status": "success",
+            }
+        ],
+    )
+    result = _runner().invoke(
+        app,
+        [
+            "reuse",
+            "status",
+            "--run-id",
+            "deadbeef-dead-dead-dead-deadbeefdead",
+            "--data-dir",
+            str(data_root),
+        ],
+    )
+    assert result.exit_code == 2, (
+        "Unknown --run-id must exit 2 per cli-commands.md §1.2 line "
+        f"128-130; got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    combined = _combined_output(result)
+    # Guard against the false-GREEN where the `status` action does not
+    # exist yet — Typer would emit "No such command 'status'" + exit 2.
+    # The actual contract failure surface must name the missing run_id.
+    assert "deadbeef" in combined or "run_id" in combined.lower(), (
+        "Error message must name the missing run_id (cli-commands.md §4 "
+        "English operator messages), not Typer's generic 'No such "
+        f"command' fallthrough; combined={combined!r}"
+    )
+
+
+def test_reuse_status_format_json_outputs_machine_readable(
+    tmp_path: Path,
+) -> None:
+    """``--format json`` must emit a parseable JSON document on stdout.
+
+    cli-commands.md §1.2 line 123-124: ``--format <table|json>``; the
+    JSON variant is for downstream tooling (pipelines, dashboards) and
+    must therefore parse cleanly with :func:`json.loads`.
+    """
+    data_root = _seed_reuse_runs(
+        tmp_path,
+        [
+            {
+                "run_id": "11111111-1111-1111-1111-111111110007",
+                "department": "nursing",
+                "mode": "full",
+                "cosine_threshold": 0.55,
+                "fp_distance_threshold": 50,
+                "started_at": "2026-05-18T16:00:00",
+                "status": "success",
+            }
+        ],
+    )
+    result = _runner().invoke(
+        app,
+        [
+            "reuse",
+            "status",
+            "--format",
+            "json",
+            "--data-dir",
+            str(data_root),
+        ],
+    )
+    assert result.exit_code == 0, (
+        f"--format json must exit 0; got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    # The JSON payload is on stdout; stderr may carry informational
+    # logs which are not part of the machine-readable contract.
+    payload = _json.loads(result.output)
+    assert isinstance(payload, (list, dict)), (
+        "--format json must emit a JSON list or object "
+        f"(cli-commands.md §1.2); got {type(payload).__name__}"
+    )
+
+
+def test_reuse_rebuild_is_alias_for_analyze_force(tmp_path: Path) -> None:
+    """``reuse rebuild`` must delegate to the same orchestrator with ``force=True``.
+
+    cli-commands.md §1.3 line 151-163: ``rebuild`` is the operator-
+    facing alias for ``analyze --force``. They share the option surface
+    and exit-code matrix; the only contract difference is the spelling.
+    The test patches the orchestrator and asserts the
+    :class:`AnalysisInput` passed to ``run_analyze`` carries
+    ``force=True``.
+    """
+    data_root = _make_department_dir(tmp_path)
+    with patch(
+        "tube_scout.services.reuse_orchestrator.run_analyze",
+        return_value=_success_stub("000000000020"),
+    ) as mock_run_analyze:
+        result = _runner().invoke(
+            app,
+            [
+                "reuse",
+                "rebuild",
+                "--department",
+                "nursing",
+                "--data-dir",
+                str(data_root),
+            ],
+        )
+
+    assert result.exit_code == 0, (
+        f"`reuse rebuild` must exit 0 on a clean stub; got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    analysis_input = _extract_analysis_input(mock_run_analyze)
+    assert analysis_input.force is True, (
+        "`reuse rebuild` must set AnalysisInput.force=True "
+        f"(cli-commands.md §1.3 alias-of-analyze-force); "
+        f"got force={analysis_input.force!r}"
+    )
+
+
+def test_reuse_rebuild_accepts_all_analyze_options(tmp_path: Path) -> None:
+    """``reuse rebuild`` must accept the full ``analyze`` option surface.
+
+    cli-commands.md §1.3 line 158-159: ``rebuild`` exposes the *same*
+    options as ``analyze``. The test invokes rebuild with a mix of
+    threshold + ``--since`` and asserts each value reaches the
+    orchestrator's :class:`AnalysisInput` unchanged.
+    """
+    data_root = _make_department_dir(tmp_path)
+    with patch(
+        "tube_scout.services.reuse_orchestrator.run_analyze",
+        return_value=_success_stub("000000000021"),
+    ) as mock_run_analyze:
+        result = _runner().invoke(
+            app,
+            [
+                "reuse",
+                "rebuild",
+                "--department",
+                "nursing",
+                "--cosine-threshold",
+                "0.7",
+                "--since",
+                "2026-05-10",
+                "--data-dir",
+                str(data_root),
+            ],
+        )
+
+    assert result.exit_code == 0, (
+        f"`reuse rebuild` with full options must exit 0; got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    analysis_input = _extract_analysis_input(mock_run_analyze)
+    assert analysis_input.force is True, (
+        "rebuild must still imply force=True even with other options "
+        f"(cli-commands.md §1.3); got {analysis_input.force!r}"
+    )
+    assert analysis_input.cosine_threshold == pytest.approx(0.7), (
+        "rebuild must forward --cosine-threshold unchanged; "
+        f"got {analysis_input.cosine_threshold!r}"
+    )
+    assert analysis_input.mode == "incremental", (
+        "rebuild must promote mode to 'incremental' when --since is "
+        f"supplied (cli-commands.md §1.3 inherits §1.1 semantics); "
+        f"got {analysis_input.mode!r}"
+    )
+    assert analysis_input.since_ts == "2026-05-10", (
+        "rebuild must forward --since verbatim; "
+        f"got {analysis_input.since_ts!r}"
+    )
+
+
 # Compile-time sanity: pytest will import this module and find these tests.
 # The import of ``tube_scout.cli.reuse`` at the top of this file is the
 # primary RED signal — once T046 lands, the import resolves and the
@@ -874,6 +1357,14 @@ __all__: list[str] = [
     "test_no_new_pair_nc2_without_since_is_silent_no_op",
     "test_since_iso_date_with_time_component_parses",
     "test_since_propagates_to_orchestrator_audit_inputs",
+    # T065 — `reuse status` + `reuse rebuild` action contract
+    "test_reuse_status_lists_runs_in_table_format",
+    "test_reuse_status_filter_by_department_returns_subset",
+    "test_reuse_status_specific_run_id_shows_detail",
+    "test_reuse_status_unknown_run_id_exits_2",
+    "test_reuse_status_format_json_outputs_machine_readable",
+    "test_reuse_rebuild_is_alias_for_analyze_force",
+    "test_reuse_rebuild_accepts_all_analyze_options",
 ]
 
 
