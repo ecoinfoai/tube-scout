@@ -68,6 +68,51 @@ impl PairIterator {
         }
     }
 
+    /// Build an iterator yielding incremental-mode pairs over `all_video_ids`.
+    ///
+    /// Incremental mode (spec.md FR-006 / FR-007) restricts the pair set so
+    /// that the worker only evaluates pairs touching the *new* video subset:
+    ///
+    /// - every `new × existing` pair (K × (N - K)), and
+    /// - optionally every `new × new` pair (K-choose-2) when
+    ///   `include_new_pair_nc2` is true.
+    ///
+    /// `existing × existing` pairs are NEVER emitted in incremental mode —
+    /// they were already evaluated by an earlier full-mode run and live in
+    /// the persistent `comparison_results` store.
+    ///
+    /// Args:
+    ///     all_video_ids: the complete department video pool
+    ///         (existing ∪ new). May be unsorted, MUST be distinct.
+    ///     new_video_ids: the subset of `all_video_ids` newly ingested
+    ///         since `--since`. MUST be a subset of `all_video_ids` and
+    ///         MUST be distinct.
+    ///     include_new_pair_nc2: when true, include the K*(K-1)/2 new-new
+    ///         pairs in the output. When false (the `--no-new-pair-nc2`
+    ///         CLI flag) only K*(N-K) new-old pairs are emitted.
+    ///
+    /// Returns:
+    ///     A `PairIterator` yielding K*(N-K) + (K*(K-1)/2 if
+    ///     `include_new_pair_nc2` else 0) pairs. Each pair satisfies
+    ///     `a < b` and at least one of `{a, b}` is in `new_video_ids`.
+    ///     `K = 0` (no new videos) yields zero pairs; `K = N` (everything
+    ///     is new) degenerates to the same nC2 sequence as `new_full`
+    ///     when `include_new_pair_nc2` is true.
+    ///
+    /// # Determinism
+    ///
+    /// Same `(all_video_ids, new_video_ids, include_new_pair_nc2)` →
+    /// same emitted sequence regardless of caller-side input ordering.
+    /// This pins worker-protocol.md §7 ("Pair iterator 결정성",
+    /// NON-NEGOTIABLE).
+    pub fn new_incremental(
+        _all_video_ids: &[String],
+        _new_video_ids: &[String],
+        _include_new_pair_nc2: bool,
+    ) -> Self {
+        unimplemented!("T053 will implement PairIterator::new_incremental")
+    }
+
     /// Remaining pair count for the current iterator state.
     ///
     /// Used by both `Iterator::size_hint` (for downstream ETA) and as an
