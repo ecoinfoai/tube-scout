@@ -12,26 +12,55 @@
 //! emitted as `(i, j)` with `i < j` in row-major lex order — i.e.
 //! `(ids[0], ids[1]), (ids[0], ids[2]), ..., (ids[N-2], ids[N-1])`.
 //!
-//! Full-mode implementation lives here (T038). The incremental K×N +
-//! new-K-nC2 variant arrives later via a separate constructor (see
-//! spec.md FR-016 and the incremental-mode plan in T053).
+//! Full-mode implementation (T038) and incremental K*(N-K) + K-nC2 mode
+//! (T053) both live here. The two share the same lex-ordered walk over
+//! `sorted_ids`; incremental mode additionally filters each candidate
+//! pair against the "new" subset (see `Filter::Incremental`).
+
+use std::collections::HashSet;
 
 use tube_scout_core::types::Pair;
+
+/// Per-pair filter applied inside `next` to select which `(i, j)` cells
+/// of the lex-ordered nC2 grid are emitted.
+///
+/// Kept as a private enum so the public API stays mode-free (callers use
+/// dedicated constructors: `new_full`, `new_incremental`). Branching on
+/// the variant inside `next` is O(1) and avoids two parallel iterator
+/// types with duplicated lex-walk logic.
+enum Filter {
+    /// Full mode: emit every `(i, j)` with `i < j`.
+    Full,
+    /// Incremental mode: emit `(i, j)` only when at least one of
+    /// `sorted_ids[i]` / `sorted_ids[j]` lives in `new_set`, and (when
+    /// both live in `new_set`) only if `include_new_pair_nc2` is true.
+    Incremental {
+        new_set: HashSet<String>,
+        include_new_pair_nc2: bool,
+        /// Pre-computed remaining pair count for cheap `size_hint`.
+        /// Decremented on each successful yield.
+        remaining: usize,
+    },
+}
 
 /// Iterator over deterministic, canonicalized `(a, b)` video pairs.
 ///
 /// Construction modes are surfaced via dedicated constructors
-/// (`new_full`, future `new_incremental`) rather than a mode enum so each
-/// path can carry its own pre-sorted input invariant without runtime
-/// branching inside `next`.
+/// (`new_full`, `new_incremental`) rather than a public mode enum so each
+/// path can carry its own pre-sorted input invariant. Internally the
+/// iterator owns a `Filter` that picks which `(i, j)` cells of the
+/// lex-ordered nC2 grid get emitted.
 pub struct PairIterator {
     /// Lex-sorted video ids. `next` indexes into this slice. Caller is
-    /// responsible for distinctness (see `new_full` contract).
+    /// responsible for distinctness (see `new_full` / `new_incremental`
+    /// contracts).
     sorted_ids: Vec<String>,
-    /// Outer index `i` of the next pair to emit.
+    /// Outer index `i` of the next candidate pair.
     i: usize,
-    /// Inner index `j` of the next pair to emit, always `> i`.
+    /// Inner index `j` of the next candidate pair, always `> i`.
     j: usize,
+    /// Per-pair filter — chooses which candidates the walk emits.
+    filter: Filter,
 }
 
 impl PairIterator {
@@ -65,6 +94,7 @@ impl PairIterator {
             sorted_ids,
             i: 0,
             j: 1,
+            filter: Filter::Full,
         }
     }
 
@@ -106,35 +136,82 @@ impl PairIterator {
     /// This pins worker-protocol.md §7 ("Pair iterator 결정성",
     /// NON-NEGOTIABLE).
     pub fn new_incremental(
-        _all_video_ids: &[String],
-        _new_video_ids: &[String],
-        _include_new_pair_nc2: bool,
+        all_video_ids: &[String],
+        new_video_ids: &[String],
+        include_new_pair_nc2: bool,
     ) -> Self {
-        unimplemented!("T053 will implement PairIterator::new_incremental")
+        let mut sorted_ids: Vec<String> = all_video_ids.to_vec();
+        sorted_ids.sort();
+        let new_set: HashSet<String> = new_video_ids.iter().cloned().collect();
+
+        // Boundary fail-fast (Constitution §3.2.1): `new_video_ids` MUST
+        // be a subset of `all_video_ids`. A new id missing from the pool
+        // would silently inflate K in the count formula but yield zero
+        // matching pairs in the walk — a stealth bug that breaks
+        // FR-006's "incremental yields K*(N-K) + K-nC2" guarantee.
+        // Validate eagerly at construction so the worker fails before
+        // emitting a single progress line.
+        let all_set: HashSet<&String> = sorted_ids.iter().collect();
+        for nid in &new_set {
+            assert!(
+                all_set.contains(nid),
+                "new_video_ids contains id {:?} that is not present in \
+                 all_video_ids; new must be a subset of all",
+                nid,
+            );
+        }
+
+        let n = sorted_ids.len();
+        let k = new_set.len();
+        // K*(N-K) cross-block + optional K-nC2 new-new block.
+        let cross = k * n.saturating_sub(k);
+        let new_nc2 = if include_new_pair_nc2 {
+            k * k.saturating_sub(1) / 2
+        } else {
+            0
+        };
+        let remaining = cross + new_nc2;
+
+        PairIterator {
+            sorted_ids,
+            i: 0,
+            j: 1,
+            filter: Filter::Incremental {
+                new_set,
+                include_new_pair_nc2,
+                remaining,
+            },
+        }
     }
 
     /// Remaining pair count for the current iterator state.
     ///
-    /// Used by both `Iterator::size_hint` (for downstream ETA) and as an
-    /// internal helper. For an iterator that has yielded `k` pairs out of
-    /// `total = N*(N-1)/2`, this returns `total - k`.
+    /// Used by `Iterator::size_hint` (for downstream ETA) and as an
+    /// internal helper. Full mode derives the count from `(i, j)` over
+    /// the upper triangle; incremental mode reads the pre-computed
+    /// counter that `new_incremental` initialised and `next` decrements
+    /// on each emitted pair.
     fn remaining(&self) -> usize {
-        let n = self.sorted_ids.len();
-        if n < 2 || self.i >= n {
-            return 0;
+        match &self.filter {
+            Filter::Full => {
+                let n = self.sorted_ids.len();
+                if n < 2 || self.i >= n {
+                    return 0;
+                }
+                // Pairs left in the current row `i`: ids at index j..n.
+                let in_row = n.saturating_sub(self.j);
+                // Pairs left in the rows strictly after `i`:
+                //   sum_{r=i+1..n-1}(n-1-r) = k*(k-1)/2 with k = n-1-i.
+                let after_rows = if self.i + 1 < n {
+                    let k = n - 1 - self.i;
+                    k * (k - 1) / 2
+                } else {
+                    0
+                };
+                in_row + after_rows
+            }
+            Filter::Incremental { remaining, .. } => *remaining,
         }
-        // Pairs left in the current row `i`: ids at index j..n.
-        let in_row = n.saturating_sub(self.j);
-        // Pairs left in the rows strictly after `i`: sum_{r=i+1..n-1}(n-1-r)
-        //   = sum_{m=1..n-2-i} m = (n - 1 - i) * (n - 2 - i) / 2.
-        let after_rows = if self.i + 1 < n {
-            let k = n - 1 - self.i; // number of rows strictly after `i`
-            // After-row count = (n-2-i)*(n-1-i)/2 = k*(k-1)/2.
-            k * (k - 1) / 2
-        } else {
-            0
-        };
-        in_row + after_rows
     }
 }
 
@@ -146,23 +223,61 @@ impl Iterator for PairIterator {
         if n < 2 {
             return None;
         }
-        // Advance to the next valid (i, j) with i < j < n. If the inner
-        // index has walked past the end of the row, drop to the next row
-        // with j = i + 1.
-        while self.i < n - 1 && self.j >= n {
-            self.i += 1;
-            self.j = self.i + 1;
+        // Walk lex-ordered `(i, j)` candidates with `i < j < n`. Full
+        // mode emits every candidate; incremental mode skips those that
+        // do not match the filter (and the loop continues until either
+        // a match is found or the grid is exhausted). Lex order across
+        // the survivors is preserved by construction — we never
+        // re-order, only skip.
+        loop {
+            // Drop to next row when current row is exhausted.
+            while self.i < n - 1 && self.j >= n {
+                self.i += 1;
+                self.j = self.i + 1;
+            }
+            if self.i >= n - 1 {
+                return None;
+            }
+            let a_idx = self.i;
+            let b_idx = self.j;
+            self.j += 1;
+
+            let a = &self.sorted_ids[a_idx];
+            let b = &self.sorted_ids[b_idx];
+
+            let emit = match &self.filter {
+                Filter::Full => true,
+                Filter::Incremental {
+                    new_set,
+                    include_new_pair_nc2,
+                    ..
+                } => {
+                    let a_new = new_set.contains(a);
+                    let b_new = new_set.contains(b);
+                    match (a_new, b_new) {
+                        (false, false) => false,
+                        (true, true) => *include_new_pair_nc2,
+                        _ => true,
+                    }
+                }
+            };
+
+            if !emit {
+                continue;
+            }
+
+            let a_owned = a.clone();
+            let b_owned = b.clone();
+            // Decrement the incremental-mode counter so `size_hint`
+            // stays exact across the lifetime of the iterator.
+            if let Filter::Incremental { remaining, .. } = &mut self.filter {
+                *remaining = remaining.saturating_sub(1);
+            }
+            // The post-sort invariant guarantees `a_owned < b_owned`
+            // structurally; `Pair::new` re-normalizes defensively at
+            // the type boundary (Constitution §3.2.1).
+            return Some(Pair::new(a_owned, b_owned));
         }
-        if self.i >= n - 1 {
-            return None;
-        }
-        let a = self.sorted_ids[self.i].clone();
-        let b = self.sorted_ids[self.j].clone();
-        self.j += 1;
-        // After the post-sort invariant `a < b` holds structurally;
-        // `Pair::new` re-normalizes defensively and documents the
-        // contract at the type boundary (Constitution §3.2.1).
-        Some(Pair::new(a, b))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
