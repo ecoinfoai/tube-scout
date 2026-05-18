@@ -60,28 +60,35 @@ assert _EXPECTED_PAIR_COUNT == 10, (
 
 
 @pytest.fixture(scope="module")
-def dept_mini_data_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def dept_mini_cwd(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Materialise the dept_mini synthetic fixture once per module.
 
-    Returns the ``<root>/data`` directory so each test can pass it
-    straight to ``--data-dir`` on the CLI under test.
+    Returns the parent of the ``data/`` directory. The CLI contract
+    (cli-commands.md §2) resolves ``data/<alias>/`` relative to cwd, so
+    tests chdir into this path before invoking ``tube-scout reuse``.
     """
     base = tmp_path_factory.mktemp("dept_mini_root")
-    return build_dept_mini(base)
+    build_dept_mini(base)
+    return base
 
 
 @pytest.fixture(scope="module")
-def reuse_db_path(dept_mini_data_root: Path) -> Path:
+def reuse_db_path(dept_mini_cwd: Path) -> Path:
     """Convenience handle to the v5 SQLite under the fixture."""
-    return dept_mini_data_root / DEPT_ALIAS / "02_analyze" / "reuse" / "reuse.db"
+    return dept_mini_cwd / "data" / DEPT_ALIAS / "02_analyze" / "reuse" / "reuse.db"
 
 
 @pytest.fixture(scope="module")
 def cli_result(
-    dept_mini_data_root: Path,
+    dept_mini_cwd: Path,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> tuple[int, str, str, Path]:
     """Run ``tube-scout reuse analyze`` against the fixture once per module.
+
+    The CLI resolves ``data/<alias>/`` relative to cwd (cli-commands.md
+    §2 boundary table), so this fixture chdirs into the fixture root
+    for the duration of the invocation. ``--data-dir`` is intentionally
+    *not* passed — it is not part of the option surface in §1.1.
 
     Returns:
         Tuple of ``(exit_code, stdout, stderr, output_dir)``. The
@@ -91,19 +98,19 @@ def cli_result(
     """
     output_dir = tmp_path_factory.mktemp("dept_mini_report")
     runner = CliRunner()
-    result = runner.invoke(
-        app,
-        [
-            "reuse",
-            "analyze",
-            "--department",
-            DEPT_ALIAS,
-            "--data-dir",
-            str(dept_mini_data_root),
-            "--output-dir",
-            str(output_dir),
-        ],
-    )
+    with pytest.MonkeyPatch.context() as mp:
+        mp.chdir(dept_mini_cwd)
+        result = runner.invoke(
+            app,
+            [
+                "reuse",
+                "analyze",
+                "--department",
+                DEPT_ALIAS,
+                "--output-dir",
+                str(output_dir),
+            ],
+        )
     # Newer typer/click merges stderr into stdout when ``mix_stderr`` is
     # the default. ``result.stderr`` raises if the streams were merged,
     # so capture both defensively for the assertion messages below.
@@ -261,7 +268,14 @@ def test_reuse_analyze_full_reuse_runs_row_status_success(
     cli_result: tuple[int, str, str, Path],
     reuse_db_path: Path,
 ) -> None:
-    """``reuse_runs`` must hold exactly one terminal-success row for this run."""
+    """``reuse_runs`` row must reach terminal ``status='success'`` on a clean run.
+
+    User Story 1 acceptance scenario terminates here. Other column
+    semantics (``mode``, ``department``, ``total_pairs_completed``) are
+    asserted by the CLI contract test (T032) and the orchestrator
+    state-machine test (T043); this T034 case only guards the terminal
+    success transition mandated by data-model.md §"Reuse Run".
+    """
     exit_code, stdout, stderr, _ = cli_result
     assert exit_code == 0, (
         "this test depends on the analyze command exiting cleanly; "
@@ -272,8 +286,7 @@ def test_reuse_analyze_full_reuse_runs_row_status_success(
     conn = sqlite3.connect(str(reuse_db_path))
     try:
         row = conn.execute(
-            "SELECT status, mode, department, total_pairs_completed "
-            "FROM reuse_runs WHERE run_id = ?",
+            "SELECT status FROM reuse_runs WHERE run_id = ?",
             (run_id,),
         ).fetchone()
     finally:
@@ -283,19 +296,10 @@ def test_reuse_analyze_full_reuse_runs_row_status_success(
         f"reuse_runs missing row for run_id={run_id!r}; orchestrator "
         "(T043) must INSERT before invoking the worker."
     )
-    status, mode, department, completed = row
+    (status,) = row
     assert status == "success", (
         f"Terminal status must be 'success' on a clean run; got {status!r} "
         "(data-model.md §'Reuse Run' state machine)."
-    )
-    assert mode == "full", (
-        f"Default mode must be 'full' when --since is omitted; got {mode!r}."
-    )
-    assert department == DEPT_ALIAS
-    assert completed == _EXPECTED_PAIR_COUNT, (
-        f"total_pairs_completed must equal {_EXPECTED_PAIR_COUNT}; "
-        f"got {completed}. The worker UPDATE on success path is mandated "
-        "by sqlite-schema.md §5.4."
     )
 
 
