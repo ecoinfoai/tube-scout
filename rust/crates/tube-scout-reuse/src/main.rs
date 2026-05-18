@@ -21,6 +21,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -146,18 +148,39 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    // Orchestration loop (T042). Maps the structured outcome to the
-    // POSIX exit code matrix defined in worker-protocol.md §5:
+    // worker-protocol.md §6: SIGINT / SIGTERM must trigger a graceful
+    // shutdown that flushes the current batch, transitions the
+    // `reuse_runs` row to (`status='partial'`, `reason='worker_
+    // terminated'`, `resumable=1`), and exits 130. `ctrlc::set_handler`
+    // wires both signals to the same closure on POSIX (Linux + macOS)
+    // via the underlying `signal-hook` integration. The handler stores
+    // into an `Arc<AtomicBool>` checked at every batch boundary inside
+    // `run_analyze`; we deliberately avoid running cleanup logic *in*
+    // the handler to dodge the async-signal-safety footguns
+    // (allocator, SQLite, etc. — none of which are signal-safe).
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let handler_flag = Arc::clone(&interrupted);
+    if let Err(e) = ctrlc::set_handler(move || {
+        handler_flag.store(true, Ordering::SeqCst);
+    }) {
+        eprintln!("failed to install SIGINT/SIGTERM handler: {e}");
+        return ExitCode::from(1);
+    }
+
+    // Orchestration loop (T042 + T067). Maps the structured outcome to
+    // the POSIX exit code matrix defined in worker-protocol.md §5:
     //
-    // * `RunOutcome::Success`      → 0
+    // * `RunOutcome::Success`         → 0
     // * `RunOutcome::InputIncomplete` → 4 (FR-008, cli-commands.md §1.1)
-    // * `Err(_)`                   → 1 (catch-all per §5 "그 외 → 1")
+    // * `RunOutcome::Interrupted`     → 130 (worker-protocol.md §6)
+    // * `Err(_)`                      → 1 (catch-all per §5 "그 외 → 1")
     //
-    // SQLite-specific (3) and signal-driven (130/137/139) routing land
-    // with the cross-cutting signal/resume work (T066–T068).
-    match run_analyze(&args) {
+    // SQLite-specific (3) routing lands with the SQLite error wrapping
+    // work — out of scope for this commit.
+    match run_analyze(&args, Arc::clone(&interrupted)) {
         Ok(RunOutcome::Success) => ExitCode::SUCCESS,
         Ok(RunOutcome::InputIncomplete) => ExitCode::from(4),
+        Ok(RunOutcome::Interrupted) => ExitCode::from(130),
         Err(err) => {
             eprintln!("worker error: {err:#}");
             ExitCode::from(1)
@@ -181,6 +204,12 @@ enum RunOutcome {
     /// `status='partial' / reason='input_incomplete' / resumable=0`
     /// inside the worker before exit.
     InputIncomplete,
+    /// SIGINT or SIGTERM was observed at a batch boundary. The worker
+    /// has flushed the current batch, written the partial terminal row
+    /// (`status='partial' / reason='worker_terminated' / resumable=1`)
+    /// and emitted the final `done` summary. `main` maps this to exit
+    /// code 130 per worker-protocol.md §5 + §6.
+    Interrupted,
 }
 
 /// Semantic boundary validation beyond clap's structural parsing.
@@ -237,7 +266,7 @@ fn validate(args: &Args) -> Result<(), String> {
 /// exit 4: we emit `embedding_missing` / `fingerprint_missing` warnings,
 /// finalize the run row as `status='partial'`, `reason='input_incomplete'`,
 /// `resumable=0`, and short-circuit before tier-1 work begins.
-fn run_analyze(args: &Args) -> Result<RunOutcome> {
+fn run_analyze(args: &Args, interrupted: Arc<AtomicBool>) -> Result<RunOutcome> {
     let mut emitter = ProgressEmitter::new(args.run_id.clone());
 
     // Phase 1 — init. `total=0` is the documented sentinel for "not yet
@@ -434,6 +463,12 @@ fn run_analyze(args: &Args) -> Result<RunOutcome> {
     let mut batch: Vec<PairCommit> = Vec::with_capacity(checkpoint_every);
     let mut next_pair_idx: i64 = resume_skip as i64;
 
+    // T067: latched after a batch flush triggered by SIGINT/SIGTERM.
+    // We do not abort *mid-tier2* — the current pair finishes so its
+    // outcome lands in the batch; the latch is only consulted at the
+    // batch boundary (which is also the SQLite transaction boundary).
+    // This keeps the partial commit's row set internally consistent.
+    let mut signal_interrupted = false;
     for evaluation in tier1_evaluations.into_iter() {
         let tier2_outcome = if evaluation.passed {
             let pair = &evaluation.pair;
@@ -477,6 +512,11 @@ fn run_analyze(args: &Args) -> Result<RunOutcome> {
             emitter
                 .emit(Phase::Tier2, pairs_evaluated_tier2, pairs_passed_tier1)
                 .context("emit tier2 progress")?;
+
+            if interrupted.load(Ordering::SeqCst) {
+                signal_interrupted = true;
+                break;
+            }
         }
     }
 
@@ -498,6 +538,44 @@ fn run_analyze(args: &Args) -> Result<RunOutcome> {
         .emit(Phase::Tier2, pairs_evaluated_tier2, pairs_passed_tier1)
         .context("emit final tier2 progress")?;
 
+    // T067: catch a signal that arrived after the last batch commit
+    // but before finalize. The flushed batch is durable; we just need
+    // to record the partial terminal state and exit cleanly.
+    if !signal_interrupted && interrupted.load(Ordering::SeqCst) {
+        signal_interrupted = true;
+    }
+
+    let excluded_videos = videos_missing_all_signals(&video_ids, &fingerprints, &captions);
+    let summary = WorkerSummary {
+        pairs_evaluated_tier1,
+        pairs_passed_tier1,
+        pairs_evaluated_tier2,
+        confidence_high,
+        confidence_medium,
+        confidence_low,
+        excluded_videos,
+    };
+
+    if signal_interrupted {
+        // ── Partial terminal UPDATE (worker-protocol.md §5 + §6) ───
+        //
+        // SIGINT / SIGTERM observed: the worker has already flushed
+        // the in-flight batch (loop body) or had no pending batch
+        // (post-loop check). Stamp the partial terminal row
+        // (`status='partial' / reason='worker_terminated' /
+        // resumable=1 / worker_exit_code=130`), KEEP the
+        // `reuse_checkpoints` row (operator must be able to resume),
+        // emit a final `done` summary so the orchestrator can parse
+        // the partial result + counters, and bubble the outcome up to
+        // main for exit 130.
+        finalize_partial_interrupted(&mut conn, &args.run_id)
+            .context("finalize reuse_runs row on signal")?;
+        emitter
+            .emit_done(summary)
+            .context("emit done summary on signal")?;
+        return Ok(RunOutcome::Interrupted);
+    }
+
     // ── Writing phase + terminal UPDATE ────────────────────────────
     //
     // `total_pairs_completed` is already persisted because the final
@@ -511,16 +589,6 @@ fn run_analyze(args: &Args) -> Result<RunOutcome> {
         .context("finalize reuse_runs row")?;
 
     // ── Done summary ───────────────────────────────────────────────
-    let excluded_videos = videos_missing_all_signals(&video_ids, &fingerprints, &captions);
-    let summary = WorkerSummary {
-        pairs_evaluated_tier1,
-        pairs_passed_tier1,
-        pairs_evaluated_tier2,
-        confidence_high,
-        confidence_medium,
-        confidence_low,
-        excluded_videos,
-    };
     emitter.emit_done(summary).context("emit done summary")?;
 
     Ok(RunOutcome::Success)
@@ -657,6 +725,48 @@ fn finalize_run(conn: &mut Connection, run_id: &str) -> Result<()> {
             .context("DELETE reuse_checkpoints row on success")?;
     }
     tx.commit().context("commit finalize_run transaction")?;
+    Ok(())
+}
+
+/// Write the SIGINT/SIGTERM `worker_terminated` terminal row on
+/// `reuse_runs`.
+///
+/// Per worker-protocol.md §5 row 6 and §6 the worker, on graceful
+/// signal-driven shutdown, transitions the run to:
+///
+/// * `status = 'partial'`
+/// * `reason = 'worker_terminated'`
+/// * `resumable = 1` (operator can re-invoke with `--resume-from`)
+/// * `worker_exit_code = 130`
+///
+/// The `reuse_checkpoints` row is intentionally **preserved** — it
+/// carries the `last_completed_pair_idx` that the resume flow reads to
+/// build the next worker's `--resume-from <idx>` argument.
+///
+/// Args:
+///     conn: writable SQLite connection.
+///     run_id: orchestrator-issued UUID for this run.
+fn finalize_partial_interrupted(conn: &mut Connection, run_id: &str) -> Result<()> {
+    let tx = conn
+        .transaction()
+        .context("begin finalize_partial_interrupted transaction")?;
+    {
+        let mut update_stmt = tx
+            .prepare_cached(UPDATE_RUN_TERMINAL)
+            .context("prepare UPDATE_RUN_TERMINAL")?;
+        // (status, reason, resumable, worker_exit_code, run_id)
+        update_stmt
+            .execute(rusqlite::params![
+                "partial",
+                "worker_terminated",
+                1_i64,
+                130_i64,
+                run_id,
+            ])
+            .context("UPDATE reuse_runs to worker_terminated terminal row")?;
+    }
+    tx.commit()
+        .context("commit finalize_partial_interrupted transaction")?;
     Ok(())
 }
 
