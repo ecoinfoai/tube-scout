@@ -181,7 +181,15 @@ def analyze(
     ],
     since: Annotated[
         str | None,
-        typer.Option("--since", help="ISO-8601 cutoff for incremental mode."),
+        typer.Option(
+            "--since",
+            help=(
+                "ISO-8601 boundary (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS). "
+                "Videos ingested at or after this timestamp are treated "
+                "as 'new' for incremental mode; supplying this flag "
+                "activates incremental mode (FR-006). Omit for full nC2."
+            ),
+        ),
     ] = None,
     cosine_threshold: Annotated[
         float,
@@ -208,7 +216,12 @@ def analyze(
         bool,
         typer.Option(
             "--no-new-pair-nc2",
-            help="In incremental mode, skip the new-vs-new nC2 sub-pass.",
+            help=(
+                "Skip new-vs-new pair comparisons in incremental mode. "
+                "By default the incremental sub-pass evaluates both "
+                "K*(N-K) new-vs-existing pairs AND K*(K-1)/2 new-vs-new "
+                "pairs (FR-007); this flag suppresses the latter."
+            ),
         ),
     ] = False,
     force: Annotated[
