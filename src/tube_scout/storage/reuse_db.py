@@ -46,6 +46,7 @@ __all__ = [
     "fetch_top_n",
     "find_existing_run",
     "list_new_videos",
+    "list_runs",
     "open_readonly",
 ]
 
@@ -105,6 +106,15 @@ FROM video_metadata
 WHERE ingested_at IS NOT NULL
   AND ingested_at >= :since_ts
 ORDER BY video_id
+"""
+
+
+_LIST_RUNS_BASE_SQL = """
+SELECT run_id, department, mode, since_ts, cosine_threshold,
+       fp_distance_threshold, started_at, ended_at, status, reason,
+       resumable, total_pairs_planned, total_pairs_completed,
+       excluded_videos_count, worker_exit_code
+FROM reuse_runs
 """
 
 
@@ -355,6 +365,88 @@ def list_new_videos(
         {"since_ts": since_ts},
     )
     return [str(row[0]) for row in cursor]
+
+
+def list_runs(
+    conn: sqlite3.Connection,
+    *,
+    department: str | None = None,
+    run_id: str | None = None,
+    limit: int = 20,
+) -> list[ReuseRun]:
+    """List reuse runs ordered by ``started_at`` descending.
+
+    Backs the ``tube-scout reuse status`` action (cli-commands.md §1.2).
+    Optional ``department`` and ``run_id`` filters narrow the result;
+    when both are supplied, both are applied. ``limit`` caps the row
+    count to keep the operator-facing table digestible — pass a large
+    value when the caller intends to render the JSON form.
+
+    Args:
+        conn: SQLite connection (read-only is fine).
+        department: Filter on ``reuse_runs.department`` equality. ``None``
+            disables the filter.
+        run_id: Filter on a specific ``run_id``. ``None`` disables the
+            filter; when supplied, the result will contain at most one
+            row.
+        limit: Maximum number of rows to return. ``<= 0`` disables the
+            cap.
+
+    Returns:
+        A list of :class:`ReuseRun` instances most-recent-first.
+    """
+    clauses: list[str] = []
+    params: dict[str, object] = {}
+    if department is not None:
+        clauses.append("department = :department")
+        params["department"] = department
+    if run_id is not None:
+        clauses.append("run_id = :run_id")
+        params["run_id"] = run_id
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = _LIST_RUNS_BASE_SQL + where + " ORDER BY started_at DESC"
+    if limit > 0:
+        sql += " LIMIT :limit"
+        params["limit"] = limit
+    cursor = conn.execute(sql, params)
+    runs: list[ReuseRun] = []
+    for (
+        run_id_,
+        department_,
+        mode_,
+        since_ts_,
+        cosine_threshold_,
+        fp_distance_threshold_,
+        started_at,
+        ended_at,
+        status,
+        reason,
+        resumable,
+        total_pairs_planned,
+        total_pairs_completed,
+        excluded_videos_count,
+        worker_exit_code,
+    ) in cursor:
+        runs.append(
+            ReuseRun(
+                run_id=run_id_,
+                department=department_,
+                mode=mode_,
+                since_ts=since_ts_,
+                cosine_threshold=cosine_threshold_,
+                fp_distance_threshold=fp_distance_threshold_,
+                started_at=started_at,
+                ended_at=ended_at,
+                status=status,
+                reason=reason,
+                resumable=resumable,
+                total_pairs_planned=total_pairs_planned or 0,
+                total_pairs_completed=total_pairs_completed or 0,
+                excluded_videos_count=excluded_videos_count or 0,
+                worker_exit_code=worker_exit_code,
+            )
+        )
+    return runs
 
 
 def _decode_span_info(payload: str | None) -> list[dict[str, object]] | None:
