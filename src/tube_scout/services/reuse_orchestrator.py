@@ -195,6 +195,28 @@ def run_analyze(
     resolved_run_id = run_id or str(uuid.uuid4())
     started_at = (now or datetime.now(UTC)).isoformat()
 
+    # T056 — eager ISO-8601 validation at the Python/Rust boundary
+    # (Constitution §3.2.1). The Typer CLI already gates `--since` but a
+    # non-CLI caller (e.g. future web admin surface) would otherwise hand
+    # a malformed string straight to `tube-scout-worker --since`, which
+    # clap accepts as-is. Failing here returns the documented exit-code-2
+    # surface (`reason='input_validation'`) without spawning the worker.
+    if input.since_ts is not None:
+        try:
+            datetime.fromisoformat(input.since_ts)
+        except (TypeError, ValueError) as exc:
+            _logger.error(
+                "reuse_orchestrator: invalid since_ts %r (ISO-8601 required): %s",
+                input.since_ts,
+                exc,
+            )
+            return RunOutcome(
+                run_id=resolved_run_id,
+                status="failed",
+                exit_code=2,
+                reason="input_validation",
+            )
+
     # T048 — auto-migrate to schema v5 if the database is still at v4
     # (quickstart.md §0 step 5). The migration is idempotent, but we
     # gate on the version probe so the operator log line is suppressed
