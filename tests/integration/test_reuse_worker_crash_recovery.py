@@ -216,6 +216,30 @@ def crash_and_resume_outcomes(
     new_run_ids = [r for r in kill_run_ids_after if r not in kill_run_id_before]
     kill_run_id = new_run_ids[0] if new_run_ids else None
 
+    # Snapshot the partial-state surface BEFORE the resume invocation
+    # mutates the row. With T070 wired in, the resume invocation reuses
+    # the same ``run_id`` and transitions it from ``partial`` to
+    # ``success`` (or back to ``partial`` if it crashes again), so tests
+    # 2 + 3 that assert on the SIGKILL terminal state must observe it
+    # here — not via a post-resume SELECT.
+    kill_run_row: tuple[object, ...] | None = None
+    kill_checkpoint_idx: int | None = None
+    if kill_run_id is not None:
+        kill_run_row = _select_one_row(
+            reuse_db_path,
+            "SELECT status, reason, resumable, worker_exit_code "
+            "FROM reuse_runs WHERE run_id = ?",
+            (kill_run_id,),
+        )
+        checkpoint_row = _select_one_row(
+            reuse_db_path,
+            "SELECT last_completed_pair_idx FROM reuse_checkpoints "
+            "WHERE run_id = ?",
+            (kill_run_id,),
+        )
+        if checkpoint_row is not None:
+            kill_checkpoint_idx = int(checkpoint_row[0])
+
     # ── Second invocation: same command, expect resume ──────────────────
     argv_resume = list(cli_argv) + ["--output-dir", str(output_resume)]
     resume_proc = subprocess.Popen(  # noqa: S603 — argv is built internally
@@ -251,6 +275,8 @@ def crash_and_resume_outcomes(
         "kill_stderr": kill_stderr,
         "kill_signal": kill_signal,
         "kill_run_id": kill_run_id,
+        "kill_run_row": kill_run_row,
+        "kill_checkpoint_idx": kill_checkpoint_idx,
         "resume_exit_code": resume_exit_code,
         "resume_stdout": resume_stdout,
         "resume_stderr": resume_stderr,
@@ -302,6 +328,11 @@ def test_sigkill_mid_run_persists_partial_state(
     the signal bypasses every handler — worker-protocol.md §8 makes this
     the orchestrator's responsibility (``_recover_terminated_run`` in
     services/reuse_orchestrator.py).
+
+    Implementation note: the fixture snapshots ``reuse_runs`` BEFORE the
+    resume invocation mutates the row (T070 reuses the run_id and
+    eventually transitions it back to ``success``). Reading from the
+    snapshot keeps this test focused on the SIGKILL terminal state.
     """
     run_id = crash_and_resume_outcomes["kill_run_id"]
     assert run_id is not None, (
@@ -310,11 +341,11 @@ def test_sigkill_mid_run_persists_partial_state(
         "spawning the worker (worker-protocol.md §2 + §4.5)."
     )
 
-    row = _select_one_row(
-        reuse_db_path,
-        "SELECT status, reason, resumable, worker_exit_code "
-        "FROM reuse_runs WHERE run_id = ?",
-        (run_id,),
+    row = crash_and_resume_outcomes["kill_run_row"]
+    assert row is not None, (
+        "Fixture snapshot missing for the SIGKILLed run "
+        f"(run_id={run_id!r}); see fixture body where kill_run_row is "
+        "populated between kill and resume invocations."
     )
     status, reason, resumable, worker_exit_code = row
     assert status == _EXPECTED_PARTIAL_STATUS, (
@@ -366,18 +397,16 @@ def test_sigkill_mid_run_writes_checkpoint_row(
         "see test_sigkill_mid_run_persists_partial_state for context."
     )
 
-    row = _select_one_row(
-        reuse_db_path,
-        "SELECT last_completed_pair_idx FROM reuse_checkpoints "
-        "WHERE run_id = ?",
-        (run_id,),
-    )
-    assert row is not None, (
+    # The fixture snapshots ``last_completed_pair_idx`` between the
+    # kill and resume invocations. The resume path's ON-COMPLETE
+    # checkpoint cleanup (sqlite-schema.md §5.4) would otherwise delete
+    # the row before this test could observe it.
+    last_completed_pair_idx = crash_and_resume_outcomes["kill_checkpoint_idx"]
+    assert last_completed_pair_idx is not None, (
         "reuse_checkpoints missing row for the SIGKILLed run "
         f"(run_id={run_id!r}); the worker's commit_batch UPSERT must "
         "land before SIGKILL exposes the resume contract."
     )
-    (last_completed_pair_idx,) = row
     assert last_completed_pair_idx >= 0, (
         "last_completed_pair_idx must be a non-negative pair index "
         f"(data-model.md §'Reuse Checkpoint'); got {last_completed_pair_idx!r}."
