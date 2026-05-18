@@ -10,4 +10,5 @@
 //! T038 / T040 will fill in.
 
 pub mod pair_iter;
+pub mod progress;
 pub mod tier1;

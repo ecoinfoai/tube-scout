@@ -2114,10 +2114,12 @@ name = "tube-scout-reuse"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "ctrlc",
  "ndarray 0.17.2",
  "rayon",
+ "serde",
  "serde_json",
  "tube-scout-core",
  "uuid",
