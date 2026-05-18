@@ -49,6 +49,7 @@ from typing import IO, Any
 from tube_scout.models.reuse import AnalysisInput
 from tube_scout.services.audit_writer import AuditWriter
 from tube_scout.services.reuse_lock import ConcurrentRunError, acquire_department_lock
+from tube_scout.storage import reuse_db
 from tube_scout.storage.migrate import migrate_to_v5
 
 __all__ = [
@@ -232,12 +233,102 @@ def run_analyze(
             reason="migration_error",
         )
 
-    _insert_running_row(
-        db_path=db_path,
-        run_id=resolved_run_id,
-        input=input,
-        started_at=started_at,
-    )
+    # T070 — idempotent guard (cli-commands.md §1.1, FR-011).
+    # ``--force`` (FR-012) routes past every short-circuit branch and
+    # forces a fresh ``run_id``. Otherwise we consult the
+    # ``(department, mode, since, thresholds)`` partition key on
+    # ``reuse_runs`` and pick the appropriate branch.
+    resume_from: int | None = None
+    is_resume = False
+    if not input.force:
+        existing = _lookup_existing_run(db_path=db_path, input=input)
+        if existing is not None:
+            if existing.status == "running":
+                _logger.info(
+                    "reuse_orchestrator: concurrent run detected for "
+                    "department=%s run_id=%s",
+                    input.department,
+                    existing.run_id,
+                )
+                raise ConcurrentRunError(existing.run_id)
+            if existing.status == "success":
+                outcome = RunOutcome(
+                    run_id=existing.run_id,
+                    status="success",
+                    exit_code=0,
+                    pairs_total=existing.total_pairs_completed,
+                    pairs_high=0,
+                    pairs_medium=0,
+                    pairs_low=0,
+                    report_path="",
+                    reason="already_analyzed",
+                    duration_sec=0.0,
+                    excluded_videos=[],
+                    worker_exit_code=existing.worker_exit_code,
+                    resumable=existing.resumable,
+                )
+                _emit_audit_row(
+                    audit_writer=audit_writer,
+                    outcome=outcome,
+                    input=input,
+                    ts=(now or datetime.now(UTC)).isoformat(),
+                )
+                return outcome
+            if existing.status == "partial" and existing.resumable == 1:
+                # Resume path: reuse the SAME run_id, look up the
+                # checkpoint, and pass ``--resume-from`` to the worker.
+                resolved_run_id = existing.run_id
+                resume_from = _lookup_resume_idx(
+                    db_path=db_path, run_id=existing.run_id
+                )
+                is_resume = True
+                _logger.info(
+                    "reuse_orchestrator: resuming partial run %s from "
+                    "pair_idx=%s",
+                    existing.run_id,
+                    resume_from,
+                )
+            elif existing.status == "partial" and existing.resumable == 0:
+                outcome = RunOutcome(
+                    run_id=existing.run_id,
+                    status="partial",
+                    exit_code=4,
+                    pairs_total=existing.total_pairs_completed,
+                    pairs_high=0,
+                    pairs_medium=0,
+                    pairs_low=0,
+                    report_path="",
+                    reason="input_incomplete",
+                    duration_sec=0.0,
+                    excluded_videos=[],
+                    worker_exit_code=existing.worker_exit_code,
+                    resumable=0,
+                )
+                _emit_audit_row(
+                    audit_writer=audit_writer,
+                    outcome=outcome,
+                    input=input,
+                    ts=(now or datetime.now(UTC)).isoformat(),
+                )
+                return outcome
+
+    if is_resume:
+        # Resume flow: flip the existing partial row back to running so
+        # the lock + finalize path treats it like a fresh attempt. The
+        # worker's terminal UPDATE will then move it to ``success`` /
+        # ``partial`` per the post-resume outcome.
+        _reset_partial_to_running(
+            db_path=db_path,
+            run_id=resolved_run_id,
+            started_at=started_at,
+        )
+    else:
+        _insert_running_row(
+            db_path=db_path,
+            run_id=resolved_run_id,
+            input=input,
+            started_at=started_at,
+        )
 
     argv = _build_worker_argv(
         worker_binary=worker_binary,
@@ -245,6 +336,7 @@ def run_analyze(
         embeddings_path=embeddings_path,
         run_id=resolved_run_id,
         input=input,
+        resume_from=resume_from,
     )
     _logger.info(
         "reuse_orchestrator: spawning worker run_id=%s department=%s mode=%s",
@@ -366,6 +458,7 @@ def _build_worker_argv(
     embeddings_path: Path,
     run_id: str,
     input: AnalysisInput,
+    resume_from: int | None = None,
 ) -> list[str]:
     """Build the worker argv from the IPC contract.
 
@@ -375,6 +468,8 @@ def _build_worker_argv(
         embeddings_path: spec 011 Parquet path passed to ``--embeddings``.
         run_id: Pre-inserted ``reuse_runs.run_id`` value.
         input: Operator-supplied :class:`AnalysisInput`.
+        resume_from: Pair index from ``reuse_checkpoints`` to resume
+            past. ``None`` means a fresh run.
 
     Returns:
         argv list ready for :func:`subprocess.Popen`. ``--progress-format``
@@ -404,6 +499,8 @@ def _build_worker_argv(
         argv.extend(["--since", input.since_ts])
     if input.no_new_pair_nc2:
         argv.append("--no-new-pair-nc2")
+    if resume_from is not None and resume_from >= 0:
+        argv.extend(["--resume-from", str(resume_from)])
     return argv
 
 
@@ -729,6 +826,103 @@ def _ensure_schema_v5(db_path: Path) -> None:
         schema_version,
     )
     migrate_to_v5(db_path)
+
+
+_RESET_PARTIAL_TO_RUNNING_SQL = """
+UPDATE reuse_runs
+   SET status = 'running',
+       reason = NULL,
+       resumable = 0,
+       ended_at = NULL,
+       worker_exit_code = NULL,
+       started_at = :started_at
+ WHERE run_id = :run_id
+"""
+
+
+def _lookup_existing_run(
+    *, db_path: Path, input: AnalysisInput
+) -> object | None:
+    """Run the threshold-scoped idempotent guard query.
+
+    Args:
+        db_path: SQLite v5 database path.
+        input: Validated :class:`AnalysisInput` whose guard-key fields
+            (``department``, ``mode``, ``since_ts``,
+            ``cosine_threshold``, ``fp_distance_threshold``) drive the
+            partition lookup.
+
+    Returns:
+        The most recent :class:`tube_scout.models.reuse.ReuseRun` whose
+        guard tuple matches, or ``None`` when there is no candidate. A
+        ``failed`` row is treated as no-candidate so retries are
+        unblocked.
+    """
+    conn = reuse_db.open_readonly(db_path)
+    try:
+        return reuse_db.find_existing_run(
+            conn,
+            department=input.department,
+            mode=input.mode,
+            since_ts=input.since_ts,
+            cosine_threshold=input.cosine_threshold,
+            fp_distance_threshold=input.fp_distance_threshold,
+        )
+    finally:
+        conn.close()
+
+
+def _lookup_resume_idx(*, db_path: Path, run_id: str) -> int:
+    """Return the ``last_completed_pair_idx`` for a resumable run.
+
+    Args:
+        db_path: SQLite v5 database path.
+        run_id: Reuse run UUID flagged as ``status='partial'`` /
+            ``resumable=1``.
+
+    Returns:
+        The checkpoint pair index to pass to ``--resume-from``. When no
+        checkpoint exists yet (the worker died before its first batch
+        commit) we return ``-1`` so the worker re-iterates from the
+        first pair.
+    """
+    conn = reuse_db.open_readonly(db_path)
+    try:
+        checkpoint = reuse_db.fetch_checkpoint(conn, run_id=run_id)
+    finally:
+        conn.close()
+    if checkpoint is None:
+        return -1
+    last_completed_pair_idx, _ = checkpoint
+    return int(last_completed_pair_idx)
+
+
+def _reset_partial_to_running(
+    *, db_path: Path, run_id: str, started_at: str
+) -> None:
+    """Flip an existing partial row back to ``running`` for the resume pass.
+
+    Without this step the worker's terminal UPDATE would see a row that
+    already carries ``status='partial'`` and emit a confusing log line
+    about reopening a terminal run. We keep the original ``started_at``
+    column intact when the operator inspects ``reuse_runs``, but bump
+    the timestamp so the audit row reflects the resume attempt.
+
+    Args:
+        db_path: SQLite v5 database path.
+        run_id: Reuse run UUID to reset.
+        started_at: ISO-8601 timestamp recorded as the new
+            ``reuse_runs.started_at``.
+    """
+    conn = sqlite3.connect(str(db_path))
+    try:
+        with conn:
+            conn.execute(
+                _RESET_PARTIAL_TO_RUNNING_SQL,
+                {"run_id": run_id, "started_at": started_at},
+            )
+    finally:
+        conn.close()
 
 
 def _insert_running_row(
