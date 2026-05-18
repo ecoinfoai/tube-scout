@@ -70,8 +70,36 @@ fn normalise_rows_in_place(matrix: &mut Array2<f32>) {
     }
 }
 
-/// Run tier-1 filtering over `pair_iter`, returning the subset of pairs
-/// that pass the cosine-or-hamming threshold.
+/// Per-pair tier-1 evaluation record, emitted for *every* pair pulled
+/// from `pair_iter` regardless of pass/fail outcome.
+///
+/// FR-015 / SC-005 / data-model.md §"Comparison Result" all require that
+/// every pair the worker evaluates is persisted into `comparison_results`
+/// — tier1-failing pairs land with `tier2_evidence_score = NULL` and
+/// `confidence = NULL`, which is only observable if the row was actually
+/// INSERTed. This struct is the wire between tier 1 and the main.rs
+/// orchestration loop that performs those INSERTs.
+///
+/// Fields:
+///     pair: The canonical `(a, b)` pair (`a < b`) that was evaluated.
+///     cosine_score: `Some(score)` if both endpoints had embedding rows,
+///         else `None` (no cosine signal available).
+///     fp_hamming: `Some(distance)` if both endpoints had chromaprint
+///         bytes, else `None` (no fingerprint signal available).
+///     passed: `true` iff at least one signal was present AND passed its
+///         threshold (cosine ≥ cosine_threshold OR hamming ≤
+///         fp_distance_threshold). A pair with both signals missing
+///         falls through as `passed = false`.
+#[derive(Debug, Clone)]
+pub struct Tier1Evaluation {
+    pub pair: Pair,
+    pub cosine_score: Option<f32>,
+    pub fp_hamming: Option<i64>,
+    pub passed: bool,
+}
+
+/// Run tier-1 evaluation over `pair_iter`, returning one
+/// [`Tier1Evaluation`] per pair (passing AND failing alike).
 ///
 /// # Arguments
 ///
@@ -96,15 +124,20 @@ fn normalise_rows_in_place(matrix: &mut Array2<f32>) {
 ///
 /// # Returns
 ///
-/// A `Vec<Pair>` containing the pairs that passed tier 1, in
+/// A `Vec<Tier1Evaluation>` of length `N * (N - 1) / 2`, in
 /// `pair_iter` source order (rayon's `collect()` preserves source order
-/// when the closure is deterministic).
+/// when the closure is deterministic). Callers filter by
+/// `evaluation.passed` to recover the tier-2 candidate subset; the full
+/// vector is required so that main.rs can INSERT one
+/// `comparison_results` row per evaluated pair (FR-015, data-model.md
+/// §"Comparison Result" — `confidence = NULL` means "tier1 통과 못함 =
+/// tier2 미수행", which is only observable if the row is persisted).
 ///
 /// # Errors
 ///
 /// Currently never returns `Err`; the return type is kept as
-/// `Result<Vec<Pair>>` so that T042 can surface I/O or numerical errors
-/// from cosine GEMM without a breaking-change refactor.
+/// `Result<Vec<Tier1Evaluation>>` so that T042 can surface I/O or
+/// numerical errors from cosine GEMM without a breaking-change refactor.
 pub fn run<I, F>(
     pair_iter: I,
     embeddings: &EmbeddingsMatrix,
@@ -112,7 +145,7 @@ pub fn run<I, F>(
     cosine_threshold: f64,
     fp_distance_threshold: i64,
     on_pair: F,
-) -> Result<Vec<Pair>>
+) -> Result<Vec<Tier1Evaluation>>
 where
     I: IntoIterator<Item = Pair>,
     F: Fn(&Pair) + Sync + Send,
@@ -140,9 +173,9 @@ where
 
     let cosine_threshold_f32 = cosine_threshold as f32;
 
-    let passed: Vec<Pair> = pairs
+    let evaluations: Vec<Tier1Evaluation> = pairs
         .par_iter()
-        .filter_map(|pair| {
+        .map(|pair| {
             // SC-005 NON-NEGOTIABLE: fire on_pair exactly once per
             // pair, BEFORE the pass/fail decision. Any early-return
             // before this call would silently break FR-015 / FR-016.
@@ -170,18 +203,19 @@ where
                 .unwrap_or(false);
 
             // If both signals are missing the pair cannot be evaluated
-            // and falls through as a fail. T042 owns the warning emit
-            // via the progress channel; tier1 simply does not promote
-            // the pair.
-            if cosine_pass || hamming_pass {
-                Some(pair.clone())
-            } else {
-                None
+            // and falls through as `passed = false`. T042 owns the
+            // warning emit via the progress channel; tier1 itself only
+            // records the verdict.
+            Tier1Evaluation {
+                pair: pair.clone(),
+                cosine_score: cosine_signal,
+                fp_hamming: hamming_signal,
+                passed: cosine_pass || hamming_pass,
             }
         })
         .collect();
 
-    Ok(passed)
+    Ok(evaluations)
 }
 
 #[cfg(test)]
@@ -231,11 +265,13 @@ mod tests {
         fingerprints.insert("vid_b".to_string(), vec![0xAA, 0xBB, 0xCC, 0xDD]);
 
         let pairs = vec![Pair::new("vid_a".to_string(), "vid_b".to_string())];
-        let passed =
+        let evaluations =
             run(pairs, &embeddings, &fingerprints, 0.55, 50, |_| {}).expect("tier1 must not err");
-        assert_eq!(passed.len(), 1, "identical pair should pass");
-        assert_eq!(passed[0].a, "vid_a");
-        assert_eq!(passed[0].b, "vid_b");
+        assert_eq!(evaluations.len(), 1, "tier1 must emit one evaluation per pair");
+        let eval = &evaluations[0];
+        assert!(eval.passed, "identical pair should pass tier1");
+        assert_eq!(eval.pair.a, "vid_a");
+        assert_eq!(eval.pair.b, "vid_b");
     }
 
     #[test]
@@ -251,9 +287,10 @@ mod tests {
         fingerprints.insert("vid_b".to_string(), vec![0xFF; 8]);
 
         let pairs = vec![Pair::new("vid_a".to_string(), "vid_b".to_string())];
-        let passed = run(pairs, &embeddings, &fingerprints, 0.55, 50, |_| {})
+        let evaluations = run(pairs, &embeddings, &fingerprints, 0.55, 50, |_| {})
             .expect("tier1 must not err");
-        assert_eq!(passed.len(), 1, "cosine-only OR path should pass");
+        assert_eq!(evaluations.len(), 1, "tier1 must emit one evaluation per pair");
+        assert!(evaluations[0].passed, "cosine-only OR path should pass tier1");
     }
 
     #[test]
@@ -268,9 +305,10 @@ mod tests {
         fingerprints.insert("vid_b".to_string(), vec![0xAB, 0xCD, 0xEF, 0x01]);
 
         let pairs = vec![Pair::new("vid_a".to_string(), "vid_b".to_string())];
-        let passed = run(pairs, &embeddings, &fingerprints, 0.55, 50, |_| {})
+        let evaluations = run(pairs, &embeddings, &fingerprints, 0.55, 50, |_| {})
             .expect("tier1 must not err");
-        assert_eq!(passed.len(), 1, "hamming-only OR path should pass");
+        assert_eq!(evaluations.len(), 1, "tier1 must emit one evaluation per pair");
+        assert!(evaluations[0].passed, "hamming-only OR path should pass tier1");
     }
 
     #[test]
@@ -286,9 +324,19 @@ mod tests {
         fingerprints.insert("vid_b".to_string(), vec![0xFF; 8]);
 
         let pairs = vec![Pair::new("vid_a".to_string(), "vid_b".to_string())];
-        let passed = run(pairs, &embeddings, &fingerprints, 0.55, 50, |_| {})
+        let evaluations = run(pairs, &embeddings, &fingerprints, 0.55, 50, |_| {})
             .expect("tier1 must not err");
-        assert!(passed.is_empty(), "both-fail pair should be empty");
+        // FR-015 / data-model.md "confidence = NULL = tier1 통과 못함":
+        // every evaluated pair MUST be reported, including failures.
+        assert_eq!(
+            evaluations.len(),
+            1,
+            "tier1 must emit one evaluation per pair, even on failure"
+        );
+        assert!(
+            !evaluations[0].passed,
+            "both-signals-below-threshold pair must report passed=false"
+        );
     }
 
     #[test]
@@ -317,10 +365,18 @@ mod tests {
         let on_pair = move |_pair: &Pair| {
             counter_clone.fetch_add(1, Ordering::Relaxed);
         };
-        let _passed = run(pair_iter, &embeddings, &fingerprints, 0.55, 50, on_pair)
+        let evaluations = run(pair_iter, &embeddings, &fingerprints, 0.55, 50, on_pair)
             .expect("tier1 must not err");
         let observed = counter.load(Ordering::Relaxed);
         assert_eq!(observed, 45, "expected 45 evaluations, got {}", observed);
+        // FR-015 mirror: the returned Vec must also hold one row per
+        // evaluated pair (the SC-005 invariant is observable both via
+        // the callback count and via the persistable evaluation list).
+        assert_eq!(
+            evaluations.len(),
+            45,
+            "tier1 must return one evaluation per pair (FR-015)"
+        );
     }
 
     #[test]
@@ -334,9 +390,13 @@ mod tests {
         fingerprints.insert("vid_a".to_string(), vec![0xAA; 4]);
 
         let pairs = vec![Pair::new("vid_a".to_string(), "vid_b".to_string())];
-        let passed = run(pairs, &embeddings, &fingerprints, 0.55, 50, |_| {})
+        let evaluations = run(pairs, &embeddings, &fingerprints, 0.55, 50, |_| {})
             .expect("tier1 must not err");
-        assert_eq!(passed.len(), 1, "cosine fallback should pass identical embeddings");
+        assert_eq!(evaluations.len(), 1, "tier1 must emit one evaluation per pair");
+        assert!(
+            evaluations[0].passed,
+            "cosine fallback should pass identical embeddings"
+        );
     }
 
     #[test]
@@ -349,9 +409,13 @@ mod tests {
         fingerprints.insert("vid_b".to_string(), vec![0xAB, 0xCD, 0xEF, 0x01]);
 
         let pairs = vec![Pair::new("vid_a".to_string(), "vid_b".to_string())];
-        let passed = run(pairs, &embeddings, &fingerprints, 0.55, 50, |_| {})
+        let evaluations = run(pairs, &embeddings, &fingerprints, 0.55, 50, |_| {})
             .expect("tier1 must not err");
-        assert_eq!(passed.len(), 1, "hamming fallback should pass identical fingerprints");
+        assert_eq!(evaluations.len(), 1, "tier1 must emit one evaluation per pair");
+        assert!(
+            evaluations[0].passed,
+            "hamming fallback should pass identical fingerprints"
+        );
     }
 
     #[test]
@@ -373,7 +437,7 @@ mod tests {
         let fingerprints: HashMap<String, Vec<u8>> = HashMap::new();
 
         let pair_iter = crate::pair_iter::PairIterator::new_full(&ids);
-        let passed = run(pair_iter, &embeddings, &fingerprints, 0.55, 50, |_| {})
+        let evaluations = run(pair_iter, &embeddings, &fingerprints, 0.55, 50, |_| {})
             .expect("tier1 must not err");
         let expected: Vec<(String, String)> = vec![
             ("v01".to_string(), "v02".to_string()),
@@ -383,13 +447,17 @@ mod tests {
             ("v02".to_string(), "v04".to_string()),
             ("v03".to_string(), "v04".to_string()),
         ];
-        let observed: Vec<(String, String)> = passed
+        let observed: Vec<(String, String)> = evaluations
             .iter()
-            .map(|p| (p.a.clone(), p.b.clone()))
+            .map(|e| (e.pair.a.clone(), e.pair.b.clone()))
             .collect();
         assert_eq!(
             observed, expected,
             "tier1 output must preserve pair_iter source order"
+        );
+        assert!(
+            evaluations.iter().all(|e| e.passed),
+            "all pairs share identical embeddings — every evaluation must report passed=true"
         );
     }
 }

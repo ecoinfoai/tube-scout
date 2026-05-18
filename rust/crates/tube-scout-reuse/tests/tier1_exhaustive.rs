@@ -118,7 +118,7 @@ fn test_tier1_evaluates_every_pair_exhaustively_sc005() {
     // ≥ 0.55 per research.md; orthogonal rows give 0.0). SC-005 is
     // about evaluation *count*, not detection — the chosen thresholds
     // simply remove a confounder.
-    let _passed = tier1::run(
+    let evaluations = tier1::run(
         pair_iter,
         &embeddings,
         &fingerprints,
@@ -138,6 +138,25 @@ fn test_tier1_evaluates_every_pair_exhaustively_sc005() {
          pruning optimization in tier1 violates the exhaustive-coverage \
          principle and must be reverted or accompanied by a spec amendment.",
         expected, N, observed,
+    );
+
+    // FR-015 also requires that every evaluated pair is *persistable*:
+    // data-model.md §"Comparison Result" specifies that tier1-failing
+    // pairs land with `confidence = NULL`, which is only observable if
+    // the row exists. The worker INSERTs one row per element of the
+    // returned `Vec<Tier1Evaluation>`, so the vector length is the
+    // direct upstream of the SC-005 invariant in the SQLite layer.
+    assert_eq!(
+        evaluations.len(),
+        expected,
+        "SC-005 regression (FR-015): tier1::run must return one \
+         Tier1Evaluation per pair (passing AND failing), not only the \
+         passing subset. Expected {} evaluations, got {}. Persisting \
+         only passing pairs would hide tier1-failing pairs from \
+         comparison_results and violate data-model.md §'Comparison \
+         Result'.",
+        expected,
+        evaluations.len(),
     );
 
     // FR-015 also implies *no duplication*: the same pair must not be

@@ -35,8 +35,22 @@ use tube_scout_core::types::{ConfidenceLabel, Pair};
 
 use tube_scout_reuse::pair_iter::PairIterator;
 use tube_scout_reuse::progress::{Phase, ProgressEmitter, WorkerSummary};
-use tube_scout_reuse::tier1;
+use tube_scout_reuse::tier1::{self, Tier1Evaluation};
 use tube_scout_reuse::tier2::{self, CaptionSegment, SideInputs, Tier2Outcome};
+
+/// One pair's outcome accumulated in the batch before commit.
+///
+/// Every tier-1-evaluated pair produces exactly one entry — passing
+/// pairs carry a `Some(Tier2Outcome)`, failing pairs carry `None` and
+/// land in `comparison_results` with NULL tier2/confidence columns
+/// (data-model.md §"Comparison Result": `confidence = NULL` ⇒ "tier1
+/// 통과 못함 = tier2 미수행"). Persisting failing pairs is what makes
+/// SC-005 / FR-015 verifiable downstream — the SQLite row is the
+/// evidence that a pair was evaluated.
+struct PairCommit {
+    evaluation: Tier1Evaluation,
+    tier2: Option<Tier2Outcome>,
+}
 
 /// `--version` string used by the Python orchestrator to verify that the
 /// worker binary matches the SQLite schema version it expects before
@@ -247,7 +261,7 @@ fn run_analyze(args: &Args) -> Result<()> {
         tier1_counter.fetch_add(1, Ordering::Relaxed);
     };
 
-    let tier1_passes: Vec<Pair> = tier1::run(
+    let tier1_evaluations: Vec<Tier1Evaluation> = tier1::run(
         pair_iter,
         &embeddings,
         &fingerprints,
@@ -258,7 +272,7 @@ fn run_analyze(args: &Args) -> Result<()> {
     .context("tier1 evaluation")?;
 
     let pairs_evaluated_tier1 = tier1_counter.load(Ordering::Relaxed);
-    let pairs_passed_tier1 = tier1_passes.len() as u64;
+    let pairs_passed_tier1 = tier1_evaluations.iter().filter(|e| e.passed).count() as u64;
 
     emitter
         .emit(Phase::Tier1, pairs_evaluated_tier1, total_pairs)
@@ -270,6 +284,13 @@ fn run_analyze(args: &Args) -> Result<()> {
     // 1024-pair transactions: BEGIN, INSERT N comparison_results
     // rows, UPSERT one reuse_checkpoints row, UPDATE total_pairs_
     // completed, COMMIT. Each commit boundary is also a progress tick.
+    //
+    // FR-015 / data-model.md §"Comparison Result": every tier-1
+    // evaluated pair must be persisted, even when it fails tier 1.
+    // Failing pairs land with NULL tier2 columns and NULL confidence
+    // (interpreted as "tier1 통과 못함 = tier2 미수행"). The batch loop
+    // iterates the full evaluation set; tier 2 runs only for passing
+    // entries.
     emitter
         .emit(Phase::Tier2, 0, pairs_passed_tier1)
         .context("emit initial tier2 progress")?;
@@ -285,27 +306,37 @@ fn run_analyze(args: &Args) -> Result<()> {
     let mut confidence_low: u64 = 0;
     let mut pairs_evaluated_tier2: u64 = 0;
     let mut total_pairs_completed: u64 = 0;
-    let mut batch: Vec<(Pair, Tier2Outcome)> = Vec::with_capacity(checkpoint_every);
+    let mut batch: Vec<PairCommit> = Vec::with_capacity(checkpoint_every);
     let mut next_pair_idx: i64 = 0;
 
-    for pair in tier1_passes.iter() {
-        let side_a = SideInputs {
-            captions: captions.get(&pair.a).map(|v| v.as_slice()),
-            fingerprint: fingerprints.get(&pair.a).map(|v| v.as_slice()),
+    for evaluation in tier1_evaluations.into_iter() {
+        let tier2_outcome = if evaluation.passed {
+            let pair = &evaluation.pair;
+            let side_a = SideInputs {
+                captions: captions.get(&pair.a).map(|v| v.as_slice()),
+                fingerprint: fingerprints.get(&pair.a).map(|v| v.as_slice()),
+            };
+            let side_b = SideInputs {
+                captions: captions.get(&pair.b).map(|v| v.as_slice()),
+                fingerprint: fingerprints.get(&pair.b).map(|v| v.as_slice()),
+            };
+            let outcome = tier2::evaluate_pair(pair, &side_a, &side_b)
+                .context("tier2 evaluate_pair")?;
+            match outcome.confidence {
+                ConfidenceLabel::High => confidence_high += 1,
+                ConfidenceLabel::Medium => confidence_medium += 1,
+                ConfidenceLabel::Low => confidence_low += 1,
+            }
+            pairs_evaluated_tier2 += 1;
+            Some(outcome)
+        } else {
+            None
         };
-        let side_b = SideInputs {
-            captions: captions.get(&pair.b).map(|v| v.as_slice()),
-            fingerprint: fingerprints.get(&pair.b).map(|v| v.as_slice()),
-        };
-        let outcome = tier2::evaluate_pair(pair, &side_a, &side_b)
-            .context("tier2 evaluate_pair")?;
-        match outcome.confidence {
-            ConfidenceLabel::High => confidence_high += 1,
-            ConfidenceLabel::Medium => confidence_medium += 1,
-            ConfidenceLabel::Low => confidence_low += 1,
-        }
-        pairs_evaluated_tier2 += 1;
-        batch.push((pair.clone(), outcome));
+
+        batch.push(PairCommit {
+            evaluation,
+            tier2: tier2_outcome,
+        });
 
         if batch.len() >= checkpoint_every {
             next_pair_idx += batch.len() as i64;
@@ -390,7 +421,7 @@ fn run_analyze(args: &Args) -> Result<()> {
 fn commit_batch(
     conn: &mut Connection,
     run_id: &str,
-    batch: &mut Vec<(Pair, Tier2Outcome)>,
+    batch: &mut Vec<PairCommit>,
     last_pair_idx: i64,
     total_completed: u64,
 ) -> Result<()> {
@@ -400,23 +431,45 @@ fn commit_batch(
             .prepare_cached(INSERT_COMPARISON_RESULT)
             .context("prepare INSERT_COMPARISON_RESULT")?;
         let now = chrono::Utc::now().to_rfc3339();
-        for (pair, outcome) in batch.iter() {
-            let span_json = serde_json::to_string(&outcome.spans)
-                .context("serialize span_info_json")?;
-            let confidence_str = outcome.confidence.as_str();
-            // tier1_cosine_score / tier1_fp_hamming are recomputed
-            // inside tier1::run but the value is not propagated out
-            // today — leave them NULL until T060 plumbs the scores
-            // through. Tests pin the v5 column *list*, not the
-            // values, so this is the minimal correct shape.
+        for commit in batch.iter() {
+            let pair = &commit.evaluation.pair;
+            // Tier-1 signal columns are populated from the
+            // Tier1Evaluation; either side may be NULL when the
+            // corresponding signal (embedding row or fingerprint blob)
+            // was unavailable for one of the two videos.
+            let cosine_score: Option<f64> =
+                commit.evaluation.cosine_score.map(|v| v as f64);
+            let fp_hamming: Option<i64> = commit.evaluation.fp_hamming;
+
+            // FR-015 / data-model.md §"Comparison Result":
+            // tier1-failing pairs MUST still be persisted, with NULL
+            // tier2 columns + NULL confidence to mark the "tier1 통과
+            // 못함 = tier2 미수행" state. Passing pairs carry the full
+            // tier-2 verdict produced by `tier2::evaluate_pair`.
+            let (evidence_score, span_json, confidence_str): (
+                Option<f64>,
+                Option<String>,
+                Option<&'static str>,
+            ) = match &commit.tier2 {
+                Some(outcome) => {
+                    let span_json = serde_json::to_string(&outcome.spans)
+                        .context("serialize span_info_json")?;
+                    (
+                        Some(outcome.evidence_score),
+                        Some(span_json),
+                        Some(outcome.confidence.as_str()),
+                    )
+                }
+                None => (None, None, None),
+            };
             insert_stmt
                 .execute(rusqlite::params![
                     run_id,
                     pair.a,
                     pair.b,
-                    rusqlite::types::Null,
-                    rusqlite::types::Null,
-                    outcome.evidence_score,
+                    cosine_score,
+                    fp_hamming,
+                    evidence_score,
                     span_json,
                     confidence_str,
                     now,
