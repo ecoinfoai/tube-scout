@@ -8,9 +8,16 @@
       url = "github:ryantm/agenix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # rust-overlay pins a specific rustc/cargo toolchain from
+    # rust-toolchain.toml so the spec 019 Rust worker workspace builds
+    # against a known channel regardless of nixpkgs drift (research.md §5).
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs, flake-utils, agenix, ... }:
+  outputs = { self, nixpkgs, flake-utils, agenix, rust-overlay, ... }:
     let
       # NixOS module: services.tube-scout-admin-web.{enable,package,...}.
       # Consumers must `imports = [ inputs.tube-scout.nixosModules.default
@@ -25,15 +32,31 @@
       };
     } // flake-utils.lib.eachDefaultSystem (system:
       let
-        pkgs = import nixpkgs { inherit system; };
+        # Apply rust-overlay so `pkgs.rust-bin.fromRustupToolchainFile`
+        # is available for pinning the spec 019 Rust worker toolchain.
+        pkgs = import nixpkgs {
+          inherit system;
+          overlays = [ (import rust-overlay) ];
+        };
 
         # Separate instantiation that permits unfree packages (NVIDIA cuDNN
         # ships under the cuDNN EULA). Scoped to the optional `gpu` shell so
-        # the default shell remains fully free-software.
+        # the default shell remains fully free-software. The rust-overlay
+        # is also applied here so the GPU shell shares the same rustc
+        # binary as default + rust shells (rust-overlay itself pulls no
+        # unfree packages).
         pkgsUnfree = import nixpkgs {
           inherit system;
           config.allowUnfree = true;
+          overlays = [ (import rust-overlay) ];
         };
+
+        # Rust toolchain pinned via ./rust/rust-toolchain.toml (channel
+        # 1.75 — set in spec 019 T002). Reused by devShells.default,
+        # devShells.gpu, and devShells.rust so cargo behaviour is
+        # identical across shells.
+        rustToolchain = pkgs.rust-bin.fromRustupToolchainFile
+          ./rust/rust-toolchain.toml;
 
         # Note (pyproject extras ↔ devShell parity, audit v3 G-3.a 2026-05-17):
         # Whenever a new heavyweight runtime dependency lands in
@@ -140,8 +163,16 @@
       {
         # Default shell: CPU-only. faster-whisper still works via the
         # CTranslate2 CPU backend (int8). No unfree dependencies.
+        # spec 019: ships rustToolchain + openblas so `cargo build` of
+        # the rust/ workspace (tube-scout-core uses
+        # ndarray-linalg["openblas-system"]) succeeds from the default
+        # shell. Closure grows ~20-50 MB but avoids a footgun where
+        # cargo build silently links against a missing system lib.
         devShells.default = pkgs.mkShell {
-          buildInputs = commonBuildInputs;
+          buildInputs = commonBuildInputs ++ [
+            rustToolchain
+            pkgs.openblas
+          ];
 
           shellHook = ''
             ${commonShellHookPrefix}
@@ -156,12 +187,39 @@
         #   nix develop .#gpu
         # or in direnv:
         #   echo 'use flake .#gpu' > .envrc.local && direnv allow
+        # spec 019: includes the same rustToolchain + openblas as the
+        # default shell so GPU developers can also run `cargo build`.
+        # gpuLibPath / gpuLibPathString remain untouched (CLAUDE.md
+        # Consistency Invariants §1 + §3).
         devShells.gpu = pkgsUnfree.mkShell {
-          buildInputs = commonBuildInputs ++ gpuLibPath;
+          buildInputs = commonBuildInputs ++ gpuLibPath ++ [
+            rustToolchain
+            pkgsUnfree.openblas
+          ];
 
           shellHook = ''
             ${commonShellHookPrefix}
             export LD_LIBRARY_PATH="$LD_LIBRARY_PATH_BASE:${gpuLibPathString}:''${LD_LIBRARY_PATH}"
+          '';
+        };
+
+        # Rust-only shell: minimal closure for working inside ./rust
+        # without pulling the full Python toolchain. Used by spec 019
+        # CI lanes and contributors who only edit the Rust worker.
+        # rusqlite links against system libsqlite3 (sqlite), fpcalc is
+        # invoked as a subprocess by integration tests (chromaprint),
+        # and ndarray-linalg["openblas-system"] needs openblas + pkg-config.
+        devShells.rust = pkgs.mkShell {
+          buildInputs = [
+            rustToolchain
+            pkgs.pkg-config
+            pkgs.openblas
+            pkgs.sqlite
+            pkgs.chromaprint
+          ];
+
+          shellHook = ''
+            export PKG_CONFIG_PATH="${pkgs.openblas}/lib/pkgconfig:''${PKG_CONFIG_PATH}"
           '';
         };
       });
