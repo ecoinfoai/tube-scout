@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
 # The module under test does not exist yet (T046). Importing it at
 # collection time produces the RED signal expected by the spec.
@@ -70,7 +70,35 @@ def _make_department_dir(tmp_path: Path, alias: str = "nursing") -> Path:
 
 
 def _runner() -> CliRunner:
-    return CliRunner(mix_stderr=False)
+    """Build a CliRunner.
+
+    Newer typer/click (>=0.13 / >=8.2) dropped the ``mix_stderr`` kwarg
+    in favour of always merging the streams. We construct the runner
+    defensively so the contract test runs against either version. The
+    individual tests use ``_combined_output(result)`` to read stderr
+    content without tripping the ``stderr_separate=False`` ValueError
+    that the merged-stream variant raises.
+    """
+    try:
+        return CliRunner(mix_stderr=False)
+    except TypeError:
+        return CliRunner()
+
+
+def _combined_output(result: Result) -> str:
+    """Return ``result.output + result.stderr`` across runner variants.
+
+    On click >=8.2 / typer >=0.13 the streams are merged and accessing
+    ``result.stderr`` raises ``ValueError``. We fall back to
+    ``result.output`` (which already contains both streams) in that
+    case so the contract assertions remain meaningful.
+    """
+    output = result.output or ""
+    try:
+        stderr = result.stderr or ""
+    except ValueError:
+        return output
+    return output + stderr
 
 
 # ─── 1. Required argument & input validation (exit 2) ──────────────────────
@@ -104,7 +132,7 @@ def test_reuse_analyze_rejects_unknown_department(tmp_path: Path) -> None:
         "Unknown department must exit 2 per cli-commands.md §2\n"
         f"output={result.output!r} stderr={result.stderr!r}"
     )
-    combined = result.output + result.stderr
+    combined = _combined_output(result)
     assert "nonexistent_dept" in combined, (
         "Error message must name the missing alias (cli-commands.md §4)"
     )
@@ -468,7 +496,7 @@ def test_reuse_analyze_already_analyzed_message(tmp_path: Path) -> None:
         )
 
     assert result.exit_code == 0
-    combined = result.output + result.stderr
+    combined = _combined_output(result)
     assert "Already analyzed" in combined or "already" in combined.lower(), (
         "Idempotent success short-circuit must surface 'Already analyzed' "
         "per cli-commands.md §4\n"
