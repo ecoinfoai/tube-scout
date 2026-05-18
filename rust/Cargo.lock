@@ -2116,6 +2116,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
+ "ndarray 0.17.2",
  "rayon",
  "serde_json",
  "tube-scout-core",
