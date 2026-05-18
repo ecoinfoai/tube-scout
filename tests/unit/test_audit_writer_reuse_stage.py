@@ -27,7 +27,6 @@ import csv
 import json
 import re
 
-
 REQUIRED_FIELDS: tuple[str, ...] = (
     "ts",
     "stage",

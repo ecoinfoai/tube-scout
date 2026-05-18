@@ -7,6 +7,7 @@ Header written once on file creation (data-model E-5, E-12).
 
 import atexit
 import csv
+import json
 import logging
 import os
 import time
@@ -120,6 +121,26 @@ SOURCE_VIDEO_CLEANUP_FIELDNAMES: tuple[str, ...] = (
     "timestamp",
 )
 
+# ─── spec 019 reuse_analyze stage fieldnames (cli-commands.md §3) ─────────────
+
+REUSE_ANALYZE_FIELDNAMES: tuple[str, ...] = (
+    "ts",
+    "stage",
+    "run_id",
+    "department",
+    "mode",
+    "since",
+    "cosine_threshold",
+    "fp_distance_threshold",
+    "outcome",
+    "reason",
+    "exit_code",
+    "duration_sec",
+    "pairs_completed",
+    "excluded_videos",
+    "report_path",
+)
+
 STAGE_FIELDNAMES: dict[str, tuple[str, ...]] = {
     "takeout_ingest": TAKEOUT_INGEST_FIELDNAMES,
     "audio_extract": AUDIO_EXTRACT_FIELDNAMES,
@@ -131,6 +152,7 @@ STAGE_FIELDNAMES: dict[str, tuple[str, ...]] = {
     "kb_export": KB_EXPORT_FIELDNAMES,
     "ingest_orchestrator": INGEST_ORCHESTRATOR_FIELDNAMES,
     "source_video_cleanup": SOURCE_VIDEO_CLEANUP_FIELDNAMES,
+    "reuse_analyze": REUSE_ANALYZE_FIELDNAMES,
 }
 
 # Closed vocabulary for ingest_orchestrator stage reason field (DOC-2).
@@ -164,6 +186,11 @@ CLEANUP_REASONS: frozenset[str] = frozenset({
 })
 
 VALID_RESULTS: frozenset[str] = frozenset({"success", "skip", "fail"})
+
+# Closed vocabulary for reuse_analyze stage `outcome` column (spec 019,
+# cli-commands.md §3). Distinct from VALID_RESULTS — the reuse_analyze
+# stage records a per-run outcome, not a per-row result.
+REUSE_ANALYZE_OUTCOMES: frozenset[str] = frozenset({"success", "partial", "failed"})
 
 _RETRY_DELAYS: tuple[float, ...] = (0.1, 0.2, 0.5)
 
@@ -344,3 +371,47 @@ class AuditWriter:
         default = row.get("fingerprint_input_policy", "n/a")
         row = {**row, "fingerprint_input_policy": default}
         self.append_row("fingerprint", row)
+
+    def append_reuse_analyze_row(self, row: dict) -> None:
+        """Append a row to reuse_analyze_audit.csv (spec 019, cli-commands.md §3).
+
+        One row is emitted per ``tube-scout reuse analyze`` invocation,
+        capturing the full execution metadata (run_id, department, mode,
+        thresholds, outcome, exit_code, duration, pairs_completed,
+        excluded_videos, report_path).
+
+        Bypasses the generic ``append_row`` dispatcher because the
+        reuse_analyze stage validates ``outcome`` against
+        ``REUSE_ANALYZE_OUTCOMES`` rather than ``result`` against
+        ``VALID_RESULTS``.
+
+        Args:
+            row: Dict with keys matching REUSE_ANALYZE_FIELDNAMES.
+                ``excluded_videos`` may be a list[str]; it is JSON-serialized
+                into the CSV cell for unambiguous round-trip.
+
+        Failures are logged and swallowed — callers must not abort on
+        audit errors.
+        """
+        try:
+            outcome = row.get("outcome")
+            if outcome not in REUSE_ANALYZE_OUTCOMES:
+                raise ValueError(
+                    f"row['outcome'] must be one of {sorted(REUSE_ANALYZE_OUTCOMES)}, "
+                    f"got {outcome!r}"
+                )
+            excluded = row.get("excluded_videos", [])
+            if isinstance(excluded, list):
+                serialized = json.dumps(excluded, ensure_ascii=False)
+            else:
+                serialized = str(excluded)
+            row = {**row, "excluded_videos": serialized}
+            self._append_row(
+                self._collect_dir / "reuse_analyze_audit.csv",
+                REUSE_ANALYZE_FIELDNAMES,
+                row,
+            )
+        except ValueError as exc:
+            _logger.warning(
+                "audit_writer.append_reuse_analyze_row: validation error: %s", exc
+            )
