@@ -184,6 +184,83 @@ impl PairIterator {
         }
     }
 
+    /// Skip the first `skip_count` pairs the iterator would otherwise
+    /// emit, preserving exact `size_hint` semantics.
+    ///
+    /// Used by the worker's `--resume-from <pair_idx>` flow
+    /// (worker-protocol.md §7) — after a partial run committed
+    /// `last_completed_pair_idx`, the resumed worker must advance past
+    /// the first `last_completed_pair_idx + 1` pairs so it emits
+    /// exactly the unprocessed tail. Building the iterator and then
+    /// calling `Iterator::skip(n)` would also work but would erase the
+    /// `size_hint` exactness (the Skip adapter delegates to the
+    /// underlying hint without subtracting `n`), which the
+    /// orchestrator-facing ETA path relies on.
+    ///
+    /// Implementation: drain `skip_count` pairs via `next()` so the
+    /// incremental-mode `remaining` counter and the full-mode `(i, j)`
+    /// indices stay in lockstep with the iterator's actual position.
+    /// This trades O(skip_count) cycles at construction time for the
+    /// guarantee that downstream consumers (rayon + ETA) see the right
+    /// remaining count.
+    ///
+    /// Args:
+    ///     skip_count: number of pairs to discard from the front of
+    ///         the iteration. Values exceeding the available pair
+    ///         count exhaust the iterator (subsequent `next()` returns
+    ///         `None`); zero is a no-op.
+    pub fn advance_by(&mut self, skip_count: usize) {
+        for _ in 0..skip_count {
+            if self.next().is_none() {
+                break;
+            }
+        }
+    }
+
+    /// Build a full-mode iterator already advanced past the first
+    /// `start_idx` pairs, i.e. the next `next()` call returns the pair
+    /// at position `start_idx`.
+    ///
+    /// Convenience wrapper over `new_full` + `advance_by` for the
+    /// worker's `--resume-from <pair_idx>` flow: callers compute
+    /// `start_idx = resume_from + 1` (the next pair to evaluate after
+    /// the last committed one) and pass it here. Behaviour is identical
+    /// to `new_full(...).advance_by(start_idx)` but reads more
+    /// intentfully at the call site.
+    ///
+    /// Args:
+    ///     video_ids: department video pool — same contract as
+    ///         `new_full` (may be unsorted, MUST be distinct).
+    ///     start_idx: 0-based pair index at which iteration should
+    ///         start. `0` is equivalent to `new_full`. Values
+    ///         exceeding `N*(N-1)/2` yield an empty iterator.
+    pub fn new_full_from(video_ids: &[String], start_idx: usize) -> Self {
+        let mut iter = Self::new_full(video_ids);
+        iter.advance_by(start_idx);
+        iter
+    }
+
+    /// Build an incremental-mode iterator already advanced past the
+    /// first `start_idx` pairs the unsliced variant would have emitted.
+    ///
+    /// Mirrors `new_full_from` for the `--mode=incremental` + `--resume-
+    /// from` combination. The skip semantics operate on the *post-filter*
+    /// sequence (i.e. only pairs the iterator would actually yield count
+    /// toward `start_idx`), which is what the orchestrator's
+    /// `last_completed_pair_idx` records — that index counts emitted
+    /// pairs, not raw `(i, j)` cells.
+    pub fn new_incremental_from(
+        all_video_ids: &[String],
+        new_video_ids: &[String],
+        include_new_pair_nc2: bool,
+        start_idx: usize,
+    ) -> Self {
+        let mut iter =
+            Self::new_incremental(all_video_ids, new_video_ids, include_new_pair_nc2);
+        iter.advance_by(start_idx);
+        iter
+    }
+
     /// Remaining pair count for the current iterator state.
     ///
     /// Used by `Iterator::size_hint` (for downstream ETA) and as an
@@ -355,6 +432,40 @@ mod tests {
                 next
             );
         }
+    }
+
+    #[test]
+    fn test_pair_iter_full_from_skips_first_n_pairs() {
+        // worker-protocol.md §7 resume flow: `--resume-from idx` means
+        // the worker must continue with pair index `idx + 1`. For N=5
+        // the canonical sequence is:
+        //   0: (a,b)  1: (a,c)  2: (a,d)  3: (a,e)
+        //   4: (b,c)  5: (b,d)  6: (b,e)
+        //   7: (c,d)  8: (c,e)
+        //   9: (d,e)
+        // `new_full_from(..., 4)` must yield the tail [(b,c), (b,d), …,
+        // (d,e)] — i.e. the original sequence with the first 4 dropped.
+        let ids = five_videos();
+        let full: Vec<Pair> = PairIterator::new_full(&ids).collect();
+        let resumed: Vec<Pair> = PairIterator::new_full_from(&ids, 4).collect();
+        let expected_tail: Vec<Pair> = full.iter().skip(4).cloned().collect();
+        assert_eq!(
+            resumed, expected_tail,
+            "new_full_from must yield the tail of the full sequence \
+             starting at the requested index"
+        );
+        assert_eq!(resumed.len(), 6, "C(5,2)=10 minus 4 skipped = 6");
+    }
+
+    #[test]
+    fn test_pair_iter_full_from_size_hint_matches_remaining() {
+        // The exact-size contract on size_hint is what the orchestrator
+        // reads to drive ETA + rayon partitioning. After skipping 4
+        // pairs of a 10-pair full run, the hint must report 6 — not 10
+        // (Skip<Iterator> bug) and not 0 (over-eager advance).
+        let ids = five_videos();
+        let resumed = PairIterator::new_full_from(&ids, 4);
+        assert_eq!(resumed.size_hint(), (6, Some(6)));
     }
 
     #[test]

@@ -266,7 +266,20 @@ fn run_analyze(args: &Args) -> Result<RunOutcome> {
     let fingerprints = load_fingerprints(&conn).context("load audio_fingerprint blobs")?;
     let captions = load_captions_for_pool(&args.db, &video_ids);
 
-    // ── Pair iterator selection (T054) ──────────────────────────────
+    // ── Resume offset (T068) ────────────────────────────────────────
+    //
+    // worker-protocol.md §7: `--resume-from <pair_idx>` instructs the
+    // worker to skip the first `pair_idx + 1` pairs of the canonical
+    // iterator sequence so iteration continues with pair index
+    // `pair_idx + 1`. Values < 0 are treated as "no resume" — the clap
+    // parser already keeps them as Option<i64>, but the explicit guard
+    // here protects against a future migration to a non-optional type.
+    let resume_skip: usize = match args.resume_from {
+        Some(idx) if idx >= 0 => (idx as usize).saturating_add(1),
+        _ => 0,
+    };
+
+    // ── Pair iterator selection (T054 + T068) ───────────────────────
     //
     // Incremental mode reads `video_metadata.ingested_at >= since` for
     // the new-video subset, then drives `PairIterator::new_incremental`
@@ -330,17 +343,18 @@ fn run_analyze(args: &Args) -> Result<RunOutcome> {
             0
         };
         let total = cross + new_nc2;
-        let iter = PairIterator::new_incremental(
+        let iter = PairIterator::new_incremental_from(
             &video_ids,
             &new_video_ids,
             include_new_pair_nc2,
+            resume_skip,
         );
         (iter, total)
     } else {
         // Full mode — every nC2 pair. Total = C(N, 2).
         let n = video_ids.len() as u64;
         let total: u64 = if n < 2 { 0 } else { (n * (n - 1)) / 2 };
-        (PairIterator::new_full(&video_ids), total)
+        (PairIterator::new_full_from(&video_ids, resume_skip), total)
     };
 
     // ── Tier 1 ──────────────────────────────────────────────────────
@@ -409,9 +423,16 @@ fn run_analyze(args: &Args) -> Result<RunOutcome> {
     let mut confidence_medium: u64 = 0;
     let mut confidence_low: u64 = 0;
     let mut pairs_evaluated_tier2: u64 = 0;
-    let mut total_pairs_completed: u64 = 0;
+    // Both counters start from the resume offset so the checkpoint and
+    // `reuse_runs.total_pairs_completed` it stamps are *absolute* pair
+    // indices over the canonical lex sequence — not relative to this
+    // resumed worker invocation. Without this, a `--resume-from 1023`
+    // run would write `last_completed_pair_idx = (992 - 1) = 991` on
+    // its terminal batch and a subsequent re-resume would re-process
+    // pairs 992..1023 (worker-protocol.md §7).
+    let mut total_pairs_completed: u64 = resume_skip as u64;
     let mut batch: Vec<PairCommit> = Vec::with_capacity(checkpoint_every);
-    let mut next_pair_idx: i64 = 0;
+    let mut next_pair_idx: i64 = resume_skip as i64;
 
     for evaluation in tier1_evaluations.into_iter() {
         let tier2_outcome = if evaluation.passed {
