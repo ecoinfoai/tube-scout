@@ -504,6 +504,350 @@ def test_reuse_analyze_already_analyzed_message(tmp_path: Path) -> None:
     )
 
 
+# ─── 6. T052 RED — `--since` / `--no-new-pair-nc2` incremental contract ─────
+#
+# cli-commands.md §1.1 (line 46-47, 53-54) + §2 (line 169-170) + spec.md
+# FR-006/FR-007 govern incremental mode activation and the new-vs-new
+# nC2 sub-pass toggle. T057 (Phase 4 impl) wires both options through
+# to ``AnalysisInput`` (T017 already exposes the field surface).
+#
+# Each test patches ``reuse_orchestrator.run_analyze`` and asserts the
+# orchestrator was invoked with the correctly-built ``AnalysisInput``.
+# The ``AnalysisInput`` field names per ``models/reuse.py`` are:
+#     mode: Literal["full", "incremental"]
+#     since_ts: str | None
+#     no_new_pair_nc2: bool
+# Tests below pin those exact names — if T057 lands with a different
+# field name, this contract will surface the mismatch.
+
+
+def _success_stub(run_id_suffix: str) -> _StubRunOutcome:
+    """Build a no-op success stub for tests that exercise option wiring.
+
+    Args:
+        run_id_suffix: 12-char suffix appended to the synthetic UUID so
+            individual tests stay distinguishable in failure messages.
+
+    Returns:
+        A :class:`_StubRunOutcome` whose exit_code is ``0`` and whose
+        report_path is empty — sufficient to drive the CLI past the
+        orchestrator call without triggering report rendering branches.
+    """
+    return _StubRunOutcome(
+        run_id=f"9e3a0000-0000-0000-0000-{run_id_suffix:>012s}",
+        status="success",
+        exit_code=0,
+        pairs_total=0,
+        pairs_high=0,
+        pairs_medium=0,
+        pairs_low=0,
+        report_path="",
+        reason="already_analyzed",  # short-circuits report rendering
+    )
+
+
+def _extract_analysis_input(mock_run_analyze) -> object:
+    """Return the ``AnalysisInput`` instance the CLI passed to the orchestrator.
+
+    ``run_analyze`` takes ``input`` as the first positional argument
+    (see ``services/reuse_orchestrator.py`` line 124). The CLI in
+    ``tube_scout.cli.reuse.analyze`` calls it positionally, so we
+    read ``call_args.args[0]``.
+
+    Args:
+        mock_run_analyze: The patched ``run_analyze`` mock.
+
+    Returns:
+        The :class:`AnalysisInput` passed by the CLI.
+    """
+    assert mock_run_analyze.called, "CLI did not invoke run_analyze"
+    call = mock_run_analyze.call_args
+    if call.args:
+        return call.args[0]
+    return call.kwargs["input"]
+
+
+def test_since_option_activates_incremental_mode(tmp_path: Path) -> None:
+    """``--since YYYY-MM-DD`` must promote mode to ``"incremental"``.
+
+    cli-commands.md §1.1 line 46-47 + FR-006: any operator-supplied
+    ``--since`` flips the run from full to incremental and the parsed
+    timestamp is forwarded to the orchestrator as ``since_ts``.
+    """
+    data_root = _make_department_dir(tmp_path)
+    with patch(
+        "tube_scout.services.reuse_orchestrator.run_analyze",
+        return_value=_success_stub("000000000010"),
+    ) as mock_run_analyze:
+        result = _runner().invoke(
+            app,
+            [
+                "reuse",
+                "analyze",
+                "--department",
+                "nursing",
+                "--since",
+                "2026-05-10",
+                "--data-dir",
+                str(data_root),
+            ],
+        )
+
+    assert result.exit_code == 0, (
+        f"--since with valid ISO date must succeed, got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    analysis_input = _extract_analysis_input(mock_run_analyze)
+    assert analysis_input.mode == "incremental", (
+        "AnalysisInput.mode must be 'incremental' when --since is supplied "
+        f"(cli-commands.md §1.1, FR-006); got {analysis_input.mode!r}"
+    )
+    assert analysis_input.since_ts == "2026-05-10", (
+        "AnalysisInput.since_ts must carry the parsed --since value verbatim "
+        f"(cli-commands.md §1.1); got {analysis_input.since_ts!r}"
+    )
+
+
+def test_since_invalid_iso_8601_exits_2(tmp_path: Path) -> None:
+    """Non-ISO-8601 ``--since`` value must exit 2 (cli-commands.md §2)."""
+    data_root = _make_department_dir(tmp_path)
+    result = _runner().invoke(
+        app,
+        [
+            "reuse",
+            "analyze",
+            "--department",
+            "nursing",
+            "--since",
+            "not-a-date",
+            "--data-dir",
+            str(data_root),
+        ],
+    )
+    assert result.exit_code == 2, (
+        "Invalid ISO-8601 --since must exit 2 per cli-commands.md §2 "
+        f"(line 169-170); got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    combined = _combined_output(result)
+    assert (
+        "ISO-8601" in combined or "Invalid date" in combined or "invalid" in combined.lower()
+    ), (
+        "Error message must mention ISO-8601 / Invalid date per "
+        f"cli-commands.md §4 (English operator messages); combined={combined!r}"
+    )
+
+
+def test_since_omitted_defaults_to_full_mode(tmp_path: Path) -> None:
+    """No ``--since`` => mode='full', since_ts=None (cli-commands.md §1.1)."""
+    data_root = _make_department_dir(tmp_path)
+    with patch(
+        "tube_scout.services.reuse_orchestrator.run_analyze",
+        return_value=_success_stub("000000000011"),
+    ) as mock_run_analyze:
+        result = _runner().invoke(
+            app,
+            [
+                "reuse",
+                "analyze",
+                "--department",
+                "nursing",
+                "--data-dir",
+                str(data_root),
+            ],
+        )
+
+    assert result.exit_code == 0, (
+        f"Default invocation must succeed, got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    analysis_input = _extract_analysis_input(mock_run_analyze)
+    assert analysis_input.mode == "full", (
+        "AnalysisInput.mode must default to 'full' when --since is omitted "
+        f"(cli-commands.md §1.1, FR-006); got {analysis_input.mode!r}"
+    )
+    assert analysis_input.since_ts is None, (
+        "AnalysisInput.since_ts must be None in full mode "
+        f"(cli-commands.md §1.1); got {analysis_input.since_ts!r}"
+    )
+    assert analysis_input.no_new_pair_nc2 is False, (
+        "AnalysisInput.no_new_pair_nc2 must default to False "
+        f"(cli-commands.md §1.1); got {analysis_input.no_new_pair_nc2!r}"
+    )
+
+
+def test_no_new_pair_nc2_flag_forwarded_to_orchestrator(tmp_path: Path) -> None:
+    """``--no-new-pair-nc2`` must set ``AnalysisInput.no_new_pair_nc2=True``.
+
+    cli-commands.md §1.1 line 53-54 + FR-007: in incremental mode the
+    operator can opt out of the new-vs-new nC2 sub-pass. The flag is
+    forwarded verbatim to the orchestrator as ``no_new_pair_nc2``.
+    """
+    data_root = _make_department_dir(tmp_path)
+    with patch(
+        "tube_scout.services.reuse_orchestrator.run_analyze",
+        return_value=_success_stub("000000000012"),
+    ) as mock_run_analyze:
+        result = _runner().invoke(
+            app,
+            [
+                "reuse",
+                "analyze",
+                "--department",
+                "nursing",
+                "--since",
+                "2026-05-10",
+                "--no-new-pair-nc2",
+                "--data-dir",
+                str(data_root),
+            ],
+        )
+
+    assert result.exit_code == 0, (
+        f"--since + --no-new-pair-nc2 combo must succeed, got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    analysis_input = _extract_analysis_input(mock_run_analyze)
+    assert analysis_input.mode == "incremental", (
+        "AnalysisInput.mode must be 'incremental' when --since is supplied "
+        f"(cli-commands.md §1.1); got {analysis_input.mode!r}"
+    )
+    assert analysis_input.no_new_pair_nc2 is True, (
+        "AnalysisInput.no_new_pair_nc2 must be True when --no-new-pair-nc2 "
+        f"is supplied (cli-commands.md §1.1 line 53-54, FR-007); "
+        f"got {analysis_input.no_new_pair_nc2!r}"
+    )
+
+
+def test_no_new_pair_nc2_without_since_is_silent_no_op(tmp_path: Path) -> None:
+    """``--no-new-pair-nc2`` without ``--since`` must be a silent no-op.
+
+    cli-commands.md §1.1 does not forbid the combination explicitly.
+    Operationally the flag is meaningless in full mode (no new-K pool
+    exists). The chosen contract is **silent no-op**: CLI still exits
+    0, mode='full', and the flag is forwarded as-is so the orchestrator
+    can log / audit it but ignore it semantically.
+    """
+    data_root = _make_department_dir(tmp_path)
+    with patch(
+        "tube_scout.services.reuse_orchestrator.run_analyze",
+        return_value=_success_stub("000000000013"),
+    ) as mock_run_analyze:
+        result = _runner().invoke(
+            app,
+            [
+                "reuse",
+                "analyze",
+                "--department",
+                "nursing",
+                "--no-new-pair-nc2",
+                "--data-dir",
+                str(data_root),
+            ],
+        )
+
+    assert result.exit_code == 0, (
+        "--no-new-pair-nc2 without --since must be silent no-op (exit 0), "
+        f"got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    analysis_input = _extract_analysis_input(mock_run_analyze)
+    assert analysis_input.mode == "full", (
+        "AnalysisInput.mode must remain 'full' when --since is omitted, "
+        f"even if --no-new-pair-nc2 is present; got {analysis_input.mode!r}"
+    )
+    assert analysis_input.no_new_pair_nc2 is True, (
+        "AnalysisInput.no_new_pair_nc2 must still forward the flag (the "
+        "orchestrator decides how to treat it in full mode); "
+        f"got {analysis_input.no_new_pair_nc2!r}"
+    )
+
+
+def test_since_iso_date_with_time_component_parses(tmp_path: Path) -> None:
+    """``--since 2026-05-10T15:30:00`` (full ISO-8601) must parse.
+
+    cli-commands.md §2 line 170: regex
+    ``YYYY-MM-DD[THH:MM:SS]`` — both shapes are valid.
+    """
+    data_root = _make_department_dir(tmp_path)
+    with patch(
+        "tube_scout.services.reuse_orchestrator.run_analyze",
+        return_value=_success_stub("000000000014"),
+    ) as mock_run_analyze:
+        result = _runner().invoke(
+            app,
+            [
+                "reuse",
+                "analyze",
+                "--department",
+                "nursing",
+                "--since",
+                "2026-05-10T15:30:00",
+                "--data-dir",
+                str(data_root),
+            ],
+        )
+
+    assert result.exit_code == 0, (
+        "Full ISO-8601 timestamp must parse per cli-commands.md §2, "
+        f"got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    analysis_input = _extract_analysis_input(mock_run_analyze)
+    assert analysis_input.since_ts == "2026-05-10T15:30:00", (
+        "AnalysisInput.since_ts must carry the full timestamp verbatim "
+        f"(cli-commands.md §2); got {analysis_input.since_ts!r}"
+    )
+    assert analysis_input.mode == "incremental", (
+        f"mode must be 'incremental'; got {analysis_input.mode!r}"
+    )
+
+
+def test_since_propagates_to_orchestrator_audit_inputs(tmp_path: Path) -> None:
+    """The ``AnalysisInput`` handed to the orchestrator carries mode+since.
+
+    cli-commands.md §3 (audit log shape) requires the audit record to
+    include ``mode`` and ``since`` columns. The orchestrator (T043) owns
+    actual CSV emission; this contract test pins the *handoff* — i.e.
+    that the orchestrator receives the right values so it can emit them
+    truthfully. End-to-end CSV schema validation lives in T078.
+    """
+    data_root = _make_department_dir(tmp_path)
+    with patch(
+        "tube_scout.services.reuse_orchestrator.run_analyze",
+        return_value=_success_stub("000000000015"),
+    ) as mock_run_analyze:
+        result = _runner().invoke(
+            app,
+            [
+                "reuse",
+                "analyze",
+                "--department",
+                "nursing",
+                "--since",
+                "2026-05-10",
+                "--data-dir",
+                str(data_root),
+            ],
+        )
+
+    assert result.exit_code == 0, (
+        f"Audit-input handoff test must succeed, got {result.exit_code}\n"
+        f"output={result.output!r} stderr={result.stderr!r}"
+    )
+    analysis_input = _extract_analysis_input(mock_run_analyze)
+    # These two fields feed the audit row 'mode' + 'since' columns
+    # (audit_writer.REUSE_ANALYZE_FIELDNAMES, cli-commands.md §3).
+    assert analysis_input.mode == "incremental", (
+        "Audit row 'mode' column derives from AnalysisInput.mode "
+        f"(cli-commands.md §3); got {analysis_input.mode!r}"
+    )
+    assert analysis_input.since_ts == "2026-05-10", (
+        "Audit row 'since' column derives from AnalysisInput.since_ts "
+        f"(cli-commands.md §3); got {analysis_input.since_ts!r}"
+    )
+
+
 # Compile-time sanity: pytest will import this module and find these tests.
 # The import of ``tube_scout.cli.reuse`` at the top of this file is the
 # primary RED signal — once T046 lands, the import resolves and the
@@ -522,6 +866,14 @@ __all__: list[str] = [
     "test_reuse_analyze_exit_code_10_worker_terminated",
     "test_reuse_analyze_exit_code_1_general_failure",
     "test_reuse_analyze_already_analyzed_message",
+    # T052 — incremental-mode contract extension
+    "test_since_option_activates_incremental_mode",
+    "test_since_invalid_iso_8601_exits_2",
+    "test_since_omitted_defaults_to_full_mode",
+    "test_no_new_pair_nc2_flag_forwarded_to_orchestrator",
+    "test_no_new_pair_nc2_without_since_is_silent_no_op",
+    "test_since_iso_date_with_time_component_parses",
+    "test_since_propagates_to_orchestrator_audit_inputs",
 ]
 
 
