@@ -1,6 +1,74 @@
-// Production types (Pair, RunMeta, ProgressPhase, ConfidenceLabel, ...)
-// are intentionally NOT defined here yet. T025 (GREEN) will add them
-// above this test module. T024 (RED) is the failing-test step.
+//! Core type definitions for spec 019 reuse analysis worker.
+
+use serde::{Deserialize, Serialize};
+
+/// A department alias used to identify a department's video pool.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Department {
+    pub alias: String,
+}
+
+/// A single video in a department's pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Video {
+    pub video_id: String,
+    pub ingested_at: Option<String>,
+}
+
+/// A canonical video-pair with the `a < b` invariant.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Pair {
+    pub a: String,
+    pub b: String,
+}
+
+impl Pair {
+    /// Construct a `Pair`, normalizing so that `a < b`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x == y`; a pair of identical video ids has no meaning
+    /// in nC2 reuse comparison.
+    pub fn new(x: String, y: String) -> Self {
+        assert!(x != y, "Pair requires distinct video ids");
+        if x < y {
+            Pair { a: x, b: y }
+        } else {
+            Pair { a: y, b: x }
+        }
+    }
+}
+
+/// Run metadata for a single reuse analysis invocation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunMeta {
+    pub run_id: String,
+    pub department: String,
+    pub mode: String,
+    pub since_ts: Option<String>,
+    pub cosine_threshold: f64,
+    pub fp_distance_threshold: i64,
+}
+
+/// Progress reporting phase emitted on the worker's stdout JSON line stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProgressPhase {
+    Init,
+    Tier1,
+    Tier2,
+    Writing,
+    Done,
+}
+
+/// Confidence label assigned to a candidate reuse pair after Tier 2 evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConfidenceLabel {
+    High,
+    Medium,
+    Low,
+}
 
 #[cfg(test)]
 mod tests {
