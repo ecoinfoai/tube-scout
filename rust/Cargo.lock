@@ -2119,6 +2119,7 @@ dependencies = [
  "ctrlc",
  "ndarray 0.17.2",
  "rayon",
+ "rusqlite",
  "serde",
  "serde_json",
  "tube-scout-core",

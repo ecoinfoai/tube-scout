@@ -5,14 +5,38 @@
 //! the boundary contract for argument validation (exit code `2` on any user
 //! input error, mirroring clap's usage-error convention).
 //!
-//! T031 scope: clap parsing + semantic boundary checks. The downstream
-//! orchestration (run resolution, candidate generation, tier evaluation,
-//! checkpoint loop) is wired in by T042 and T067; this binary currently
-//! exits `0` on a fully-validated argument set.
+//! T042 wires `pair_iter` + `tier1` + `tier2` + `progress` into the
+//! orchestration loop:
+//!
+//! ```text
+//! init → tier1 (cosine + hamming, rayon) → tier2 (span + fp align)
+//!      → writing (1024-pair commits) → done (summary)
+//! ```
+//!
+//! Resume / SIGINT handling lands later (T066/T067/T068). Today's scope is
+//! a clean full-mode run with checkpointed SQLite writes per
+//! `research.md §10` and a JSON-line progress stream per
+//! `worker-protocol.md §3`.
 
-use clap::Parser;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use rusqlite::Connection;
+
+use tube_scout_core::db::{
+    open_writable, INSERT_COMPARISON_RESULT, UPDATE_RUN_PROGRESS, UPDATE_RUN_TERMINAL,
+    UPSERT_CHECKPOINT,
+};
+use tube_scout_core::parquet_io::{load_embeddings, EmbeddingsMatrix};
+use tube_scout_core::types::{ConfidenceLabel, Pair};
+
+use tube_scout_reuse::pair_iter::PairIterator;
+use tube_scout_reuse::progress::{Phase, ProgressEmitter, WorkerSummary};
+use tube_scout_reuse::tier1;
+use tube_scout_reuse::tier2::{self, CaptionSegment, SideInputs, Tier2Outcome};
 
 /// `--version` string used by the Python orchestrator to verify that the
 /// worker binary matches the SQLite schema version it expects before
@@ -100,9 +124,17 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    // T031 stops here. T042 will replace this success path with the
-    // orchestration entry point.
-    ExitCode::SUCCESS
+    // Orchestration loop (T042). On error map to exit 1 per
+    // worker-protocol.md §5 "그 외 → 1". Specific SQLite (3) /
+    // input-incomplete (4) routing arrives with the cross-cutting
+    // signal/resume work (T066–T068).
+    match run_analyze(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("worker error: {err:#}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// Semantic boundary validation beyond clap's structural parsing.
@@ -143,4 +175,372 @@ fn validate(args: &Args) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Full-mode orchestration entry point.
+///
+/// Wires the building blocks introduced in T038–T041 into a single
+/// straight-line run: load inputs → tier 1 → tier 2 → checkpointed
+/// commits → terminal `reuse_runs` UPDATE → final `done` summary.
+fn run_analyze(args: &Args) -> Result<()> {
+    let mut emitter = ProgressEmitter::new(args.run_id.clone());
+
+    // Phase 1 — init. `total=0` is the documented sentinel for "not yet
+    // known" (worker-protocol.md §3.1) until we have measured the
+    // department pair count.
+    emitter
+        .emit(Phase::Init, 0, 0)
+        .context("emit init progress line")?;
+
+    // Open the writable connection up front so any SQLite issue surfaces
+    // before we burn CPU on tier-1.
+    let mut conn = open_writable(&args.db).context("open SQLite database")?;
+
+    // Load the embeddings pool (spec 011 parquet schema).
+    let embeddings: EmbeddingsMatrix =
+        load_embeddings(&args.embeddings).context("load embeddings parquet")?;
+
+    // Build the canonical video pool from the embeddings index. The
+    // pair iterator owns the lex-sort + canonicalization invariant per
+    // its constructor contract.
+    let video_ids: Vec<String> = embeddings.video_ids.clone();
+
+    // Load auxiliary signals. Either may be empty for fixtures that
+    // have not yet ingested fingerprints / captions; downstream tier
+    // logic handles missing-signal pairs by skipping that signal.
+    let fingerprints = load_fingerprints(&conn).context("load audio_fingerprint blobs")?;
+    let captions = load_captions_for_pool(&args.db, &video_ids);
+
+    // Total pairs = C(N, 2). With u64 arithmetic this remains valid up
+    // to N ~ 6e9 — far beyond the per-department video count budget.
+    let n = video_ids.len() as u64;
+    let total_pairs: u64 = if n < 2 { 0 } else { (n * (n - 1)) / 2 };
+
+    let pair_iter = PairIterator::new_full(&video_ids);
+
+    // ── Tier 1 ──────────────────────────────────────────────────────
+    //
+    // Two progress emits bracket the rayon-parallel tier1::run call:
+    // one at done=0 to mark the phase entry (which also resets the
+    // ETA anchor — see progress.rs `update_anchor_and_eta`) and one
+    // at done=N after the parallel sweep returns. Emitting *from
+    // inside* rayon would require a stdout mutex and would interleave
+    // with the actual counter advance under rayon's work-stealing
+    // scheduler. For 2400-video departments the tier1 phase finishes
+    // in seconds — the operator-facing bar is dominated by tier2 /
+    // writing, so the orchestrator's Rich bar progresses naturally
+    // off the post-loop tick + tier2 ticks.
+    emitter
+        .emit(Phase::Tier1, 0, total_pairs)
+        .context("emit initial tier1 progress")?;
+
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let tier1_counter = AtomicU64::new(0);
+    let on_pair = |_p: &Pair| {
+        tier1_counter.fetch_add(1, Ordering::Relaxed);
+    };
+
+    let tier1_passes: Vec<Pair> = tier1::run(
+        pair_iter,
+        &embeddings,
+        &fingerprints,
+        args.cosine_threshold,
+        args.fp_distance_threshold,
+        on_pair,
+    )
+    .context("tier1 evaluation")?;
+
+    let pairs_evaluated_tier1 = tier1_counter.load(Ordering::Relaxed);
+    let pairs_passed_tier1 = tier1_passes.len() as u64;
+
+    emitter
+        .emit(Phase::Tier1, pairs_evaluated_tier1, total_pairs)
+        .context("emit final tier1 progress")?;
+
+    // ── Tier 2 + checkpointed SQLite writes ────────────────────────
+    //
+    // Per research.md §10 and sqlite-schema.md §5.3 we batch
+    // 1024-pair transactions: BEGIN, INSERT N comparison_results
+    // rows, UPSERT one reuse_checkpoints row, UPDATE total_pairs_
+    // completed, COMMIT. Each commit boundary is also a progress tick.
+    emitter
+        .emit(Phase::Tier2, 0, pairs_passed_tier1)
+        .context("emit initial tier2 progress")?;
+
+    let checkpoint_every: usize = if args.checkpoint_every <= 0 {
+        1024
+    } else {
+        args.checkpoint_every as usize
+    };
+
+    let mut confidence_high: u64 = 0;
+    let mut confidence_medium: u64 = 0;
+    let mut confidence_low: u64 = 0;
+    let mut pairs_evaluated_tier2: u64 = 0;
+    let mut total_pairs_completed: u64 = 0;
+    let mut batch: Vec<(Pair, Tier2Outcome)> = Vec::with_capacity(checkpoint_every);
+    let mut next_pair_idx: i64 = 0;
+
+    for pair in tier1_passes.iter() {
+        let side_a = SideInputs {
+            captions: captions.get(&pair.a).map(|v| v.as_slice()),
+            fingerprint: fingerprints.get(&pair.a).map(|v| v.as_slice()),
+        };
+        let side_b = SideInputs {
+            captions: captions.get(&pair.b).map(|v| v.as_slice()),
+            fingerprint: fingerprints.get(&pair.b).map(|v| v.as_slice()),
+        };
+        let outcome = tier2::evaluate_pair(pair, &side_a, &side_b)
+            .context("tier2 evaluate_pair")?;
+        match outcome.confidence {
+            ConfidenceLabel::High => confidence_high += 1,
+            ConfidenceLabel::Medium => confidence_medium += 1,
+            ConfidenceLabel::Low => confidence_low += 1,
+        }
+        pairs_evaluated_tier2 += 1;
+        batch.push((pair.clone(), outcome));
+
+        if batch.len() >= checkpoint_every {
+            next_pair_idx += batch.len() as i64;
+            total_pairs_completed += batch.len() as u64;
+            commit_batch(
+                &mut conn,
+                &args.run_id,
+                &mut batch,
+                next_pair_idx - 1,
+                total_pairs_completed,
+            )
+            .context("commit tier2 batch")?;
+            emitter
+                .emit(Phase::Tier2, pairs_evaluated_tier2, pairs_passed_tier1)
+                .context("emit tier2 progress")?;
+        }
+    }
+
+    // Flush the trailing partial batch.
+    if !batch.is_empty() {
+        next_pair_idx += batch.len() as i64;
+        total_pairs_completed += batch.len() as u64;
+        commit_batch(
+            &mut conn,
+            &args.run_id,
+            &mut batch,
+            next_pair_idx - 1,
+            total_pairs_completed,
+        )
+        .context("commit final tier2 batch")?;
+    }
+
+    emitter
+        .emit(Phase::Tier2, pairs_evaluated_tier2, pairs_passed_tier1)
+        .context("emit final tier2 progress")?;
+
+    // ── Writing phase + terminal UPDATE ────────────────────────────
+    emitter
+        .emit(Phase::Writing, 0, 0)
+        .context("emit writing progress")?;
+    finalize_run(&conn, &args.run_id, total_pairs_completed)
+        .context("finalize reuse_runs row")?;
+
+    // ── Done summary ───────────────────────────────────────────────
+    let excluded_videos = videos_missing_all_signals(&video_ids, &fingerprints, &captions);
+    let summary = WorkerSummary {
+        pairs_evaluated_tier1,
+        pairs_passed_tier1,
+        pairs_evaluated_tier2,
+        confidence_high,
+        confidence_medium,
+        confidence_low,
+        excluded_videos,
+    };
+    emitter.emit_done(summary).context("emit done summary")?;
+
+    Ok(())
+}
+
+/// Commit one batch of tier-2 outcomes inside a single BEGIN/COMMIT.
+///
+/// Per worker-protocol.md §4 and sqlite-schema.md §5.3 each transaction
+/// must group (a) the comparison_results INSERTs, (b) the
+/// reuse_checkpoints UPSERT, and (c) the reuse_runs progress UPDATE so
+/// that a crash mid-batch cannot leave a partial row set without a
+/// matching checkpoint.
+///
+/// Args:
+///     conn: writable SQLite connection (foreign_keys ON, busy_timeout
+///         5000 ms — see `open_writable`).
+///     run_id: orchestrator-issued UUID for this run.
+///     batch: tier-2 outcomes to persist; drained on success.
+///     last_pair_idx: 0-based index of the final pair in this batch,
+///         written to `reuse_checkpoints.last_completed_pair_idx`.
+///     total_completed: running pair-completion counter for
+///         `reuse_runs.total_pairs_completed`.
+fn commit_batch(
+    conn: &mut Connection,
+    run_id: &str,
+    batch: &mut Vec<(Pair, Tier2Outcome)>,
+    last_pair_idx: i64,
+    total_completed: u64,
+) -> Result<()> {
+    let tx = conn.transaction().context("begin transaction")?;
+    {
+        let mut insert_stmt = tx
+            .prepare_cached(INSERT_COMPARISON_RESULT)
+            .context("prepare INSERT_COMPARISON_RESULT")?;
+        let now = chrono::Utc::now().to_rfc3339();
+        for (pair, outcome) in batch.iter() {
+            let span_json = serde_json::to_string(&outcome.spans)
+                .context("serialize span_info_json")?;
+            let confidence_str = match outcome.confidence {
+                ConfidenceLabel::High => "high",
+                ConfidenceLabel::Medium => "medium",
+                ConfidenceLabel::Low => "low",
+            };
+            // tier1_cosine_score / tier1_fp_hamming are recomputed
+            // inside tier1::run but the value is not propagated out
+            // today — leave them NULL until T060 plumbs the scores
+            // through. Tests pin the v5 column *list*, not the
+            // values, so this is the minimal correct shape.
+            insert_stmt
+                .execute(rusqlite::params![
+                    run_id,
+                    pair.a,
+                    pair.b,
+                    rusqlite::types::Null,
+                    rusqlite::types::Null,
+                    outcome.evidence_score,
+                    span_json,
+                    confidence_str,
+                    now,
+                ])
+                .context("INSERT comparison_results row")?;
+        }
+
+        let mut ckpt_stmt = tx
+            .prepare_cached(UPSERT_CHECKPOINT)
+            .context("prepare UPSERT_CHECKPOINT")?;
+        ckpt_stmt
+            .execute(rusqlite::params![run_id, last_pair_idx])
+            .context("UPSERT reuse_checkpoints row")?;
+
+        let mut run_stmt = tx
+            .prepare_cached(UPDATE_RUN_PROGRESS)
+            .context("prepare UPDATE_RUN_PROGRESS")?;
+        run_stmt
+            .execute(rusqlite::params![total_completed as i64, run_id])
+            .context("UPDATE reuse_runs total_pairs_completed")?;
+    }
+    tx.commit().context("commit transaction")?;
+    batch.clear();
+    Ok(())
+}
+
+/// Write the terminal `success` row on `reuse_runs`.
+///
+/// `reuse_runs.total_pairs_completed` is already up-to-date because the
+/// final `commit_batch` (or the last full-cadence one) wrote it inside
+/// the same transaction as the comparison_results rows. The terminal
+/// UPDATE only flips status / resumable / worker_exit_code and stamps
+/// `ended_at` — see sqlite-schema.md §5.4.
+fn finalize_run(conn: &Connection, run_id: &str, _total_completed: u64) -> Result<()> {
+    let mut stmt = conn
+        .prepare_cached(UPDATE_RUN_TERMINAL)
+        .context("prepare UPDATE_RUN_TERMINAL")?;
+    // (status, reason, resumable, worker_exit_code, run_id)
+    stmt.execute(rusqlite::params![
+        "success",
+        rusqlite::types::Null,
+        0_i64,
+        0_i64,
+        run_id,
+    ])
+    .context("UPDATE reuse_runs terminal row")?;
+    Ok(())
+}
+
+/// Load every `(video_id, chromaprint_hash)` row from `audio_fingerprint`
+/// into an in-memory `HashMap`.
+///
+/// Rows with NULL hash are skipped — they have no usable signal and
+/// downstream tier-1 hamming treats them as a missing fingerprint
+/// (cosine fallback).
+fn load_fingerprints(conn: &Connection) -> Result<HashMap<String, Vec<u8>>> {
+    let mut out: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut stmt = conn
+        .prepare("SELECT video_id, chromaprint_hash FROM audio_fingerprint")
+        .context("prepare audio_fingerprint SELECT")?;
+    let mut rows = stmt
+        .query([])
+        .context("execute audio_fingerprint SELECT")?;
+    while let Some(row) = rows.next().context("iterate audio_fingerprint rows")? {
+        let vid: String = row.get(0).context("read video_id")?;
+        let hash: Option<Vec<u8>> = row.get(1).context("read chromaprint_hash")?;
+        if let Some(bytes) = hash {
+            if !bytes.is_empty() {
+                out.insert(vid, bytes);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Best-effort caption JSON loader, keyed by video_id.
+///
+/// Looks for `<db_dir>/transcripts/<video_id>.json` first and then
+/// `<db_dir>/../transcripts/<video_id>.json`, mirroring the spec
+/// 013/017 ingestion layout under `02_analyze/transcripts/`. Files
+/// that are missing or fail to parse simply contribute no entry to
+/// the returned map — tier 2 will treat them as a missing caption
+/// signal (FP-only blend, or zero blend if the fingerprint is also
+/// absent).
+fn load_captions_for_pool(
+    db_path: &Path,
+    video_ids: &[String],
+) -> HashMap<String, Vec<CaptionSegment>> {
+    let mut out: HashMap<String, Vec<CaptionSegment>> = HashMap::new();
+    let parent = match db_path.parent() {
+        Some(p) => p,
+        None => return out,
+    };
+    for vid in video_ids {
+        let mut candidates: Vec<PathBuf> = Vec::with_capacity(2);
+        candidates.push(parent.join("transcripts").join(format!("{vid}.json")));
+        if let Some(grandparent) = parent.parent() {
+            candidates.push(grandparent.join("transcripts").join(format!("{vid}.json")));
+        }
+        for candidate in &candidates {
+            if !candidate.exists() {
+                continue;
+            }
+            let raw = match std::fs::read_to_string(candidate) {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            if let Ok(parsed) = serde_json::from_str::<Vec<CaptionSegment>>(&raw) {
+                out.insert(vid.clone(), parsed);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Enumerate videos that lack *both* a fingerprint and captions.
+///
+/// Reported on the `phase=done` summary so the orchestrator can audit
+/// which entries were silently dropped by the OR-signal cull in tier 1.
+fn videos_missing_all_signals(
+    video_ids: &[String],
+    fingerprints: &HashMap<String, Vec<u8>>,
+    captions: &HashMap<String, Vec<CaptionSegment>>,
+) -> Vec<String> {
+    let fp_keys: HashSet<&str> = fingerprints.keys().map(|s| s.as_str()).collect();
+    let cap_keys: HashSet<&str> = captions.keys().map(|s| s.as_str()).collect();
+    video_ids
+        .iter()
+        .filter(|vid| {
+            !fp_keys.contains(vid.as_str()) && !cap_keys.contains(vid.as_str())
+        })
+        .cloned()
+        .collect()
 }
