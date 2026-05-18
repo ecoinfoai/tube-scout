@@ -25,7 +25,8 @@ use tube_scout_core::types::Pair;
 /// path can carry its own pre-sorted input invariant without runtime
 /// branching inside `next`.
 pub struct PairIterator {
-    /// Lex-sorted, deduplicated video ids. `next` indexes into this slice.
+    /// Lex-sorted video ids. `next` indexes into this slice. Caller is
+    /// responsible for distinctness (see `new_full` contract).
     sorted_ids: Vec<String>,
     /// Outer index `i` of the next pair to emit.
     i: usize,
@@ -37,16 +38,21 @@ impl PairIterator {
     /// Build an iterator yielding every full-mode nC2 pair over `video_ids`.
     ///
     /// Caller may pass `video_ids` in any order; the constructor takes a
-    /// sorted, deduplicated copy so that two builds with the same input
-    /// set yield byte-identical pair sequences regardless of caller-side
-    /// ordering. This is the determinism contract pinned by
+    /// lex-sorted copy so that two builds with the same input set yield
+    /// byte-identical pair sequences regardless of caller-side ordering.
+    /// This is the determinism contract pinned by
     /// `specs/019-reuse-rust-worker/contracts/worker-protocol.md` §7
     /// ("Pair iterator 결정성", NON-NEGOTIABLE) — the orchestrator's
     /// `--resume-from <pair_idx>` flow relies on a stable order.
     ///
+    /// Caller MUST pass distinct `video_id` values; duplicates panic via
+    /// `Pair::new`'s `a != b` invariant. Distinctness is enforced at the
+    /// Parquet loader boundary (Constitution §3.2.1 fail-fast); silently
+    /// deduplicating here would hide an upstream data bug.
+    ///
     /// Args:
-    ///     video_ids: department video pool. May be unsorted; duplicates
-    ///         are removed.
+    ///     video_ids: department video pool. May be unsorted, MUST be
+    ///         distinct.
     ///
     /// Returns:
     ///     A `PairIterator` whose `Iterator` impl yields `N*(N-1)/2`
@@ -55,7 +61,6 @@ impl PairIterator {
     pub fn new_full(video_ids: &[String]) -> Self {
         let mut sorted_ids: Vec<String> = video_ids.to_vec();
         sorted_ids.sort();
-        sorted_ids.dedup();
         PairIterator {
             sorted_ids,
             i: 0,
@@ -123,11 +128,10 @@ impl Iterator for PairIterator {
 
 #[cfg(test)]
 mod tests {
-    //! RED unit tests for the determinism contract.
-    //!
-    //! These tests are expected to panic via `unimplemented!()` until T038
-    //! lands the real implementation. The names describe the behavior
-    //! being pinned, not the current panic shape.
+    //! Unit tests pinning the determinism contract: pair count
+    //! (`N*(N-1)/2`), byte-identical sequences across rebuilds,
+    //! per-pair `a < b` plus monotone lex-tuple ordering, and
+    //! canonicalisation of unsorted caller input.
 
     use super::*;
 
