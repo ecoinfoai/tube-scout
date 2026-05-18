@@ -49,6 +49,7 @@ from typing import IO, Any
 from tube_scout.models.reuse import AnalysisInput
 from tube_scout.services.audit_writer import AuditWriter
 from tube_scout.services.reuse_lock import ConcurrentRunError, acquire_department_lock
+from tube_scout.storage.migrate import migrate_to_v5
 
 __all__ = [
     "RunOutcome",
@@ -193,6 +194,21 @@ def run_analyze(
     )
     resolved_run_id = run_id or str(uuid.uuid4())
     started_at = (now or datetime.now(UTC)).isoformat()
+
+    # T048 — auto-migrate to schema v5 if the database is still at v4
+    # (quickstart.md §0 step 5). The migration is idempotent, but we
+    # gate on the version probe so the operator log line is suppressed
+    # when no work is actually performed.
+    try:
+        _ensure_schema_v5(db_path)
+    except Exception as exc:  # noqa: BLE001 — translate to RunOutcome
+        _logger.error("reuse_orchestrator: v5 auto-migration failed: %s", exc)
+        return RunOutcome(
+            run_id=resolved_run_id,
+            status="failed",
+            exit_code=1,
+            reason="migration_error",
+        )
 
     _insert_running_row(
         db_path=db_path,
@@ -633,6 +649,64 @@ UPDATE reuse_runs
  WHERE run_id = :run_id
    AND status = 'running'
 """
+
+
+def _ensure_schema_v5(db_path: Path) -> None:
+    """Migrate ``db_path`` to schema v5 when it is still at v4 (T048).
+
+    The reuse pipeline depends on the v5 tables (``reuse_runs``,
+    ``comparison_results.run_id`` column, ``reuse_checkpoints``) so any
+    v4 database must be advanced before the orchestrator can INSERT its
+    running row. The probe + migrate is idempotent: a database already
+    at v5 (detected via ``user_version`` pragma, ``schema_version``
+    table, or presence of v5-only tables) short-circuits without log
+    output.
+
+    Args:
+        db_path: Path to the SQLite database used by the reuse run.
+
+    Raises:
+        Exception: Any failure from :func:`migrate_to_v5` is re-raised
+            so the caller can translate it into a failed
+            :class:`RunOutcome`.
+    """
+    conn = sqlite3.connect(str(db_path))
+    try:
+        user_version_row = conn.execute("PRAGMA user_version").fetchone()
+        user_version = user_version_row[0] if user_version_row else 0
+
+        schema_version: int | None
+        try:
+            row = conn.execute(
+                "SELECT MAX(version) FROM schema_version"
+            ).fetchone()
+            schema_version = row[0] if row else None
+        except sqlite3.OperationalError:
+            schema_version = None
+
+        # Probe for v5-only artefacts: if ``reuse_runs`` exists the
+        # database has already been advanced (unit-test fixtures take
+        # this shortcut without seeding the v4 baseline).
+        v5_table_present = bool(
+            conn.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type='table' AND name='reuse_runs' LIMIT 1"
+            ).fetchone()
+        )
+    finally:
+        conn.close()
+
+    if user_version >= 5 or schema_version == 5 or v5_table_present:
+        return
+
+    _logger.info(
+        "reuse_orchestrator: auto-migrating %s to schema v5 "
+        "(user_version=%d schema_version=%r)",
+        db_path,
+        user_version,
+        schema_version,
+    )
+    migrate_to_v5(db_path)
 
 
 def _insert_running_row(
