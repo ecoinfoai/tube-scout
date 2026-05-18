@@ -1,0 +1,772 @@
+"""Python orchestrator for the Rust ``tube-scout-worker`` subprocess (spec 019).
+
+The orchestrator is the only Python <-> Rust boundary in the reuse pipeline.
+It owns the operations the Rust side must NOT own:
+
+* Department-scoped file lock (concurrency gate, FR-021).
+* INSERTing the ``reuse_runs`` row in ``status='running'`` BEFORE spawning
+  the worker, so the worker can reference the run_id on entry without a
+  race (worker-protocol.md §2).
+* Spawning ``tube-scout-worker`` via :func:`subprocess.Popen` with a
+  line-buffered stdout pipe and forwarding the JSON progress stream to
+  either a Rich progress bar (TTY) or untouched JSON lines (non-TTY,
+  cli-commands.md §5).
+* Mapping the worker's POSIX exit code to the Python-side exit code and
+  ``reuse_runs.status`` per worker-protocol.md §5 and §8 — including the
+  SIGKILL / SIGSEGV recovery UPDATE the worker cannot perform itself.
+* Emitting the ``reuse_analyze`` audit row (cli-commands.md §3).
+
+The orchestrator does NOT:
+
+* Compute pairs, evaluate Tier 1 / Tier 2, or write
+  ``comparison_results`` — those are the Rust worker's job.
+* Render the HTML report — that lives in
+  :mod:`tube_scout.services.reuse_report` (T044).
+* Validate CLI input — the Typer subcommand (T046) is the boundary for
+  user-facing argument parsing.
+
+References:
+    specs/019-reuse-rust-worker/contracts/worker-protocol.md §2, §3, §5, §8.
+    specs/019-reuse-rust-worker/contracts/cli-commands.md §1.1, §3, §5.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import IO, Any
+
+from tube_scout.models.reuse import AnalysisInput
+from tube_scout.services.audit_writer import AuditWriter
+from tube_scout.services.reuse_lock import ConcurrentRunError, acquire_department_lock
+
+__all__ = [
+    "RunOutcome",
+    "WorkerBinaryNotFoundError",
+    "run_analyze",
+]
+
+_logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Return type
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class RunOutcome:
+    """Result of one :func:`run_analyze` invocation.
+
+    The CLI surface (T046) consumes these fields to render the
+    documented summary line (cli-commands.md §1.1) and to compute the
+    process exit code.
+
+    Attributes:
+        run_id: UUID of the ``reuse_runs`` row written at start.
+        status: Final ``reuse_runs.status`` for the run — one of
+            ``"success"``, ``"partial"``, ``"failed"``.
+        exit_code: Python-side exit code to bubble up to the shell
+            (worker-protocol.md §5 mapping).
+        pairs_total: ``WorkerSummary.pairs_evaluated_tier1`` if the
+            worker emitted a final summary; ``0`` otherwise.
+        pairs_high: High-confidence pair count from the summary.
+        pairs_medium: Medium-confidence pair count from the summary.
+        pairs_low: Low-confidence pair count from the summary.
+        report_path: Path to the materialized HTML report; ``""`` until
+            :mod:`reuse_report` writes one (T044 wires this in).
+        reason: ``reuse_runs.reason`` value (``None`` on success).
+        duration_sec: Wall-clock duration of the worker subprocess.
+        excluded_videos: Video IDs the worker skipped entirely.
+        worker_exit_code: Raw POSIX exit code returned by the worker.
+        resumable: ``1`` if the run can be resumed, ``0`` otherwise.
+    """
+
+    run_id: str
+    status: str
+    exit_code: int
+    pairs_total: int = 0
+    pairs_high: int = 0
+    pairs_medium: int = 0
+    pairs_low: int = 0
+    report_path: str = ""
+    reason: str | None = None
+    duration_sec: float = 0.0
+    excluded_videos: list[str] = field(default_factory=list)
+    worker_exit_code: int | None = None
+    resumable: int = 0
+
+
+class WorkerBinaryNotFoundError(FileNotFoundError):
+    """Raised when ``tube-scout-worker`` is not found on disk.
+
+    The build/install hint lives in the message body so the operator
+    can resolve it without trawling the docs.
+    """
+
+
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+
+
+def run_analyze(
+    input: AnalysisInput,
+    *,
+    db_path: Path,
+    embeddings_path: Path,
+    project_dir: Path,
+    repo_root: Path | None = None,
+    audit_writer: AuditWriter | None = None,
+    worker_binary: Path | None = None,
+    stdout_stream: IO[str] | None = None,
+    isatty: bool | None = None,
+    now: datetime | None = None,
+    run_id: str | None = None,
+) -> RunOutcome:
+    """Spawn the Rust worker, stream progress, finalize, return the outcome.
+
+    The function is the single Python entry point referenced by the
+    Typer CLI (T046) and the integration tests (T034). It is
+    deliberately keyword-heavy on the side parameters so callers in the
+    CLI layer can inject paths derived from ``--data-dir`` without this
+    function reaching back into the filesystem for resolution.
+
+    Args:
+        input: Validated :class:`AnalysisInput` carrying department,
+            thresholds, mode, and ``since_ts``.
+        db_path: Filesystem path to the SQLite v5 database the worker
+            will read and write.
+        embeddings_path: Path to the spec 011 embedding Parquet file.
+        project_dir: Project root used by :class:`AuditWriter` to place
+            ``01_collect/reuse_analyze_audit.csv``.
+        repo_root: Repository root used to discover the worker binary
+            when ``worker_binary`` is not supplied. Defaults to the
+            current working directory.
+        audit_writer: Pre-built audit writer (tests inject mocks). When
+            ``None``, a fresh :class:`AuditWriter` is constructed from
+            ``project_dir``.
+        worker_binary: Explicit worker binary path. When ``None``, the
+            function searches the standard candidate locations under
+            ``repo_root``.
+        stdout_stream: Stream to which non-TTY JSON lines and the TTY
+            progress bar render. Defaults to :data:`sys.stdout`.
+        isatty: TTY override for testing. ``None`` means consult
+            ``stdout_stream.isatty()``.
+        now: Injectable clock for deterministic ``ts`` values in tests.
+        run_id: Optional pre-generated run UUID — tests inject this so
+            audit assertions are stable.
+
+    Returns:
+        A :class:`RunOutcome` populated from the worker's final summary
+        line (when available) and the orchestrator's exit-code mapping.
+
+    Raises:
+        ConcurrentRunError: Another reuse analyze is already running
+            for the same department; the caller (T046) maps this to
+            process exit code 3.
+        WorkerBinaryNotFoundError: The ``tube-scout-worker`` binary was
+            not located under ``repo_root``. Carries an English install
+            hint in the message body.
+    """
+    if stdout_stream is None:
+        stdout_stream = sys.stdout
+    if repo_root is None:
+        repo_root = Path.cwd()
+    if audit_writer is None:
+        audit_writer = AuditWriter(project_dir)
+    if worker_binary is None:
+        worker_binary = _find_worker_binary(repo_root)
+
+    effective_isatty = (
+        isatty if isatty is not None else _stream_is_tty(stdout_stream)
+    )
+    resolved_run_id = run_id or str(uuid.uuid4())
+    started_at = (now or datetime.now(UTC)).isoformat()
+
+    _insert_running_row(
+        db_path=db_path,
+        run_id=resolved_run_id,
+        input=input,
+        started_at=started_at,
+    )
+
+    argv = _build_worker_argv(
+        worker_binary=worker_binary,
+        db_path=db_path,
+        embeddings_path=embeddings_path,
+        run_id=resolved_run_id,
+        input=input,
+    )
+    _logger.info(
+        "reuse_orchestrator: spawning worker run_id=%s department=%s mode=%s",
+        resolved_run_id,
+        input.department,
+        input.mode,
+    )
+
+    summary: dict[str, Any] | None
+    worker_exit: int
+    wall_start = time.monotonic()
+    try:
+        with acquire_department_lock(input.department, resolved_run_id):
+            proc = subprocess.Popen(  # noqa: S603 — argv is built internally
+                [str(a) for a in argv],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=1,
+                text=True,
+                encoding="utf-8",
+            )
+            summary, worker_exit = _consume_worker(
+                proc=proc,
+                stdout_stream=stdout_stream,
+                isatty=effective_isatty,
+            )
+    except ConcurrentRunError:
+        _mark_run_failed_concurrent(db_path=db_path, run_id=resolved_run_id)
+        raise
+
+    duration_sec = round(time.monotonic() - wall_start, 3)
+    exit_code, status, reason, resumable = _map_worker_exit(worker_exit)
+
+    if status == "partial" and reason == "worker_terminated":
+        _recover_terminated_run(
+            db_path=db_path,
+            run_id=resolved_run_id,
+            worker_exit=worker_exit,
+            ended_at=(now or datetime.now(UTC)).isoformat(),
+        )
+
+    summary = summary or {}
+    excluded = list(summary.get("excluded_videos") or [])
+    outcome = RunOutcome(
+        run_id=resolved_run_id,
+        status=status,
+        exit_code=exit_code,
+        pairs_total=int(summary.get("pairs_evaluated_tier1") or 0),
+        pairs_high=int(summary.get("confidence_high") or 0),
+        pairs_medium=int(summary.get("confidence_medium") or 0),
+        pairs_low=int(summary.get("confidence_low") or 0),
+        report_path="",
+        reason=reason,
+        duration_sec=duration_sec,
+        excluded_videos=excluded,
+        worker_exit_code=worker_exit,
+        resumable=resumable,
+    )
+
+    _emit_audit_row(
+        audit_writer=audit_writer,
+        outcome=outcome,
+        input=input,
+        ts=(now or datetime.now(UTC)).isoformat(),
+    )
+    return outcome
+
+
+# ---------------------------------------------------------------------------
+# Worker binary discovery
+# ---------------------------------------------------------------------------
+
+
+def _find_worker_binary(repo_root: Path) -> Path:
+    """Locate ``tube-scout-worker`` under standard build output locations.
+
+    Search order (release wins so production runs pick the optimized
+    artifact when both exist):
+
+    1. ``<repo_root>/rust/target/release/tube-scout-worker``
+    2. ``<repo_root>/rust/target/debug/tube-scout-worker``
+    3. ``<repo_root>/result/bin/tube-scout-worker`` (nix build output)
+
+    Args:
+        repo_root: Repository root the search is anchored at.
+
+    Returns:
+        Absolute path to the first executable candidate found.
+
+    Raises:
+        WorkerBinaryNotFoundError: None of the candidate paths exist
+            and are executable. The message body carries the build /
+            install hint.
+    """
+    candidates = (
+        repo_root / "rust" / "target" / "release" / "tube-scout-worker",
+        repo_root / "rust" / "target" / "debug" / "tube-scout-worker",
+        repo_root / "result" / "bin" / "tube-scout-worker",
+    )
+    for candidate in candidates:
+        if candidate.exists() and os.access(candidate, os.X_OK):
+            return candidate
+    raise WorkerBinaryNotFoundError(
+        "tube-scout-worker binary not found. Build via "
+        "`nix build .#tube-scout-worker` or "
+        "`cd rust && cargo build --release --bin tube-scout-worker`."
+    )
+
+
+# ---------------------------------------------------------------------------
+# argv construction (worker-protocol.md §2)
+# ---------------------------------------------------------------------------
+
+
+def _build_worker_argv(
+    *,
+    worker_binary: Path,
+    db_path: Path,
+    embeddings_path: Path,
+    run_id: str,
+    input: AnalysisInput,
+) -> list[str]:
+    """Build the worker argv from the IPC contract.
+
+    Args:
+        worker_binary: Absolute path to ``tube-scout-worker``.
+        db_path: SQLite v5 database path passed to ``--db``.
+        embeddings_path: spec 011 Parquet path passed to ``--embeddings``.
+        run_id: Pre-inserted ``reuse_runs.run_id`` value.
+        input: Operator-supplied :class:`AnalysisInput`.
+
+    Returns:
+        argv list ready for :func:`subprocess.Popen`. ``--progress-format``
+        is always ``json`` — the orchestrator does its own TTY rendering
+        on top of the JSON stream so behavior is uniform.
+    """
+    argv: list[str] = [
+        str(worker_binary),
+        "--db",
+        str(db_path),
+        "--run-id",
+        run_id,
+        "--department",
+        input.department,
+        "--mode",
+        input.mode,
+        "--cosine-threshold",
+        f"{input.cosine_threshold}",
+        "--fp-distance-threshold",
+        str(input.fp_distance_threshold),
+        "--embeddings",
+        str(embeddings_path),
+        "--progress-format",
+        "json",
+    ]
+    if input.since_ts is not None:
+        argv.extend(["--since", input.since_ts])
+    if input.no_new_pair_nc2:
+        argv.append("--no-new-pair-nc2")
+    return argv
+
+
+# ---------------------------------------------------------------------------
+# stdout consumption
+# ---------------------------------------------------------------------------
+
+
+def _stream_is_tty(stream: IO[str]) -> bool:
+    """Return whether ``stream.isatty()`` returns True (defensive)."""
+    isatty = getattr(stream, "isatty", None)
+    if not callable(isatty):
+        return False
+    try:
+        return bool(isatty())
+    except (ValueError, OSError):
+        return False
+
+
+def _consume_worker(
+    *,
+    proc: subprocess.Popen[str],
+    stdout_stream: IO[str],
+    isatty: bool,
+) -> tuple[dict[str, Any] | None, int]:
+    """Pump the worker's stdout, capture summary, return exit code.
+
+    On TTY callers the function drives a Rich :class:`Progress` bar
+    that re-uses the worker's per-phase counters. On non-TTY callers
+    every parsed JSON line is re-emitted verbatim to ``stdout_stream``
+    so downstream JSON consumers see an untouched record stream
+    (cli-commands.md §5).
+
+    Args:
+        proc: Already-spawned worker subprocess with PIPE'd stdout.
+        stdout_stream: Stream that receives the non-TTY pass-through.
+        isatty: Whether to render the Rich progress bar.
+
+    Returns:
+        Tuple of ``(summary, worker_exit)``. ``summary`` is the
+        ``summary`` object of the final ``phase="done"`` JSON line, or
+        ``None`` when the worker never emitted one (crashed before
+        completion).
+    """
+    assert proc.stdout is not None  # contract: stdout=PIPE always set
+    summary: dict[str, Any] | None = None
+
+    if isatty:
+        summary = _drive_rich_progress(proc.stdout)
+    else:
+        summary = _passthrough_jsonlines(proc.stdout, stdout_stream)
+
+    worker_exit = proc.wait()
+    if proc.stderr is not None:
+        stderr_blob = proc.stderr.read() or ""
+        if stderr_blob:
+            for line in stderr_blob.splitlines():
+                _logger.info("worker.stderr: %s", line)
+    return summary, worker_exit
+
+
+def _drive_rich_progress(
+    stdout_pipe: IO[str],
+) -> dict[str, Any] | None:
+    """Render the worker's JSON progress to a Rich progress bar.
+
+    Imports of ``rich.progress`` are function-local so non-TTY callers
+    that do not need Rich do not pay the import cost on the lean
+    install profile.
+
+    Args:
+        stdout_pipe: Readable pipe attached to the worker subprocess.
+
+    Returns:
+        Summary object from the final ``phase="done"`` line if seen;
+        ``None`` otherwise.
+    """
+    from rich.progress import (  # noqa: PLC0415 — lazy by design (CLAUDE.md)
+        BarColumn,
+        Progress,
+        SpinnerColumn,
+        TaskProgressColumn,
+        TextColumn,
+        TimeElapsedColumn,
+        TimeRemainingColumn,
+    )
+
+    summary: dict[str, Any] | None = None
+    progress = Progress(
+        SpinnerColumn(),
+        TextColumn("[bold blue]{task.fields[phase]}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        TextColumn("•"),
+        TimeElapsedColumn(),
+        TextColumn("•"),
+        TimeRemainingColumn(),
+    )
+    task_id = None
+    with progress:
+        task_id = progress.add_task("init", total=None, phase="init")
+        for record in _iter_json_records(stdout_pipe):
+            _handle_progress_record(record, progress, task_id)
+            if record.get("phase") == "done":
+                summary = record.get("summary") if isinstance(record, dict) else None
+    return summary
+
+
+def _passthrough_jsonlines(
+    stdout_pipe: IO[str],
+    stdout_stream: IO[str],
+) -> dict[str, Any] | None:
+    """Re-emit each JSON line and capture the final summary.
+
+    Args:
+        stdout_pipe: Worker subprocess stdout.
+        stdout_stream: Stream that consumers (jq, log aggregators) see.
+
+    Returns:
+        Summary object from the final ``phase="done"`` line, or
+        ``None`` if the worker exited before emitting one.
+    """
+    summary: dict[str, Any] | None = None
+    for line in stdout_pipe:
+        stripped = line.rstrip("\n")
+        if not stripped:
+            continue
+        try:
+            record = json.loads(stripped)
+        except json.JSONDecodeError:
+            _logger.warning("reuse_orchestrator: non-JSON worker line: %r", stripped)
+            continue
+        stdout_stream.write(stripped + "\n")
+        stdout_stream.flush()
+        _logger.debug("worker.progress: %s", stripped)
+        if isinstance(record, dict) and record.get("phase") == "done":
+            summary = record.get("summary")
+    return summary
+
+
+def _iter_json_records(stdout_pipe: IO[str]) -> Iterable[dict[str, Any]]:
+    """Yield decoded JSON dicts from a line-oriented worker stdout pipe.
+
+    Malformed lines are logged and skipped — the IPC contract treats
+    them as recoverable.
+    """
+    for line in stdout_pipe:
+        stripped = line.rstrip("\n")
+        if not stripped:
+            continue
+        try:
+            record = json.loads(stripped)
+        except json.JSONDecodeError:
+            _logger.warning("reuse_orchestrator: non-JSON worker line: %r", stripped)
+            continue
+        if isinstance(record, dict):
+            yield record
+
+
+def _handle_progress_record(
+    record: dict[str, Any],
+    progress: Any,
+    task_id: Any,
+) -> None:
+    """Apply one progress record to the Rich progress bar.
+
+    Args:
+        record: Decoded JSON dict from the worker.
+        progress: Rich ``Progress`` instance.
+        task_id: Task ID returned by ``progress.add_task``.
+    """
+    phase = record.get("phase", "init")
+    done = int(record.get("done") or 0)
+    total = record.get("total")
+    fields: dict[str, Any] = {"phase": phase}
+    if total is not None:
+        try:
+            total_int = int(total)
+        except (TypeError, ValueError):
+            total_int = None
+        if total_int and total_int > 0:
+            progress.update(
+                task_id,
+                completed=done,
+                total=total_int,
+                **fields,
+            )
+            return
+    progress.update(task_id, completed=done, **fields)
+
+
+# ---------------------------------------------------------------------------
+# Exit-code mapping (worker-protocol.md §5)
+# ---------------------------------------------------------------------------
+
+
+def _map_worker_exit(worker_exit: int) -> tuple[int, str, str | None, int]:
+    """Map a POSIX worker exit code to ``(python_exit, status, reason, resumable)``.
+
+    Args:
+        worker_exit: Raw return value from :meth:`subprocess.Popen.wait`.
+
+    Returns:
+        Four-tuple matching worker-protocol.md §5:
+        ``(python_exit, status, reason, resumable)``.
+        Values per the contract:
+
+        * 0 → (0, "success", None, 0)
+        * 2 → (2, "failed", "input_validation", 0)
+        * 3 → (1, "failed", "db_error", 0)
+        * 4 → (4, "partial", "input_incomplete", 0)
+        * 130/137/139/negative → (10, "partial", "worker_terminated", 1)
+        * anything else (including 1) → (1, "failed", "unknown_exit", 0)
+    """
+    if worker_exit == 0:
+        return 0, "success", None, 0
+    if worker_exit == 2:
+        return 2, "failed", "input_validation", 0
+    if worker_exit == 3:
+        return 1, "failed", "db_error", 0
+    if worker_exit == 4:
+        return 4, "partial", "input_incomplete", 0
+    if worker_exit in (130, 137, 139) or worker_exit < 0:
+        return 10, "partial", "worker_terminated", 1
+    return 1, "failed", "unknown_exit", 0
+
+
+# ---------------------------------------------------------------------------
+# SQLite writes the orchestrator owns
+# ---------------------------------------------------------------------------
+
+
+_INSERT_RUN_SQL = """
+INSERT INTO reuse_runs (
+    run_id, department, mode, since_ts,
+    cosine_threshold, fp_distance_threshold,
+    started_at, status, resumable,
+    total_pairs_planned, total_pairs_completed, excluded_videos_count
+) VALUES (
+    :run_id, :department, :mode, :since_ts,
+    :cosine_threshold, :fp_distance_threshold,
+    :started_at, 'running', 0,
+    0, 0, 0
+)
+"""
+
+
+_RECOVER_TERMINATED_SQL = """
+UPDATE reuse_runs
+   SET status = 'partial',
+       reason = 'worker_terminated',
+       resumable = 1,
+       worker_exit_code = :worker_exit,
+       ended_at = :ended_at
+ WHERE run_id = :run_id
+"""
+
+
+_MARK_FAILED_CONCURRENT_SQL = """
+UPDATE reuse_runs
+   SET status = 'failed',
+       reason = 'concurrent_run',
+       resumable = 0,
+       ended_at = datetime('now')
+ WHERE run_id = :run_id
+   AND status = 'running'
+"""
+
+
+def _insert_running_row(
+    *,
+    db_path: Path,
+    run_id: str,
+    input: AnalysisInput,
+    started_at: str,
+) -> None:
+    """Pre-register the run as ``status='running'`` (worker-protocol.md §2).
+
+    The Rust worker validates ``run_id`` existence on entry; this
+    INSERT must succeed before the subprocess is spawned or the
+    worker exits with code 2.
+
+    Args:
+        db_path: Path to the SQLite v5 database.
+        run_id: UUID assigned by the orchestrator.
+        input: Validated :class:`AnalysisInput`.
+        started_at: ISO-8601 UTC timestamp written to
+            ``reuse_runs.started_at``.
+    """
+    conn = sqlite3.connect(str(db_path))
+    try:
+        with conn:
+            conn.execute(
+                _INSERT_RUN_SQL,
+                {
+                    "run_id": run_id,
+                    "department": input.department,
+                    "mode": input.mode,
+                    "since_ts": input.since_ts,
+                    "cosine_threshold": input.cosine_threshold,
+                    "fp_distance_threshold": input.fp_distance_threshold,
+                    "started_at": started_at,
+                },
+            )
+    finally:
+        conn.close()
+
+
+def _recover_terminated_run(
+    *,
+    db_path: Path,
+    run_id: str,
+    worker_exit: int,
+    ended_at: str,
+) -> None:
+    """Perform the SIGKILL/SIGSEGV recovery UPDATE (worker-protocol.md §5).
+
+    When the worker is killed before it could update its own
+    ``reuse_runs`` row, the orchestrator owns the terminal update so
+    operators see a consistent ``partial`` status and the resume flow
+    can pick up from the last checkpoint.
+
+    Args:
+        db_path: Path to the SQLite v5 database.
+        run_id: UUID of the affected run.
+        worker_exit: Raw worker exit code (signal number for
+            SIGKILL/SIGSEGV).
+        ended_at: ISO-8601 UTC end timestamp.
+    """
+    conn = sqlite3.connect(str(db_path))
+    try:
+        with conn:
+            conn.execute(
+                _RECOVER_TERMINATED_SQL,
+                {
+                    "run_id": run_id,
+                    "worker_exit": worker_exit,
+                    "ended_at": ended_at,
+                },
+            )
+    finally:
+        conn.close()
+
+
+def _mark_run_failed_concurrent(*, db_path: Path, run_id: str) -> None:
+    """Mark the orchestrator's own pre-insert row as failed on contention.
+
+    Reached when the lock acquisition raises :class:`ConcurrentRunError`
+    AFTER the running row was inserted (e.g. another process pre-empted
+    us between INSERT and lock acquisition). Without this cleanup the
+    row would be a permanent ``status='running'`` orphan.
+    """
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            with conn:
+                conn.execute(_MARK_FAILED_CONCURRENT_SQL, {"run_id": run_id})
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        _logger.warning(
+            "reuse_orchestrator: failed to cleanup running row on contention: %s",
+            exc,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Audit row emission
+# ---------------------------------------------------------------------------
+
+
+def _emit_audit_row(
+    *,
+    audit_writer: AuditWriter,
+    outcome: RunOutcome,
+    input: AnalysisInput,
+    ts: str,
+) -> None:
+    """Append one ``reuse_analyze`` audit row (cli-commands.md §3).
+
+    Args:
+        audit_writer: Initialized :class:`AuditWriter`.
+        outcome: Populated :class:`RunOutcome`.
+        input: Validated :class:`AnalysisInput`.
+        ts: ISO-8601 timestamp to record on the audit row.
+    """
+    row = {
+        "ts": ts,
+        "stage": "reuse_analyze",
+        "run_id": outcome.run_id,
+        "department": input.department,
+        "mode": input.mode,
+        "since": input.since_ts or "",
+        "cosine_threshold": input.cosine_threshold,
+        "fp_distance_threshold": input.fp_distance_threshold,
+        "outcome": outcome.status,
+        "reason": outcome.reason or "",
+        "exit_code": outcome.exit_code,
+        "duration_sec": outcome.duration_sec,
+        "pairs_completed": outcome.pairs_total,
+        "excluded_videos": list(outcome.excluded_videos),
+        "report_path": outcome.report_path,
+    }
+    audit_writer.append_reuse_analyze_row(row)
