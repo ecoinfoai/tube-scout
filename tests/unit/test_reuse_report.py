@@ -511,3 +511,99 @@ def test_run_meta_json_is_materialized(
     assert _RUN_ID in json.dumps(meta), (
         "run-meta.json must reference the run_id under analysis"
     )
+
+
+# ---------------------------------------------------------------------------
+# T058 — incremental-mode header
+# ---------------------------------------------------------------------------
+
+
+def test_incremental_run_header_displays_since_ts(tmp_path: Path) -> None:
+    """An incremental run's HTML header must surface ``mode`` + ``since_ts``.
+
+    FR-022 run-meta surface (spec.md): operators reading a report later
+    must be able to distinguish a full-mode run from an incremental run
+    and recover the operator-supplied ``--since`` cutoff that defined
+    the new-video subset. The Jinja2 template emits ``mode`` always and
+    ``since_ts`` conditionally — this test pins both invariants against
+    a freshly-seeded incremental run row, so any template churn that
+    drops the fields surfaces here instead of silently after a release.
+    """
+    db_path = tmp_path / "reuse_inc.db"
+    output_dir = tmp_path / "report_out"
+    output_dir.mkdir()
+
+    _seed_v5_db(db_path)
+
+    incremental_run_id = "00000000-0000-4000-8000-00000000019b"
+    since_ts = "2026-05-10T00:00:00+00:00"
+    now_ts = datetime.now(UTC).isoformat()
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        # Reuse the seeded comparison_results pool by binding a fresh
+        # incremental run row that points at the same threshold values.
+        conn.execute(
+            """
+            INSERT INTO reuse_runs (
+                run_id, department, mode, since_ts,
+                cosine_threshold, fp_distance_threshold,
+                started_at, ended_at, status, resumable,
+                total_pairs_planned, total_pairs_completed,
+                worker_exit_code
+            ) VALUES (?, ?, 'incremental', ?, ?, ?, ?, ?, 'success', 0,
+                     ?, ?, 0)
+            """,
+            (
+                incremental_run_id,
+                _DEPARTMENT_ALIAS,
+                since_ts,
+                _COSINE_THRESHOLD,
+                _FP_DISTANCE_THRESHOLD,
+                now_ts,
+                now_ts,
+                _SEEDED_PAIRS,
+                _SEEDED_PAIRS,
+            ),
+        )
+        # Re-point one threshold-passing pair at the incremental run so
+        # the report renderer's WHERE cr.run_id = ? clause is satisfied
+        # (otherwise the pair table is empty and the body assertion is
+        # not load-bearing — we want a non-degenerate render).
+        conn.execute(
+            "UPDATE comparison_results SET run_id = ? WHERE video_a_id = ?",
+            (incremental_run_id, _video_id(0)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    generate_report(
+        run_id=incremental_run_id,
+        output_dir=output_dir,
+        db_path=db_path,
+        top_n=50,
+    )
+
+    html = (output_dir / "index.html").read_text(encoding="utf-8")
+    assert "incremental" in html, (
+        "FR-022: incremental-mode runs must render mode='incremental' "
+        "in the HTML header so operators can distinguish them from "
+        "full-mode runs"
+    )
+    assert since_ts in html, (
+        "FR-022: the operator-supplied --since cutoff must appear in "
+        "the HTML header for incremental runs so the report is "
+        f"self-describing; expected {since_ts!r} to appear in the body"
+    )
+
+    meta = json.loads((output_dir / "run-meta.json").read_text(encoding="utf-8"))
+    assert meta.get("mode") == "incremental", (
+        "FR-022: run-meta.json must carry mode='incremental' for "
+        f"incremental runs; got {meta.get('mode')!r}"
+    )
+    assert meta.get("since_ts") == since_ts, (
+        "FR-022: run-meta.json must echo the operator's --since value; "
+        f"got {meta.get('since_ts')!r}, expected {since_ts!r}"
+    )
