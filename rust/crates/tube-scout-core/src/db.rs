@@ -19,6 +19,92 @@
 //! names; cargo emits unresolved-import / unresolved-name errors which
 //! satisfies the TDD RED signal for T026.
 
+use std::path::Path;
+
+use anyhow::Result;
+use rusqlite::Connection;
+
+/// Open a writable SQLite connection at `db_path` with the spec 019
+/// cooperative PRAGMAs applied.
+///
+/// `PRAGMA busy_timeout = 5000` gives the worker a 5-second window to
+/// wait on a WAL writer lock held by the Python orchestrator before it
+/// surfaces a `SQLITE_BUSY` error (sqlite-schema.md §4.1). `PRAGMA
+/// foreign_keys = ON` enforces the v5 referential integrity for
+/// `reuse_runs` / `reuse_checkpoints` / `comparison_results`
+/// (data-model.md §v5).
+///
+/// Args:
+///     db_path: Filesystem path to the SQLite database file.
+///
+/// Returns:
+///     A `rusqlite::Connection` with PRAGMAs applied.
+///
+/// Errors:
+///     Returns an error if the connection cannot be opened (e.g. the
+///     parent directory does not exist) or if the PRAGMA batch fails.
+pub fn open_writable(db_path: &Path) -> Result<Connection> {
+    let conn = Connection::open(db_path)?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;")?;
+    Ok(conn)
+}
+
+/// Upsert a row in `comparison_results` keyed by `(run_id, video_a_id,
+/// video_b_id)`, binding the 7 new spec 019 columns (data-model.md
+/// §"Comparison Result").
+pub const INSERT_COMPARISON_RESULT: &str = r#"
+INSERT INTO comparison_results (
+    run_id, video_a_id, video_b_id,
+    tier1_cosine_score, tier1_fp_hamming,
+    tier2_evidence_score, span_info_json, confidence,
+    evaluated_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+ON CONFLICT(run_id, video_a_id, video_b_id) DO UPDATE SET
+    tier1_cosine_score = excluded.tier1_cosine_score,
+    tier1_fp_hamming = excluded.tier1_fp_hamming,
+    tier2_evidence_score = excluded.tier2_evidence_score,
+    span_info_json = excluded.span_info_json,
+    confidence = excluded.confidence,
+    evaluated_at = excluded.evaluated_at
+"#;
+
+/// Upsert a row in `reuse_checkpoints` so that exactly one row per
+/// `run_id` records the most recently committed pair index
+/// (data-model.md §"Reuse Checkpoint").
+pub const UPSERT_CHECKPOINT: &str = r#"
+INSERT INTO reuse_checkpoints (run_id, last_completed_pair_idx, last_committed_at)
+VALUES (?1, ?2, datetime('now'))
+ON CONFLICT(run_id) DO UPDATE SET
+    last_completed_pair_idx = excluded.last_completed_pair_idx,
+    last_committed_at = excluded.last_committed_at
+"#;
+
+/// Update the running pair-completion counter on `reuse_runs` without
+/// touching the terminal state columns.
+pub const UPDATE_RUN_PROGRESS: &str = r#"
+UPDATE reuse_runs SET total_pairs_completed = ?1 WHERE run_id = ?2
+"#;
+
+/// Write the terminal state of a run (`status`, `reason`, `resumable`,
+/// `ended_at`, `worker_exit_code`) on `reuse_runs`.
+pub const UPDATE_RUN_TERMINAL: &str = r#"
+UPDATE reuse_runs SET
+    status = ?1,
+    reason = ?2,
+    resumable = ?3,
+    ended_at = datetime('now'),
+    worker_exit_code = ?4
+WHERE run_id = ?5
+"#;
+
+/// Read the last committed pair index for a run so a resumed worker
+/// can skip already-processed pairs.
+pub const SELECT_RESUME_FROM: &str = r#"
+SELECT last_completed_pair_idx
+FROM reuse_checkpoints
+WHERE run_id = ?1
+"#;
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
