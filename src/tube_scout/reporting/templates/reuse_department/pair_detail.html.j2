@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="ko">
+<head>
+    <meta charset="utf-8">
+    <title>Pair Detail — {{ pair.video_a_id }} ↔ {{ pair.video_b_id }}</title>
+</head>
+<body>
+    <h1>쌍 상세</h1>
+    <p>run_id: {{ run_id }}</p>
+    <p>video_a: {{ pair.video_a_id }} ({{ pair.video_a_title or "" }})</p>
+    <p>video_b: {{ pair.video_b_id }} ({{ pair.video_b_title or "" }})</p>
+    <p>confidence: {{ pair.confidence }}</p>
+    <p>evidence_score: {{ "%.3f" | format(pair.tier2_evidence_score) }}</p>
+</body>
+</html>
