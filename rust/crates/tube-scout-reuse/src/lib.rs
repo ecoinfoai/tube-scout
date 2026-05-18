@@ -9,6 +9,7 @@
 //! integration tests authored in T035 / T036 can name the surface that
 //! T038 / T040 will fill in.
 
+pub mod checkpoint;
 pub mod pair_iter;
 pub mod progress;
 pub mod tier1;

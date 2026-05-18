@@ -28,11 +28,12 @@ use rusqlite::Connection;
 
 use tube_scout_core::db::{
     open_writable, DELETE_CHECKPOINT, INSERT_COMPARISON_RESULT, UPDATE_RUN_PROGRESS,
-    UPDATE_RUN_TERMINAL, UPSERT_CHECKPOINT,
+    UPDATE_RUN_TERMINAL,
 };
 use tube_scout_core::parquet_io::{load_embeddings, EmbeddingsMatrix};
 use tube_scout_core::types::{ConfidenceLabel, Pair};
 
+use tube_scout_reuse::checkpoint::Checkpoint;
 use tube_scout_reuse::pair_iter::PairIterator;
 use tube_scout_reuse::progress::{Phase, ProgressEmitter, WorkerSummary};
 use tube_scout_reuse::tier1::{self, Tier1Evaluation};
@@ -580,11 +581,7 @@ fn commit_batch(
                 .context("INSERT comparison_results row")?;
         }
 
-        let mut ckpt_stmt = tx
-            .prepare_cached(UPSERT_CHECKPOINT)
-            .context("prepare UPSERT_CHECKPOINT")?;
-        ckpt_stmt
-            .execute(rusqlite::params![run_id, last_pair_idx])
+        Checkpoint::commit(&tx, run_id, last_pair_idx)
             .context("UPSERT reuse_checkpoints row")?;
 
         let mut run_stmt = tx
