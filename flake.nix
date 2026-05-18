@@ -94,6 +94,15 @@
           # claim relies on SQLite >= 3.35 (RETURNING). audit v3 F-1 G-1.b.
           sqlite
 
+          # openssl: build-time dep of the spec 019 rust workspace via
+          # openblas-build -> ureq -> native-tls -> openssl-sys. With the
+          # `openblas-system` feature the download path is dead at run
+          # time, but openssl-sys still compiles. Lives in
+          # commonBuildInputs (CLAUDE.md Consistency Invariants §1) so
+          # `cargo build` of rust/ succeeds from default + gpu + rust
+          # shells alike.
+          openssl
+
           # agenix CLI for editing department/shared *.age files
           agenix.packages.${system}.default
         ];
@@ -110,6 +119,7 @@
 
         commonShellHookPrefix = ''
           export LD_LIBRARY_PATH_BASE="${commonLibPath}:${pkgs.chromaprint}/lib:${pkgs.zlib}/lib:${pkgs.stdenv.cc.cc.lib}/lib"
+          export PKG_CONFIG_PATH="${pkgs.openssl.dev}/lib/pkgconfig:${pkgs.openblas}/lib/pkgconfig:''${PKG_CONFIG_PATH}"
         '';
 
         # CTranslate2 4.7.x GPU runtime dlopen requirements (audit v3 G-4,
