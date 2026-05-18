@@ -3,6 +3,10 @@ name = "tube-scout-reuse"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "tube_scout_reuse"
+path = "src/lib.rs"
+
 [[bin]]
 name = "tube-scout-worker"
 path = "src/main.rs"
