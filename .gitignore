@@ -24,6 +24,9 @@ build/
 .eggs/
 *.whl
 
+# Rust
+rust/target/
+
 # Virtual environments
 .venv/
 venv/
