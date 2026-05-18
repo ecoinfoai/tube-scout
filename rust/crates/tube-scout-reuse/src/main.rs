@@ -145,17 +145,41 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    // Orchestration loop (T042). On error map to exit 1 per
-    // worker-protocol.md §5 "그 외 → 1". Specific SQLite (3) /
-    // input-incomplete (4) routing arrives with the cross-cutting
-    // signal/resume work (T066–T068).
+    // Orchestration loop (T042). Maps the structured outcome to the
+    // POSIX exit code matrix defined in worker-protocol.md §5:
+    //
+    // * `RunOutcome::Success`      → 0
+    // * `RunOutcome::InputIncomplete` → 4 (FR-008, cli-commands.md §1.1)
+    // * `Err(_)`                   → 1 (catch-all per §5 "그 외 → 1")
+    //
+    // SQLite-specific (3) and signal-driven (130/137/139) routing land
+    // with the cross-cutting signal/resume work (T066–T068).
     match run_analyze(&args) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(RunOutcome::Success) => ExitCode::SUCCESS,
+        Ok(RunOutcome::InputIncomplete) => ExitCode::from(4),
         Err(err) => {
             eprintln!("worker error: {err:#}");
             ExitCode::from(1)
         }
     }
+}
+
+/// Structured terminal outcome of [`run_analyze`].
+///
+/// The worker exit-code matrix in `worker-protocol.md §5` distinguishes
+/// terminal states that are NOT errors (e.g. `input_incomplete` is a
+/// *partial* run with `resumable=0`, not a crash). Returning an enum
+/// here lets `main` route those cleanly without overloading
+/// `Result::Err` for the legitimate "operator must re-ingest" path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunOutcome {
+    /// Clean run — every pair scored and persisted.
+    Success,
+    /// At least one new video in incremental mode lacked an embedding
+    /// or fingerprint. Per FR-008 the run is flipped to
+    /// `status='partial' / reason='input_incomplete' / resumable=0`
+    /// inside the worker before exit.
+    InputIncomplete,
 }
 
 /// Semantic boundary validation beyond clap's structural parsing.
@@ -198,12 +222,21 @@ fn validate(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// Full-mode orchestration entry point.
+/// Full- and incremental-mode orchestration entry point.
 ///
 /// Wires the building blocks introduced in T038–T041 into a single
 /// straight-line run: load inputs → tier 1 → tier 2 → checkpointed
 /// commits → terminal `reuse_runs` UPDATE → final `done` summary.
-fn run_analyze(args: &Args) -> Result<()> {
+///
+/// Incremental mode (T054): when `args.mode == "incremental"` we read
+/// `video_metadata.ingested_at >= args.since` to derive the new-video
+/// subset and switch the pair iterator to `new_incremental` (K*(N-K)
+/// cross block + optional K-nC2 sub-pass). Any new video missing its
+/// embedding or fingerprint triggers FR-008 / cli-commands.md §1.1
+/// exit 4: we emit `embedding_missing` / `fingerprint_missing` warnings,
+/// finalize the run row as `status='partial'`, `reason='input_incomplete'`,
+/// `resumable=0`, and short-circuit before tier-1 work begins.
+fn run_analyze(args: &Args) -> Result<RunOutcome> {
     let mut emitter = ProgressEmitter::new(args.run_id.clone());
 
     // Phase 1 — init. `total=0` is the documented sentinel for "not yet
@@ -232,12 +265,82 @@ fn run_analyze(args: &Args) -> Result<()> {
     let fingerprints = load_fingerprints(&conn).context("load audio_fingerprint blobs")?;
     let captions = load_captions_for_pool(&args.db, &video_ids);
 
-    // Total pairs = C(N, 2). With u64 arithmetic this remains valid up
-    // to N ~ 6e9 — far beyond the per-department video count budget.
-    let n = video_ids.len() as u64;
-    let total_pairs: u64 = if n < 2 { 0 } else { (n * (n - 1)) / 2 };
+    // ── Pair iterator selection (T054) ──────────────────────────────
+    //
+    // Incremental mode reads `video_metadata.ingested_at >= since` for
+    // the new-video subset, then drives `PairIterator::new_incremental`
+    // (K*(N-K) + optional K-nC2). When any new video lacks its
+    // embedding OR fingerprint we short-circuit with exit 4 per FR-008
+    // (cli-commands.md §1.1, worker-protocol.md §5).
+    let (pair_iter, total_pairs) = if args.mode == "incremental" {
+        let since = args
+            .since
+            .as_deref()
+            .expect("incremental mode requires --since (validated by validate())");
+        let new_video_ids = load_new_video_ids(&conn, since)
+            .context("load new video_ids from video_metadata")?;
 
-    let pair_iter = PairIterator::new_full(&video_ids);
+        // FR-008 input completeness check on the *new* subset: each new
+        // video must have BOTH an embedding row (present in
+        // `video_ids`) AND a fingerprint blob (present in
+        // `fingerprints`). Anything else aborts the run with exit 4.
+        let embedding_set: HashSet<&str> = video_ids.iter().map(|s| s.as_str()).collect();
+        let mut excluded: Vec<String> = Vec::new();
+        for vid in &new_video_ids {
+            if !embedding_set.contains(vid.as_str()) {
+                emitter
+                    .emit_warning(Phase::Init, "embedding_missing", vid)
+                    .context("emit embedding_missing warning")?;
+                excluded.push(vid.clone());
+                continue;
+            }
+            if !fingerprints.contains_key(vid) {
+                emitter
+                    .emit_warning(Phase::Init, "fingerprint_missing", vid)
+                    .context("emit fingerprint_missing warning")?;
+                excluded.push(vid.clone());
+            }
+        }
+        if !excluded.is_empty() {
+            finalize_input_incomplete(&mut conn, &args.run_id, excluded.len() as i64)
+                .context("finalize input_incomplete run row")?;
+            let summary = WorkerSummary {
+                pairs_evaluated_tier1: 0,
+                pairs_passed_tier1: 0,
+                pairs_evaluated_tier2: 0,
+                confidence_high: 0,
+                confidence_medium: 0,
+                confidence_low: 0,
+                excluded_videos: excluded,
+            };
+            emitter
+                .emit_done(summary)
+                .context("emit done summary for input_incomplete")?;
+            return Ok(RunOutcome::InputIncomplete);
+        }
+
+        let include_new_pair_nc2 = !args.no_new_pair_nc2;
+        let k = new_video_ids.len() as u64;
+        let n = video_ids.len() as u64;
+        let cross = k * n.saturating_sub(k);
+        let new_nc2 = if include_new_pair_nc2 {
+            k * k.saturating_sub(1) / 2
+        } else {
+            0
+        };
+        let total = cross + new_nc2;
+        let iter = PairIterator::new_incremental(
+            &video_ids,
+            &new_video_ids,
+            include_new_pair_nc2,
+        );
+        (iter, total)
+    } else {
+        // Full mode — every nC2 pair. Total = C(N, 2).
+        let n = video_ids.len() as u64;
+        let total: u64 = if n < 2 { 0 } else { (n * (n - 1)) / 2 };
+        (PairIterator::new_full(&video_ids), total)
+    };
 
     // ── Tier 1 ──────────────────────────────────────────────────────
     //
@@ -398,7 +501,7 @@ fn run_analyze(args: &Args) -> Result<()> {
     };
     emitter.emit_done(summary).context("emit done summary")?;
 
-    Ok(())
+    Ok(RunOutcome::Success)
 }
 
 /// Commit one batch of tier-2 outcomes inside a single BEGIN/COMMIT.
@@ -537,6 +640,103 @@ fn finalize_run(conn: &mut Connection, run_id: &str) -> Result<()> {
     }
     tx.commit().context("commit finalize_run transaction")?;
     Ok(())
+}
+
+/// Write the FR-008 `input_incomplete` terminal row on `reuse_runs`.
+///
+/// Used by the incremental-mode short-circuit (T054) when at least one
+/// new video lacks an embedding or fingerprint. Per
+/// `worker-protocol.md §5` row 5 and `data-model.md §"reason 코드"` this
+/// transitions the run to:
+///
+/// * `status = 'partial'`
+/// * `reason = 'input_incomplete'`
+/// * `resumable = 0` (operator must re-ingest before re-running)
+/// * `worker_exit_code = 4`
+///
+/// The pre-existing checkpoint row (if any) is deleted in the same
+/// transaction so a stale resume offset cannot lure a future
+/// `--resume` flow into re-processing pairs from this aborted run.
+///
+/// Args:
+///     conn: writable SQLite connection.
+///     run_id: orchestrator-issued UUID for this run.
+///     excluded_count: number of new videos that triggered the abort —
+///         persisted to `reuse_runs.excluded_videos_count` so the
+///         post-mortem SELECT (cli-commands.md §3) carries the count
+///         alongside the `excluded_videos` list streamed through the
+///         done summary.
+fn finalize_input_incomplete(
+    conn: &mut Connection,
+    run_id: &str,
+    excluded_count: i64,
+) -> Result<()> {
+    let tx = conn
+        .transaction()
+        .context("begin finalize_input_incomplete transaction")?;
+    {
+        let mut update_stmt = tx
+            .prepare_cached(UPDATE_RUN_TERMINAL)
+            .context("prepare UPDATE_RUN_TERMINAL")?;
+        // (status, reason, resumable, worker_exit_code, run_id)
+        update_stmt
+            .execute(rusqlite::params![
+                "partial",
+                "input_incomplete",
+                0_i64,
+                4_i64,
+                run_id,
+            ])
+            .context("UPDATE reuse_runs to input_incomplete terminal row")?;
+
+        // Persist the excluded count alongside the terminal columns so
+        // the post-mortem SELECT (cli-commands.md §3) has the number to
+        // surface even when the audit CSV row is the operator's only
+        // post-hoc record. The streamed `excluded_videos` list in the
+        // done summary keeps the per-video detail for audit_writer.
+        tx.execute(
+            "UPDATE reuse_runs SET excluded_videos_count = ?1 WHERE run_id = ?2",
+            rusqlite::params![excluded_count, run_id],
+        )
+        .context("UPDATE reuse_runs excluded_videos_count")?;
+
+        let mut delete_stmt = tx
+            .prepare_cached(DELETE_CHECKPOINT)
+            .context("prepare DELETE_CHECKPOINT")?;
+        delete_stmt
+            .execute(rusqlite::params![run_id])
+            .context("DELETE reuse_checkpoints row on input_incomplete")?;
+    }
+    tx.commit()
+        .context("commit finalize_input_incomplete transaction")?;
+    Ok(())
+}
+
+/// Return the lex-sorted `video_id`s in `video_metadata` whose
+/// `ingested_at >= since`.
+///
+/// Used by the incremental-mode pair-iterator construction (T054). The
+/// SQL mirrors `tube_scout.storage.reuse_db.list_new_videos` (T055) so
+/// the Python `--since` boundary semantics carry through to the Rust
+/// side: inclusive left boundary, NULL `ingested_at` excluded, lex
+/// order on `video_id` to keep pair ordering deterministic across
+/// runs.
+fn load_new_video_ids(conn: &Connection, since: &str) -> Result<Vec<String>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT video_id FROM video_metadata \
+             WHERE ingested_at IS NOT NULL AND ingested_at >= ?1 \
+             ORDER BY video_id",
+        )
+        .context("prepare list_new_videos SELECT")?;
+    let rows = stmt
+        .query_map([since], |row| row.get::<_, String>(0))
+        .context("execute list_new_videos SELECT")?;
+    let mut out: Vec<String> = Vec::new();
+    for row in rows {
+        out.push(row.context("read new video_id row")?);
+    }
+    Ok(out)
 }
 
 /// Load every `(video_id, chromaprint_hash)` row from `audio_fingerprint`
