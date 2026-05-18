@@ -4,9 +4,12 @@
 //! passed tier 1 (research.md §7). It combines two precision signals:
 //!
 //! 1. **Subtitle reuse span finding** — Jaccard-based segment matching
-//!    plus a longest-contiguous-run (LIS-style) DP over the matched
-//!    `(idx_a, idx_b)` pairs. The longest run's token count divided by
+//!    plus a greedy first-match anchor that extends `(i+1, j+1)` while
+//!    matches hold. The longest run's token count divided by
 //!    `min(total_tokens_a, total_tokens_b)` becomes the subtitle score.
+//!    Greedy chosen over LIS-DP for simplicity; segment counts are small
+//!    (<= few hundred per video) and operator-facing review compensates
+//!    for any sub-optimal anchor choice.
 //! 2. **Fingerprint alignment** — sliding-window hamming distance over
 //!    the chromaprint blob; the shorter slice slides byte-by-byte across
 //!    the longer one and the minimum hamming wins. The score is
@@ -248,11 +251,12 @@ fn subtitle_score_and_spans(
             }
         }
 
-        // Token count uses the smaller side of the matched run, since
-        // the longest-span normalisation denominator is also the smaller
-        // total. Approximating with average works the same way; we use
-        // the average of the run's contribution for the public token
-        // count metric.
+        // Average token count across both sides of the span (truncated
+        // by integer division). The longest-span normalisation
+        // denominator is `min(total_a, total_b)` so the public token
+        // count metric is reported as an average rather than the smaller
+        // side — operators inspect both timelines and the average
+        // mirrors that symmetry.
         let run_tokens_avg = run_tokens / 2;
         if run_tokens_avg > longest_token_count {
             longest_token_count = run_tokens_avg;
