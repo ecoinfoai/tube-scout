@@ -194,7 +194,7 @@ fn apply_test_schema(conn: &Connection) {
 
         CREATE TABLE audio_fingerprint (
             video_id                TEXT PRIMARY KEY,
-            chromaprint_hash        BLOB
+            fingerprint             BLOB
         );
         "#,
     )

@@ -64,9 +64,9 @@ def _seed_v4(db_path: Path) -> None:
             );
 
             CREATE TABLE audio_fingerprint (
-                video_id         TEXT PRIMARY KEY,
-                chromaprint_hash BLOB,
-                duration_sec     REAL
+                video_id    TEXT PRIMARY KEY,
+                fingerprint BLOB,
+                duration    REAL
             );
 
             CREATE TABLE processing_status (
@@ -114,7 +114,7 @@ def test_spec013_fingerprint_insert_after_v5_migration(v4_db: Path) -> None:
     try:
         conn.execute(
             "INSERT INTO audio_fingerprint "
-            "(video_id, chromaprint_hash, duration_sec) VALUES (?, ?, ?)",
+            "(video_id, fingerprint, duration) VALUES (?, ?, ?)",
             ("v_pre_migration", b"\x00\x01\x02\x03", 120.5),
         )
         conn.commit()
@@ -127,13 +127,13 @@ def test_spec013_fingerprint_insert_after_v5_migration(v4_db: Path) -> None:
     try:
         conn.execute(
             "INSERT INTO audio_fingerprint "
-            "(video_id, chromaprint_hash, duration_sec) VALUES (?, ?, ?)",
+            "(video_id, fingerprint, duration) VALUES (?, ?, ?)",
             ("v_post_migration", b"\x04\x05\x06\x07", 200.0),
         )
         conn.commit()
 
         rows = conn.execute(
-            "SELECT video_id, duration_sec FROM audio_fingerprint "
+            "SELECT video_id, duration FROM audio_fingerprint "
             "ORDER BY video_id"
         ).fetchall()
     finally:

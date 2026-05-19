@@ -42,13 +42,13 @@ deterministically), but their absence indicates a runner whose
 tube-scout install cannot exercise the production spec 019 pipeline
 end-to-end.
 
-Cross-spec gap note
--------------------
-The dept_mini / dept_large fixtures both seed the v4-shaped
-``audio_fingerprint`` table with the v5-aligned column shape
-(``chromaprint_hash`` BLOB), bridging the spec 017 ``fingerprint``
-column name to the spec 019 worker's expected ``chromaprint_hash``
-query target. This perf fixture follows the same shape — see
+Cross-spec column contract
+--------------------------
+The dept_mini / dept_large fixtures both seed the ``audio_fingerprint``
+table with the production v3 column names — ``fingerprint`` BLOB +
+``duration`` REAL — exactly as written by spec 013/017/018 via
+``src/tube_scout/storage/content_db.py`` ``_V3_AUDIO_FINGERPRINT_SQL``.
+This perf fixture follows the same shape — see
 ``tests/fixtures/dept_mini/__init__.py`` and
 ``rust/crates/tube-scout-reuse/src/main.rs`` for the column-name
 contract.
@@ -224,9 +224,9 @@ def _seed_v4_then_migrate(db_path: Path, video_ids: tuple[str, ...]) -> None:
             );
 
             CREATE TABLE audio_fingerprint (
-                video_id         TEXT PRIMARY KEY,
-                chromaprint_hash BLOB,
-                duration_sec     REAL
+                video_id    TEXT PRIMARY KEY,
+                fingerprint BLOB,
+                duration    REAL
             );
 
             CREATE TABLE processing_status (
@@ -267,7 +267,7 @@ def _seed_v4_then_migrate(db_path: Path, video_ids: tuple[str, ...]) -> None:
             )
             conn.execute(
                 "INSERT INTO audio_fingerprint "
-                "(video_id, chromaprint_hash, duration_sec) "
+                "(video_id, fingerprint, duration) "
                 "VALUES (?, ?, ?)",
                 (video_id, _fingerprint_for(video_id), 600.0),
             )

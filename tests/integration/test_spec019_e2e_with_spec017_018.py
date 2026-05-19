@@ -15,16 +15,18 @@ Stages
   ``channel_metadata`` rows in a fresh v4 SQLite.
 * **A2 — spec 018.** The spec 018 idempotent persist invariant (caption
   JSONs on disk + ``audio_fingerprint`` rows in SQLite) is materialised
-  on top of the ingest output. ``_ensure_v4`` creates ``audio_fingerprint``
-  with the v3 ``(video_id, fingerprint, duration, ...)`` shape, but the
-  spec 019 worker queries ``chromaprint_hash`` (see
-  ``rust/crates/tube-scout-reuse/src/main.rs:879``); we rebuild the table
-  with the v5-compatible shape, matching what dept_mini /
-  dept_mini_incremental do. The same rebuild bridges the
-  ``comparison_results`` legacy ``source_video_id/target_video_id`` shape
-  to the v5 ``video_a_id/video_b_id`` shape the v5 migration's unique
-  index requires. These rebuild steps document the spec 018 boundary
-  promise to spec 019.
+  on top of the ingest output. ``migrate_to_v3`` (already invoked by
+  ``ingest_takeout``) leaves ``audio_fingerprint`` with the v3 shape
+  ``(video_id, fingerprint, duration, extracted_at, source)`` — and that
+  is exactly the column set the spec 019 worker reads via ``SELECT
+  video_id, fingerprint FROM audio_fingerprint`` (see
+  ``rust/crates/tube-scout-reuse/src/main.rs``). No schema rebuild is
+  required for ``audio_fingerprint``. The helper still rebuilds
+  ``comparison_results`` to bridge the legacy
+  ``source_video_id/target_video_id`` shape to the v5
+  ``video_a_id/video_b_id`` shape the v5 migration's unique index
+  requires, plus seeds a ``schema_version`` row so the v5 boundary
+  check accepts the DB.
 * **B — spec 011.** The same ``video_id`` set drives synthesis of
   ``02_analyze/reuse/embeddings.parquet`` with the canonical
   ``(video_id: Utf8, embedding: List[Float64])`` schema (see
@@ -161,14 +163,6 @@ def _materialise_spec018_persistence(
             "INSERT OR IGNORE INTO schema_version (version, applied_at) "
             "VALUES (4, datetime('now'))"
         )
-        conn.execute("DROP TABLE IF EXISTS audio_fingerprint")
-        conn.execute(
-            "CREATE TABLE audio_fingerprint ("
-            "    video_id         TEXT PRIMARY KEY,"
-            "    chromaprint_hash BLOB,"
-            "    duration_sec     REAL"
-            ")"
-        )
         conn.execute("DROP TABLE IF EXISTS comparison_results")
         conn.execute(
             "CREATE TABLE comparison_results ("
@@ -178,11 +172,18 @@ def _materialise_spec018_persistence(
             "    audio_fp_hamming     INTEGER"
             ")"
         )
+        now_iso_fp = datetime.now(UTC).isoformat()
         for video_id in video_ids:
             conn.execute(
-                "INSERT INTO audio_fingerprint "
-                "(video_id, chromaprint_hash, duration_sec) VALUES (?, ?, ?)",
-                (video_id, _deterministic_fingerprint(video_id), 600.0),
+                "INSERT OR REPLACE INTO audio_fingerprint "
+                "(video_id, fingerprint, duration, extracted_at) "
+                "VALUES (?, ?, ?, ?)",
+                (
+                    video_id,
+                    _deterministic_fingerprint(video_id),
+                    600.0,
+                    now_iso_fp,
+                ),
             )
         conn.commit()
 

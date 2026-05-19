@@ -151,9 +151,9 @@ def _seed_v4_then_migrate(db_path: Path) -> None:
             );
 
             CREATE TABLE audio_fingerprint (
-                video_id         TEXT PRIMARY KEY,
-                chromaprint_hash BLOB,
-                duration_sec     REAL
+                video_id    TEXT PRIMARY KEY,
+                fingerprint BLOB,
+                duration    REAL
             );
 
             CREATE TABLE processing_status (
@@ -194,7 +194,7 @@ def _seed_v4_then_migrate(db_path: Path) -> None:
             )
             conn.execute(
                 "INSERT INTO audio_fingerprint "
-                "(video_id, chromaprint_hash, duration_sec) "
+                "(video_id, fingerprint, duration) "
                 "VALUES (?, ?, ?)",
                 (video_id, _fingerprint_for(video_id), 600.0),
             )

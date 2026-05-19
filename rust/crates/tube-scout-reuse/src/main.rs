@@ -867,24 +867,27 @@ fn load_new_video_ids(conn: &Connection, since: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Load every `(video_id, chromaprint_hash)` row from `audio_fingerprint`
+/// Load every `(video_id, fingerprint)` row from `audio_fingerprint`
 /// into an in-memory `HashMap`.
 ///
-/// Rows with NULL hash are skipped — they have no usable signal and
+/// The `fingerprint` column is the v3 production column name (see
+/// `src/tube_scout/storage/content_db.py` `_V3_AUDIO_FINGERPRINT_SQL`
+/// and spec 013 `data-model.md` §"audio_fingerprint (v3)"). Rows with
+/// NULL fingerprint are skipped — they have no usable signal and
 /// downstream tier-1 hamming treats them as a missing fingerprint
 /// (cosine fallback).
 fn load_fingerprints(conn: &Connection) -> Result<HashMap<String, Vec<u8>>> {
     let mut out: HashMap<String, Vec<u8>> = HashMap::new();
     let mut stmt = conn
-        .prepare("SELECT video_id, chromaprint_hash FROM audio_fingerprint")
+        .prepare("SELECT video_id, fingerprint FROM audio_fingerprint")
         .context("prepare audio_fingerprint SELECT")?;
     let mut rows = stmt
         .query([])
         .context("execute audio_fingerprint SELECT")?;
     while let Some(row) = rows.next().context("iterate audio_fingerprint rows")? {
         let vid: String = row.get(0).context("read video_id")?;
-        let hash: Option<Vec<u8>> = row.get(1).context("read chromaprint_hash")?;
-        if let Some(bytes) = hash {
+        let fingerprint: Option<Vec<u8>> = row.get(1).context("read fingerprint")?;
+        if let Some(bytes) = fingerprint {
             if !bytes.is_empty() {
                 out.insert(vid, bytes);
             }

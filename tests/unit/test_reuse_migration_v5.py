@@ -98,9 +98,9 @@ def _seed_v4(db_path: Path) -> None:
             );
 
             CREATE TABLE audio_fingerprint (
-                video_id         TEXT PRIMARY KEY,
-                chromaprint_hash BLOB,
-                duration_sec     REAL
+                video_id    TEXT PRIMARY KEY,
+                fingerprint BLOB,
+                duration    REAL
             );
 
             CREATE TABLE processing_status (
