@@ -221,7 +221,7 @@
         # feature on ndarray-linalg.
         packages.tube-scout-worker = pkgs.rustPlatform.buildRustPackage {
           pname = "tube-scout-worker";
-          version = "0.1.0";
+          version = "0.6.0";
 
           # Limit the source to ./rust so changes to Python sources do not
           # invalidate the Rust build cache. The workspace lockfile must be
