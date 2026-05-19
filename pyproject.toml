@@ -82,9 +82,18 @@ asr = [
     "faster-whisper>=1.0.0,<2.0.0",
     "ctranslate2>=4.7.0,<5.0.0",
 ]
+# `pip install tube-scout[embed]` — caption-to-embedding pipeline for
+# spec 011 / spec 019 reuse detection. Pulls sentence-transformers
+# (multilingual MiniLM 1024-dim) + torch as a transitive dep. Heavy:
+# torch wheel ~1 GB, model download ~500 MB on first encode().
+# Required ONLY when generating `02_analyze/reuse/embeddings.parquet`.
+embed = [
+    "sentence-transformers>=2.6.0,<3.0.0",
+    "torch>=2.2.0",
+]
 # Everything-and-the-kitchen-sink.
 all = [
-    "tube-scout[ml,pdf,asr]",
+    "tube-scout[ml,pdf,asr,embed]",
 ]
 # Test + lint toolchain.
 dev = [

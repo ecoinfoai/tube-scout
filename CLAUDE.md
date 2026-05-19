@@ -56,6 +56,7 @@ not OOM 13 GB dev hosts during pytest collection.
 | All ML | `uv sync --extra ml` | both ML extras |
 | PDF reports | `uv sync --extra pdf` | + weasyprint (cairo/pango) |
 | Speech-to-text (local) | `uv sync --extra asr` | + faster-whisper (~1.5 GB int8 quantized weights via huggingface-hub) |
+| Caption embeddings | `uv sync --extra embed` | + sentence-transformers, torch (~1 GB; spec 011/019 reuse pipeline) |
 | Everything | `uv sync --all-extras` | every extra above |
 
 All heavy imports in `src/` are function-local (lazy) — calling a
