@@ -382,6 +382,18 @@ def run_analyze(
 
     summary = summary or {}
     excluded = list(summary.get("excluded_videos") or [])
+    # cli-commands.md §3 requires the audit row to carry the absolute
+    # report path on every successful run. The CLI renders the report
+    # AFTER this orchestrator call returns, but the destination is
+    # already pinned by ``input.output_dir`` (the CLI populates it via
+    # ``_default_output_dir`` when ``--output-dir`` is omitted), so we
+    # can pre-compute the path for audit truthfulness without coupling
+    # the orchestrator to the report renderer (T078).
+    predicted_report_path = (
+        str((input.output_dir / "index.html").resolve())
+        if status == "success" and input.output_dir is not None
+        else ""
+    )
     outcome = RunOutcome(
         run_id=resolved_run_id,
         status=status,
@@ -390,7 +402,7 @@ def run_analyze(
         pairs_high=int(summary.get("confidence_high") or 0),
         pairs_medium=int(summary.get("confidence_medium") or 0),
         pairs_low=int(summary.get("confidence_low") or 0),
-        report_path="",
+        report_path=predicted_report_path,
         reason=reason,
         duration_sec=duration_sec,
         excluded_videos=excluded,

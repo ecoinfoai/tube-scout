@@ -344,9 +344,13 @@ def analyze(
         )
         raise typer.Exit(code=0)
 
-    # ── Render the report on a clean success when one is not preset ──
+    # ── Render the report on a clean success ─────────────────────────
+    # The orchestrator now pre-populates ``outcome.report_path`` with
+    # the predicted destination so the audit row is truthful (T078);
+    # the CLI still owns the actual rendering, so we always invoke the
+    # report renderer when status='success'.
     report_path = outcome.report_path
-    if outcome.status == "success" and not report_path:
+    if outcome.status == "success":
         resolved_output_dir.mkdir(parents=True, exist_ok=True)
         artifacts = reuse_report.generate_report(
             run_id=outcome.run_id,
