@@ -125,12 +125,15 @@ asyncio_mode = "auto"
 norecursedirs = ["tests/manual"]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "perf: marks performance baseline tests (run explicitly with '-m perf')",
 ]
 # Default deselect — `slow`-marked tests (archive + ASR + faster-whisper)
 # are excluded from `uv run pytest` because they peak above the 10 GiB
-# RLIMIT_AS cap and take ~15-60 min each. Run explicitly with
-# `uv run pytest -m slow` or by passing a file/node id directly.
-addopts = ["-m", "not slow"]
+# RLIMIT_AS cap and take ~15-60 min each. `perf`-marked tests measure
+# wall-clock baselines on synthetic fixtures (spec 019 T076) and are
+# similarly opt-in. Run explicitly with `uv run pytest -m slow` /
+# `-m perf` or by passing a file/node id directly.
+addopts = ["-m", "not slow and not perf"]
 
 [tool.ruff]
 target-version = "py311"
