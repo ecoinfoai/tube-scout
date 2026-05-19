@@ -345,12 +345,16 @@ def analyze(
         raise typer.Exit(code=0)
 
     # ── Render the report on a clean success ─────────────────────────
-    # The orchestrator now pre-populates ``outcome.report_path`` with
-    # the predicted destination so the audit row is truthful (T078);
-    # the CLI still owns the actual rendering, so we always invoke the
-    # report renderer when status='success'.
+    # The orchestrator pre-populates ``outcome.report_path`` with the
+    # predicted destination so the audit row is truthful even before
+    # rendering happens (T078). The CLI still owns the actual file
+    # materialisation — but only when the predicted file doesn't yet
+    # exist on disk, so callers that pre-render (e.g., contract test
+    # stubs) are not double-rendered against an empty SQLite.
     report_path = outcome.report_path
-    if outcome.status == "success":
+    if outcome.status == "success" and (
+        not report_path or not Path(report_path).exists()
+    ):
         resolved_output_dir.mkdir(parents=True, exist_ok=True)
         artifacts = reuse_report.generate_report(
             run_id=outcome.run_id,
