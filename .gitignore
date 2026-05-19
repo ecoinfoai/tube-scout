@@ -94,3 +94,4 @@ tests/manual/caption_survey_results.json
 _workspace/spike/*.mp3
 projects/*/01_collect/audio_temp/
 /result
+takeouts/
