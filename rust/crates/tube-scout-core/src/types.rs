@@ -40,13 +40,23 @@ impl Pair {
 }
 
 /// Run metadata for a single reuse analysis invocation.
+///
+/// Wire shape matches the `--run-meta` JSON the Python orchestrator
+/// hands the worker on stdin (worker-protocol.md §2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunMeta {
     pub run_id: String,
     pub department: String,
+    /// Either `"full"` (every nC2 pair) or `"incremental"` (K×N + K-nC2
+    /// over the new-video subset). Any other value is rejected at the
+    /// CLI boundary.
     pub mode: String,
+    /// ISO-8601 UTC cutoff for incremental mode (`"2026-05-10T00:00:00Z"`).
+    /// `None` in full mode; required when `mode == "incremental"`.
     pub since_ts: Option<String>,
+    /// Tier-1 cosine pass threshold in `[0.0, 1.0]`.
     pub cosine_threshold: f64,
+    /// Tier-1 chromaprint hamming pass threshold (bits, `>= 0`).
     pub fp_distance_threshold: i64,
 }
 
