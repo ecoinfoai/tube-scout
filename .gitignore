@@ -93,3 +93,4 @@ tests/manual/caption_survey_results.json
 # spec 012: downloaded audio files (large binary, transient)
 _workspace/spike/*.mp3
 projects/*/01_collect/audio_temp/
+/result
