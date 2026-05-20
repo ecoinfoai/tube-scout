@@ -83,10 +83,13 @@ asr = [
     "ctranslate2>=4.7.0,<5.0.0",
 ]
 # `pip install tube-scout[embed]` — caption-to-embedding pipeline for
-# spec 011 / spec 019 reuse detection. Pulls sentence-transformers
-# (multilingual MiniLM 1024-dim) + torch as a transitive dep. Heavy:
-# torch wheel ~1 GB, model download ~500 MB on first encode().
-# Required ONLY when generating `02_analyze/reuse/embeddings.parquet`.
+# spec 011 / spec 019 reuse detection. Pulls sentence-transformers and
+# torch as a transitive dep. The default model is
+# `intfloat/multilingual-e5-large` (1024-dim, multilingual, pinned by
+# operator decision 2026-05-20 — see services.reuse_embed.DEFAULT_MODEL).
+# Heavy: torch wheel ~1 GB, model download ~2 GB on first encode().
+# Required ONLY when generating `02_analyze/reuse/embeddings.parquet`
+# via `tube-scout content embed`.
 embed = [
     "sentence-transformers>=2.6.0,<3.0.0",
     "torch>=2.2.0",
