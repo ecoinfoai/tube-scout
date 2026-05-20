@@ -32,13 +32,25 @@ from tube_scout.services.reuse_embed import (
 EMBEDDING_DIM: int = _SERVICE_EMBEDDING_DIM
 DEFAULT_MODEL: str = _SERVICE_DEFAULT_MODEL
 
-# Single-source-of-truth assertion: keep models.caption_embedding and
+# Single-source-of-truth tripwire: keep models.caption_embedding and
 # services.reuse_embed locked to the same values. A future commit that
-# changes one without the other will trip this at import time.
-assert EMBEDDING_DIM == 1024, "EMBEDDING_DIM must be 1024 (data-model.md E-2)"
-assert DEFAULT_MODEL == "intfloat/multilingual-e5-large", (
-    "DEFAULT_MODEL must be intfloat/multilingual-e5-large (data-model.md E-2)"
-)
+# changes one without the other trips this at import time. Uses
+# ``if … raise RuntimeError`` rather than ``assert`` so the check
+# survives ``python -O`` / ``PYTHONOPTIMIZE=1`` stripping (Constitution
+# II Fail-Fast: silent drift between the two namespaces is unacceptable
+# in any runtime mode).
+if EMBEDDING_DIM != 1024:
+    raise RuntimeError(
+        f"EMBEDDING_DIM must be 1024 per data-model.md E-2, got "
+        f"{EMBEDDING_DIM}; services.reuse_embed and "
+        "models.caption_embedding have drifted"
+    )
+if DEFAULT_MODEL != "intfloat/multilingual-e5-large":
+    raise RuntimeError(
+        "DEFAULT_MODEL must be intfloat/multilingual-e5-large per "
+        f"data-model.md E-2, got {DEFAULT_MODEL!r}; "
+        "services.reuse_embed and models.caption_embedding have drifted"
+    )
 
 ALLOWED_CAPTION_SOURCES: frozenset[str] = frozenset(
     {"takeout", "asr", "youtube_api"}
@@ -89,7 +101,12 @@ def validate_caption_embedding_frame(df: pl.DataFrame) -> None:
 
     for column, expected_dtype in _EXPECTED_SCHEMA.items():
         actual_dtype = df.schema[column]
-        if not _dtype_matches(actual_dtype, expected_dtype):
+        # polars >= 1.0 normalizes parameterized dtypes so the bare class
+        # ``pl.Datetime`` compares equal to ``pl.Datetime(time_unit='us')``
+        # and ``pl.List(pl.Float64)`` compares equal to itself. The
+        # ``test_dtype_naive_equality_holds_for_all_expected_types`` test
+        # locks this assumption to the pinned polars version.
+        if actual_dtype != expected_dtype:
             raise ValueError(
                 f"column {column!r} has wrong type: expected {expected_dtype}, "
                 f"got {actual_dtype}"
@@ -121,19 +138,3 @@ def validate_caption_embedding_frame(df: pl.DataFrame) -> None:
             )
 
 
-def _dtype_matches(actual: pl.DataType, expected: pl.DataType) -> bool:
-    """Return True iff ``actual`` is compatible with ``expected``.
-
-    polars promotes ``pl.Datetime`` to a parameterized instance carrying
-    a time unit + optional timezone (e.g. ``Datetime(time_unit='us')``).
-    Equality between the raw class and the parameterized instance is
-    False, so we compare via ``isinstance`` for ``Datetime`` and the
-    inner type for ``List``.
-    """
-    if isinstance(expected, pl.List):
-        if not isinstance(actual, pl.List):
-            return False
-        return actual.inner == expected.inner
-    if expected is pl.Datetime or isinstance(expected, pl.Datetime):
-        return isinstance(actual, pl.Datetime) or actual is pl.Datetime
-    return actual == expected

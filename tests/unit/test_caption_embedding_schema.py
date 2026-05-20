@@ -8,6 +8,8 @@ column / row that triggered the failure (Constitution II Fail-Fast).
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from datetime import UTC, datetime
 
 import polars as pl
@@ -195,3 +197,79 @@ class TestTextHashFormat:
         df = _valid_frame(text_hash=bad_hash)
         with pytest.raises(ValueError, match="text_hash"):
             validate_caption_embedding_frame(df)
+
+
+class TestConstantsTripwire:
+    """Defense-in-depth for the EMBEDDING_DIM / DEFAULT_MODEL tripwire.
+
+    The module replaces ``assert`` with ``if/raise RuntimeError`` so the
+    single-source-of-truth check survives ``python -O`` stripping. Verify
+    that under the optimized interpreter the import still resolves and
+    the constants are visible with the correct values.
+    """
+
+    def test_constants_locked_under_optimize_o(self) -> None:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-O",
+                "-c",
+                "from tube_scout.models.caption_embedding import "
+                "EMBEDDING_DIM, DEFAULT_MODEL; "
+                "print(EMBEDDING_DIM); print(DEFAULT_MODEL)",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, (
+            f"python -O import failed.\nstdout: {result.stdout}\n"
+            f"stderr: {result.stderr}"
+        )
+        lines = result.stdout.strip().splitlines()
+        assert lines[0] == "1024", (
+            f"EMBEDDING_DIM under -O should be 1024, got {lines[0]!r}"
+        )
+        assert lines[1] == "intfloat/multilingual-e5-large", (
+            f"DEFAULT_MODEL under -O should be the pinned model, "
+            f"got {lines[1]!r}"
+        )
+
+
+class TestPolarsDtypeEquality:
+    """Lock the polars >= 1.0 naive-equality assumption.
+
+    The validator simplification (Option b of code-review I-1) removed
+    the ``_dtype_matches`` helper because polars >= 1.0 normalizes
+    parameterized dtypes so ``actual == expected`` works directly. If a
+    future polars upgrade re-introduces the pre-1.0 distinction, these
+    tests fail loudly and the validator must reintroduce a helper.
+    """
+
+    def test_dtype_naive_equality_holds_for_all_expected_types(self) -> None:
+        df = pl.DataFrame(
+            {
+                "video_id": ["vid00000001"],
+                "language": ["ko"],
+                "embedding": [[0.0] * 4],
+                "model_name": ["m"],
+                "caption_source": ["takeout"],
+                "text_hash": ["a" * 64],
+                "created_at": [datetime.now(UTC)],
+            }
+        )
+        # Bare-class form (what the validator currently uses).
+        assert df.schema["video_id"] == pl.Utf8
+        assert df.schema["language"] == pl.Utf8
+        assert df.schema["embedding"] == pl.List(pl.Float64)
+        assert df.schema["model_name"] == pl.Utf8
+        assert df.schema["caption_source"] == pl.Utf8
+        assert df.schema["text_hash"] == pl.Utf8
+        assert df.schema["created_at"] == pl.Datetime
+
+    def test_datetime_class_equals_parameterized_instance(self) -> None:
+        # The single brittle case in pre-1.0 polars — locked here so a
+        # regression is caught at the unit-test layer rather than via a
+        # mysterious ValueError from the validator at integration time.
+        assert pl.Datetime == pl.Datetime()
+        assert pl.Datetime == pl.Datetime(time_unit="us")
