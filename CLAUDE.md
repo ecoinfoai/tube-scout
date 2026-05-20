@@ -1,6 +1,6 @@
 # tube-scout Development Guidelines
 
-Auto-generated from all feature plans. Last updated: 2026-05-16
+Auto-generated from all feature plans. Last updated: 2026-05-20
 
 ## Active Technologies
 - Python 3.11 + typer, rich, google-api-python-client, google-auth-oauthlib, youtube-transcript-api, pandas, polars, plotly, jinja2, pydantic v2, nbformat, anthropic (new), openai (new), statsmodels (new — ARIMA), prophet (new), transformers + torch (new — KoBERT/KoELECTRA) (002-v2-analytics-expansion)
@@ -30,6 +30,8 @@ Auto-generated from all feature plans. Last updated: 2026-05-16
 - SQLite v4 (스키마 변경 없음 — `audio_fingerprint`, `processing_status`, `quality_results`, `comparison_results`, `channel_metadata`, `video_metadata` 보존), JSON atomic write (`02_analyze/transcripts/<video_id>.json` 신규 적재 경로, `retry_pending.json` 보존), 감사 CSV (`audit_writer.py` 의 stage `ingest_orchestrator` 보존 + 신규 sub-reason `already_transcribed` / `already_fingerprinted`). (018-ingest-persist-idempotent)
 - Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`) + Rust 1.75+ edition 2021 (별도 `rust/` workspace — `tube-scout-core` + `tube-scout-reuse`). Python 측 의존성 surface 변경 없음 (typer, rich, pydantic v2, polars, jinja2, plotly 그대로). 신규 Rust crates: `rusqlite`, `rayon`, `serde`/`serde_json`, `clap`, `anyhow`/`thiserror`, `ndarray` + `ndarray-linalg` (openblas-system feature), `parquet`. **신규 Python PyPI 0 건** — Constitution Technology Stack 의 "Other languages out of scope" 조항은 본 spec 에서 *분석 워크로드의 별도 OS 프로세스 격리* 목적으로 위반됨 (Complexity Tracking 에 justification 기록, Constitution amendment 후속 작업). (019-reuse-rust-worker)
 - SQLite v5 마이그레이션 — spec 013 의 v4 보존 위에 `reuse_runs`, `reuse_checkpoints` 신규 테이블 + `comparison_results` 컬럼 확장 (`run_id`, `tier1_cosine_score`, `tier1_fp_hamming`, `tier2_evidence_score`, `span_info_json`, `confidence`, `evaluated_at`). 인덱스 3 개 신규. WAL 모드 강제. spec 011 임베딩 Parquet 은 read-only 입력. HTML 리포트 + JSON 부산물 산출 디렉토리 `projects/{job-id}/reuse-department/{alias}/` 신설. (019-reuse-rust-worker)
+- Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`). Rust 1.75+ 워크스페이스(spec 019 의 `rust/crates/{tube-scout-core, tube-scout-reuse}`)는 그대로 사용하되 *수정 없음* — B-6 boundary 에서 worker binary 무수정 명시. + 기존 surface 변경 없음. typer, rich, pydantic v2, polars, faster-whisper (`[asr]`), sentence-transformers (`[embed]`), jinja2, plotly, openpyxl. **신규 PyPI 0 건** — Q4 의 가상환경 분리는 `uv sync --extra asr` / `uv sync --extra embed` 를 *별도 venv 두 개* 로 운영하는 패턴이라 의존성 surface 자체는 무변경. (020-cross-spec-integration-closure)
+- SQLite v5(spec 019 도입, `_schema_version` 권위 채택으로 v5.sql 의 마이그레이션 layer 만 조정 — 스키마 자체 구조는 무변경). JSON atomic write (`departments.json` 권위, `channels.json` 한 release 호환). Parquet (spec 011 임베딩, 권위 위치 baseline `data/<dept>/02_analyze/reuse/embeddings.parquet` 보존). (020-cross-spec-integration-closure)
 
 - Python 3.11 + typer, rich, google-api-python-client, google-auth-oauthlib, youtube-transcript-api, pandas, polars, plotly, jinja2, statsmodels/prophet (001-lecture-video-analytics)
 
@@ -72,10 +74,9 @@ cd src [ONLY COMMANDS FOR ACTIVE TECHNOLOGIES][ONLY COMMANDS FOR ACTIVE TECHNOLO
 Python 3.11: Follow standard conventions
 
 ## Recent Changes
+- 020-cross-spec-integration-closure: Added Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`). Rust 1.75+ 워크스페이스(spec 019 의 `rust/crates/{tube-scout-core, tube-scout-reuse}`)는 그대로 사용하되 *수정 없음* — B-6 boundary 에서 worker binary 무수정 명시. + 기존 surface 변경 없음. typer, rich, pydantic v2, polars, faster-whisper (`[asr]`), sentence-transformers (`[embed]`), jinja2, plotly, openpyxl. **신규 PyPI 0 건** — Q4 의 가상환경 분리는 `uv sync --extra asr` / `uv sync --extra embed` 를 *별도 venv 두 개* 로 운영하는 패턴이라 의존성 surface 자체는 무변경.
 - 019-reuse-rust-worker (2026-05-18, /speckit.plan 완료): 학과 단위 전수 nC2 재사용 탐지 + 신규 영상 incremental 대조 + Rust 분석 워커 (별도 OS 프로세스 격리). 사용자 명령 `tube-scout reuse <analyze|status|rebuild>`. Python orchestrator + Rust 워커 바이너리 (`tube-scout-worker`) 의 subprocess + SQLite WAL + stdout JSON line 경계. SQLite v4 → v5 마이그레이션 (`reuse_runs`, `reuse_checkpoints` 신규 + `comparison_results` 7 컬럼 확장). Python 측 신규 PyPI 0 건. Rust workspace `rust/crates/{tube-scout-core, tube-scout-reuse}` 신설. Constitution Technology Stack "Python 3.11 only" 조항 VIOLATION (Complexity Tracking 에 justification, 후속 amendment 예정).
 - 018-ingest-persist-idempotent: Added Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`). + typer, rich, pydantic v2, polars, faster-whisper (≥1.0.0, `[asr]` optional extra), CTranslate2 4.x, ffmpeg/fpcalc (chromaprint). **신규 PyPI 의존성 0 건** — spec 013/017 의 기존 surface 안에서 완결.
-- 017-takeout-unified-ingest (v0.6.0, 2026-05-16): collect ingest 통합 명령 (takeout → ASR → fingerprint → retry manifest → optional cleanup) 신설 + retry_pending.json 자동 매니페스트 (FR-015/FR-018) + ffprobe per-mp4 메모이즈로 적재 1061s → 1.7s (SC-001 ≤ 60s 충족) + --delete-source 두 단계 interactive prompt. SQLite v4 스키마 변경 없음. 7 파일 수정 (services/evidence_score.py, services/unified_ingest.py, services/retry_manifest.py, services/source_video_cleanup.py, services/audit_writer.py, models/content.py, cli/collect.py) + 회귀 테스트 11개 (unit/integration/contract).
-- 017-takeout-unified-ingest: Added Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`) + typer, rich, pydantic v2, polars, faster-whisper (≥1.0.0, `[asr]` optional extra), CTranslate2 4.x, ffmpeg (chromaprint 패키지에 동봉). 신규 PyPI 의존성 0 건 — 기존 `[asr]` / `[dev]` / 기본 surface 안에서 모두 처리.
 
 
 <!-- MANUAL ADDITIONS START -->
