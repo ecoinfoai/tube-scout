@@ -227,7 +227,9 @@ class ProjectManager:
         Raises:
             UserFacingError: If no artifact has been written under
                 ``01_collect/``. The hint points the operator at
-                ``tube-scout admin repair-latest``.
+                ``tube-scout admin status`` so they can inspect the
+                current project / token state before deciding whether
+                to rerun collect.
         """
         from tube_scout.cli.errors import UserFacingError
 
@@ -238,7 +240,7 @@ class ProjectManager:
                     f"({self.project_dir.name}). 01_collect/ must contain "
                     "at least one artifact before commit_latest()."
                 ),
-                next_command="tube-scout admin repair-latest",
+                next_command="tube-scout admin status",
             )
         target = self.project_dir.resolve()
         # tempfile.mktemp avoided; create unique symlink name in same dir
@@ -267,7 +269,7 @@ class ProjectManager:
         if not latest.is_symlink():
             raise UserFacingError(
                 message="No projects/latest symlink — no project committed yet.",
-                next_command="tube-scout admin repair-latest",
+                next_command="tube-scout admin status",
             )
         target = latest.resolve()
         collect_root = target / Stage.COLLECT.value
@@ -278,7 +280,7 @@ class ProjectManager:
                     "D-3 stale-symlink — operator should rerun the most recent "
                     "successful collect, or repair the link."
                 ),
-                next_command="tube-scout admin repair-latest",
+                next_command="tube-scout admin status",
             )
         return target
 
