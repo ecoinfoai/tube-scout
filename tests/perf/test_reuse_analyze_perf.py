@@ -161,11 +161,12 @@ def _build_dept_perf(root: Path) -> tuple[Path, tuple[str, ...]]:
     """Materialise the 100-video perf fixture under ``root``.
 
     Layout matches ``tests/fixtures/dept_mini`` and
-    ``tests/fixtures/dept_large`` so the spec 019 worker accepts the
-    v5-migrated database and embeddings parquet without any further
-    bridging. Helper is inlined here rather than placed under
-    ``tests/fixtures/`` because the perf baseline is the only consumer
-    — keeping it private avoids polluting the shared fixture namespace.
+    ``tests/fixtures/dept_large`` (spec 020 F-4 권위 경로): SQLite at
+    ``02_analyze/content/content_reuse.db`` and embeddings parquet at
+    ``02_analyze/reuse/embeddings.parquet``. Helper is inlined here
+    rather than placed under ``tests/fixtures/`` because the perf
+    baseline is the only consumer — keeping it private avoids polluting
+    the shared fixture namespace.
 
     Args:
         root: Parent directory under which ``data/<alias>/`` is created.
@@ -184,10 +185,12 @@ def _build_dept_perf(root: Path) -> tuple[Path, tuple[str, ...]]:
     video_ids = tuple(f"vid_{i:04d}" for i in range(PERF_VIDEO_COUNT))
 
     data_root = root / "data"
+    content_dir = data_root / PERF_DEPT_ALIAS / "02_analyze" / "content"
     reuse_dir = data_root / PERF_DEPT_ALIAS / "02_analyze" / "reuse"
+    content_dir.mkdir(parents=True, exist_ok=True)
     reuse_dir.mkdir(parents=True, exist_ok=True)
 
-    db_path = reuse_dir / "reuse.db"
+    db_path = content_dir / "content_reuse.db"
     parquet_path = reuse_dir / "embeddings.parquet"
 
     _seed_v4_then_migrate(db_path, video_ids)

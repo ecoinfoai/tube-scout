@@ -25,8 +25,8 @@ Test isolation strategy:
   description on Linux, so two separate ``os.open`` calls in the same
   process contend correctly — no subprocess timing windows, no flakes.
 * Use the existing ``dept_mini`` synthetic fixture so the CLI path
-  resolves all required artefacts (``reuse.db``, ``embeddings.parquet``)
-  without depending on a real Takeout archive.
+  resolves all required artefacts (``content_reuse.db``,
+  ``embeddings.parquet``) without depending on a real Takeout archive.
 
 Assertions (one per test function so failures pinpoint the broken
 sub-invariant):
