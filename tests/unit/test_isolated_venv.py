@@ -76,6 +76,11 @@ def test_ensure_asr_venv_creates_when_absent(
     assert "--extra" in cmd
     assert "asr" in cmd
     assert "--no-default-groups" in cmd
+    env = captured["kwargs"]["env"]
+    assert "PATH" in env, (
+        "Subprocess env must inherit parent PATH so 'uv' binary is locatable"
+    )
+    assert env["UV_PROJECT_ENVIRONMENT"] == str(venv)
 
 
 def test_ensure_asr_venv_force_resync(
@@ -125,6 +130,7 @@ def test_ensure_embed_venv_uses_embed_extra(
 
     def fake_run(cmd, **kwargs):
         captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
         venv.mkdir(parents=True)
         return _make_completed(returncode=0)
 
@@ -136,6 +142,40 @@ def test_ensure_embed_venv_uses_embed_extra(
     assert "embed" in cmd
     assert "--extra" in cmd
     assert "--no-default-groups" in cmd
+    env = captured["kwargs"]["env"]
+    assert "PATH" in env, (
+        "Subprocess env must inherit parent PATH so 'uv' binary is locatable"
+    )
+    assert env["UV_PROJECT_ENVIRONMENT"] == str(venv)
+
+
+def test_run_uv_sync_does_not_clobber_parent_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: env= must not replace parent env; PATH/HOME must survive."""
+    from tube_scout.services import isolated_venv
+
+    monkeypatch.setenv("CUSTOM_MARKER", "marker_value")
+
+    captured: dict = {}
+
+    def fake_run(*args, **kwargs):
+        captured["env"] = kwargs.get("env")
+        return subprocess.CompletedProcess(
+            args=args, returncode=0, stdout="", stderr=""
+        )
+
+    venv = tmp_path / "asr"
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr(isolated_venv, "ASR_VENV_PATH", venv)
+
+    isolated_venv.ensure_asr_venv(force_resync=True)
+
+    env = captured["env"]
+    assert env is not None
+    assert env.get("CUSTOM_MARKER") == "marker_value", "Parent env must be inherited"
+    assert "PATH" in env, "PATH must survive"
+    assert env["UV_PROJECT_ENVIRONMENT"] == str(venv), "venv override must apply"
 
 
 # ---------------------------------------------------------------------------

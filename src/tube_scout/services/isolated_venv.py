@@ -22,6 +22,7 @@ underlying message.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -59,12 +60,16 @@ def _run_uv_sync(venv_path: Path, extra: str) -> None:
         "--python-preference",
         "only-managed",
     ]
+    # Extend rather than replace os.environ: passing env={...} as a bare
+    # dict would drop PATH (uv binary unlocatable), HOME (uv cache
+    # resolution), and LD_LIBRARY_PATH (Consistency Invariant §1 — GPU
+    # CUDA dlopen surface).
     result = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
         check=False,
-        env={"UV_PROJECT_ENVIRONMENT": str(venv_path)},
+        env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(venv_path)},
     )
     if result.returncode != 0:
         raise RuntimeError(
