@@ -202,3 +202,111 @@ def test_pattern_token_length_capped_at_four(tmp_path: Path) -> None:
     # Match should stop at 4 tokens.
     tokens = match.group(1).split()
     assert len(tokens) <= 4
+
+
+# ---------------------------------------------------------------------------
+# T027 — advanced ast-extraction coverage (spec 020 Phase 5).
+#
+# The Phase 2 baseline (11 tests above) covers single-line docstrings,
+# straight str literals, and one multi-line docstring. T027 adds three
+# extra shapes the extractor must handle without regressing:
+#
+#   - long multi-line docstrings with line continuations,
+#   - raw-string literals (``r"..."``) — ast.Constant should still hold
+#     the literal text so the regex sees the same characters,
+#   - f-strings whose contents are entirely constant tokens — Python
+#     3.11 collapses these into a single ``ast.Constant`` (verified
+#     during code review of Phase 2 T009), so the extractor must
+#     keep working on them.
+# ---------------------------------------------------------------------------
+
+
+class TestExtractCommandsFromPythonAdvanced:
+    """Spec 020 T027 — multi-line / raw / f-string ast coverage."""
+
+    def test_multi_line_docstring_with_continuation(
+        self, tmp_path: Path
+    ) -> None:
+        """A multi-line docstring spanning ~10 lines still yields all tokens.
+
+        The string literal is a *single* ``ast.Constant`` regardless of
+        how many physical lines it occupies — the extractor must walk
+        the constant's body, not the AST line numbers, to find every
+        backtick token.
+        """
+        from tube_scout.services.help_message_registry import (
+            extract_commands_from_python,
+        )
+
+        src = tmp_path / "mod.py"
+        src.write_text(
+            '"""Module summary.\n'
+            "\n"
+            "Detailed description that spans several lines of prose so\n"
+            "the docstring is non-trivial. The operator workflow is:\n"
+            "\n"
+            "  1. Authenticate the channel with `tube-scout auth`.\n"
+            "  2. Run `tube-scout collect ingest` to fetch transcripts.\n"
+            "  3. Build embeddings via `tube-scout content embed`.\n"
+            "  4. Trigger comparison with `tube-scout reuse analyze`.\n"
+            "\n"
+            "Each command writes idempotent artifacts.\n"
+            '"""\n',
+            encoding="utf-8",
+        )
+
+        commands = extract_commands_from_python(src)
+
+        # All four backtick tokens must surface from the single
+        # multi-line docstring.
+        assert ("auth",) in commands
+        assert ("collect", "ingest") in commands
+        assert ("content", "embed") in commands
+        assert ("reuse", "analyze") in commands
+
+    def test_raw_string_literal_still_extracts(self, tmp_path: Path) -> None:
+        """``r"..."`` raw-string literal is still walked by ast.walk.
+
+        Raw strings disable escape interpretation at parse time, but the
+        resulting ``ast.Constant.value`` is identical to a regular str
+        with the same characters — the regex sees the same input.
+        """
+        from tube_scout.services.help_message_registry import (
+            extract_commands_from_python,
+        )
+
+        src = tmp_path / "mod.py"
+        src.write_text(
+            "def f():\n"
+            r'    return r"Run \n `tube-scout reuse analyze` first."'
+            "\n",
+            encoding="utf-8",
+        )
+
+        commands = extract_commands_from_python(src)
+
+        assert ("reuse", "analyze") in commands
+
+    def test_fstring_with_constant_only_content(self, tmp_path: Path) -> None:
+        """Python 3.11 folds constant-only f-strings into one ast.Constant.
+
+        ``f"... `tube-scout reuse status` ..."`` with no ``{expr}`` parts
+        is parsed as a single ``ast.Constant`` (the f-string prefix is
+        only meaningful when interpolation is present). The extractor
+        must therefore still pick up the command token.
+        """
+        from tube_scout.services.help_message_registry import (
+            extract_commands_from_python,
+        )
+
+        src = tmp_path / "mod.py"
+        src.write_text(
+            "def f():\n"
+            '    msg = f"See `tube-scout reuse status` for progress."\n'
+            "    return msg\n",
+            encoding="utf-8",
+        )
+
+        commands = extract_commands_from_python(src)
+
+        assert ("reuse", "status") in commands
