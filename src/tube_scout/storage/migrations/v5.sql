@@ -13,6 +13,27 @@
 
 PRAGMA foreign_keys = ON;
 
+-- 0) Jettison the buggy ``schema_version`` (no-underscore) table left
+--    by pre-spec-020 v5.sql runs. ``_schema_version`` (spec 011 form)
+--    is the sole authoritative schema-version surface from spec 020
+--    onwards — see specs/020-cross-spec-integration-closure/
+--    research.md R-3 + data-model.md E-4.
+-- -----------------------------------------------------------------
+DROP TABLE IF EXISTS schema_version;
+
+-- 0a) Guarantee the authoritative ``_schema_version`` table exists.
+--     spec 011's migrate_to_v2 already creates it on every database
+--     that ran through that path; the IF NOT EXISTS guard makes this
+--     statement safe on fresh databases (e.g. composite-PK shape
+--     specified by data-model.md E-4).
+-- -----------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS _schema_version (
+    spec       TEXT NOT NULL,
+    version    TEXT NOT NULL,
+    applied_at TEXT NOT NULL,
+    PRIMARY KEY (spec, version)
+);
+
 -- 1) reuse_runs — analysis run (Reuse Run entity)
 -- -----------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS reuse_runs (
@@ -68,12 +89,10 @@ CREATE TABLE IF NOT EXISTS reuse_checkpoints (
     pair_iterator_state     BLOB
 );
 
--- 4) schema_version
+-- 4) Stamp spec 019's migration row in the authoritative
+--    ``_schema_version`` table. ``INSERT OR IGNORE`` makes the stamp
+--    idempotent — re-running the migration on a v5 database is a
+--    no-op (R-3).
 -- -----------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS schema_version (
-    version    INTEGER PRIMARY KEY,
-    applied_at TEXT NOT NULL
-);
-INSERT INTO schema_version (version, applied_at)
-    VALUES (5, datetime('now'))
-    ON CONFLICT(version) DO NOTHING;
+INSERT OR IGNORE INTO _schema_version (spec, version, applied_at)
+    VALUES ('spec-019', 'v1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));

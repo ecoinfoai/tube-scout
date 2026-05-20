@@ -14,7 +14,7 @@
 --      on full success.
 --   3. PRAGMA user_version reset (back to 4) is the runner's
 --      responsibility, not this file's — this file only touches the
---      schema_version table.
+--      ``_schema_version`` table (spec 011 authoritative form).
 -- =================================================================
 
 PRAGMA foreign_keys = OFF;
@@ -49,6 +49,7 @@ ALTER TABLE comparison_results DROP COLUMN span_info_json;
 ALTER TABLE comparison_results DROP COLUMN confidence;
 ALTER TABLE comparison_results DROP COLUMN evaluated_at;
 
--- 4) Remove the v5 row from schema_version (table itself survives).
+-- 4) Remove spec 019's stamp from ``_schema_version`` (spec 011 form).
+--    The table itself survives — other specs' rows remain.
 -- -----------------------------------------------------------------
-DELETE FROM schema_version WHERE version = 5;
+DELETE FROM _schema_version WHERE spec = 'spec-019' AND version = 'v1';
