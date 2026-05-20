@@ -95,3 +95,11 @@ _workspace/spike/*.mp3
 projects/*/01_collect/audio_temp/
 /result
 takeouts/
+
+# reports/ — integration gate audit evidence (spec 020 B-7)
+# `reports/integration-gate-*.md` must be tracked as audit evidence per
+# the integration_gate.contract.md boundary. This exception block guards
+# against any future broad ignore rule accidentally suppressing the
+# directory.
+!reports/
+!reports/**
