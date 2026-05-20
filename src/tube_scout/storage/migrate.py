@@ -64,18 +64,22 @@ def migrate_to_v5(db_path: Path) -> None:
     order:
 
     1. Validate that ``db_path`` exists.
-    2. Assert the database is at v4 (required tables present and
-       ``schema_version.version = 4``) — fail fast with
-       :class:`MigrationPreconditionError` otherwise (§1).
+    2. Assert the database is at v4: ``_schema_version`` contains at
+       least one prior-spec stamp from {spec-011, spec-013, spec-017,
+       spec-018} AND the v4 required tables are present. Fail fast
+       with :class:`MigrationPreconditionError` otherwise (§1, spec
+       020 F-5).
     3. Copy the database to ``<db_path>.v4.bak`` via
        :func:`shutil.copy2` so a manual rollback is always possible (§8).
     4. Open a fresh connection with ``foreign_keys = ON`` and
-       ``journal_mode = WAL``.
-    5. Execute ``v5.sql`` statement by statement, skipping any
-       ``ALTER TABLE ... ADD COLUMN`` whose column already exists so
-       the runner remains idempotent (§3).
-    6. Set ``PRAGMA user_version = 5`` so legacy callers that gate on
-       the SQLite user-version pragma also observe the upgrade.
+       ``journal_mode = WAL`` (PRAGMAs that change persistent state
+       must run outside a transaction).
+    5. Apply the v5 DDL + ``PRAGMA user_version = 5`` inside an
+       explicit ``BEGIN`` / ``COMMIT`` transaction (rolled back on any
+       exception) so partial migration cannot persist (R-3 idempotent
+       guarantee). The DDL itself is read from ``v5.sql`` statement by
+       statement, skipping any ``ALTER TABLE ... ADD COLUMN`` whose
+       column already exists so the runner remains re-runnable (§3).
 
     Args:
         db_path: Filesystem path to the SQLite v4 database to upgrade.
@@ -83,8 +87,9 @@ def migrate_to_v5(db_path: Path) -> None:
     Raises:
         FileNotFoundError: ``db_path`` does not exist on disk.
         MigrationPreconditionError: The database is not at v4 — either
-            a required v4 table is missing or the ``schema_version``
-            row reports a version other than 4.
+            a required v4 table is missing or ``_schema_version``
+            lacks any row from spec-011/013/017/018 (spec 020 F-5
+            closure).
         sqlite3.Error: An underlying SQLite execution failure occurred.
     """
     db_path = Path(db_path)
@@ -274,6 +279,17 @@ def _bridge_comparison_results_pair_columns(
 
     A no-op when the table already carries ``video_a_id`` (e.g. minimal
     hand-rolled test fixtures, or a previously-migrated database).
+
+    Post-migration state:
+        The two pair-column conventions coexist after this bridge:
+        - Pre-migration rows: both ``source_video_id``/``target_video_id``
+          and ``video_a_id``/``video_b_id`` populated (bridge backfilled).
+        - Post-migration rows written by the Rust worker: only the new
+          ``video_a_id``/``video_b_id`` populated; legacy columns NULL.
+
+        Queries against the legacy columns must therefore handle NULL on
+        rows written after spec 020. A follow-up spec is expected to drop
+        the legacy columns once all consumers migrate to the new names.
 
     Args:
         conn: Open SQLite connection to the database being migrated.
