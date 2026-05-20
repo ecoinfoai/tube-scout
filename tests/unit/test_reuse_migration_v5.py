@@ -1,4 +1,4 @@
-"""Unit tests for SQLite v4 -> v5 migration (spec 019, T011 RED).
+"""Unit tests for SQLite v4 -> v5 migration (spec 019 T011 + spec 020 F-5).
 
 Asserts that ``migrate_to_v5(db_path)``:
 
@@ -10,17 +10,18 @@ Asserts that ``migrate_to_v5(db_path)``:
 * Creates 3 indexes (``idx_reuse_runs_dept_mode``,
   ``idx_comparison_results_run_confidence``,
   ``idx_comparison_results_unique_pair_per_run`` — the last UNIQUE).
-* Inserts exactly one ``schema_version`` row with ``version=5``.
+* Inserts exactly one ``_schema_version`` row for ``('spec-019', 'v1')``.
 * Writes a ``<db>.v4.bak`` backup file before applying the migration
   (contracts/sqlite-schema.md §8).
 * Is idempotent when invoked twice on the same database.
 * Aborts with the documented English error message when the source DB
   is not at v4 (contracts/sqlite-schema.md §1).
 
-The test imports ``migrate_to_v5`` from
-``tube_scout.storage.migrate``; that module does not exist yet, so the
-expected RED signal is ``ModuleNotFoundError`` at collection time.
-T014 will introduce the implementation and turn these tests GREEN.
+Spec 020 F-5 (2026-05-20): the seed helper now stamps
+``_schema_version`` with the spec 011 authoritative form instead of
+the buggy ``schema_version`` (no-underscore) integer surface; the
+``schema_version_row_5`` assertion was likewise rewritten to query
+``_schema_version`` for the new ``('spec-019', 'v1')`` row.
 """
 
 from __future__ import annotations
@@ -31,7 +32,6 @@ from pathlib import Path
 import pytest
 
 from tube_scout.storage.migrate import migrate_to_v5
-
 
 _REUSE_RUNS_COLUMNS = {
     "run_id": "TEXT",
@@ -81,12 +81,14 @@ def _seed_v4(db_path: Path) -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(
             """
-            CREATE TABLE schema_version (
-                version    INTEGER PRIMARY KEY,
-                applied_at TEXT NOT NULL
+            CREATE TABLE _schema_version (
+                spec       TEXT NOT NULL,
+                version    TEXT NOT NULL,
+                applied_at TEXT NOT NULL,
+                PRIMARY KEY (spec, version)
             );
-            INSERT INTO schema_version (version, applied_at)
-                VALUES (4, datetime('now'));
+            INSERT INTO _schema_version (spec, version, applied_at)
+                VALUES ('spec-018', 'v1', datetime('now'));
 
             CREATE TABLE channel_metadata (
                 alias TEXT PRIMARY KEY
@@ -300,20 +302,37 @@ def test_v5_creates_three_indexes(v4_db: Path) -> None:
 
 
 def test_v5_inserts_schema_version_row_5(v4_db: Path) -> None:
-    """A single ``(version=5, applied_at=...)`` row is recorded."""
+    """Spec 020 F-5: a single ``('spec-019', 'v1', applied_at)`` row is recorded.
+
+    The migration stamps spec 019's row in the authoritative
+    ``_schema_version`` table (spec 011 form) — the buggy
+    ``schema_version`` (no-underscore) integer surface is no longer
+    populated.
+    """
     migrate_to_v5(v4_db)
 
     conn = sqlite3.connect(str(v4_db))
     try:
         rows = conn.execute(
-            "SELECT version, applied_at FROM schema_version "
-            "WHERE version=5"
+            "SELECT spec, version, applied_at FROM _schema_version "
+            "WHERE spec='spec-019' AND version='v1'"
         ).fetchall()
         assert len(rows) == 1, (
-            f"schema_version should have exactly 1 row for v5, got {len(rows)}"
+            "_schema_version should have exactly 1 row for "
+            f"('spec-019','v1'), got {len(rows)}"
         )
-        assert rows[0][0] == 5
-        assert rows[0][1], "applied_at must be a non-empty ISO-8601 string"
+        assert rows[0][0] == "spec-019"
+        assert rows[0][1] == "v1"
+        assert rows[0][2], "applied_at must be a non-empty ISO-8601 string"
+
+        # The buggy schema_version (no-underscore) table must NOT exist.
+        legacy = conn.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type='table' AND name='schema_version'"
+        ).fetchall()
+        assert legacy == [], (
+            "schema_version (no-underscore) must not exist after v5 migration"
+        )
     finally:
         conn.close()
 
@@ -352,7 +371,7 @@ def test_v5_idempotent_when_run_twice(v4_db: Path) -> None:
                 _column_types(conn, "comparison_results").items()
             )
             version_rows = conn.execute(
-                "SELECT version FROM schema_version ORDER BY version"
+                "SELECT spec, version FROM _schema_version ORDER BY spec"
             ).fetchall()
         finally:
             conn.close()
@@ -373,16 +392,17 @@ def test_v5_idempotent_when_run_twice(v4_db: Path) -> None:
         "schema must be byte-identical after a second migrate_to_v5 call"
     )
 
-    # And exactly one row for version=5 — INSERT ... ON CONFLICT DO NOTHING.
+    # And exactly one row for ('spec-019','v1') — INSERT OR IGNORE.
     conn = sqlite3.connect(str(v4_db))
     try:
         count = conn.execute(
-            "SELECT COUNT(*) FROM schema_version WHERE version=5"
+            "SELECT COUNT(*) FROM _schema_version "
+            "WHERE spec='spec-019' AND version='v1'"
         ).fetchone()[0]
     finally:
         conn.close()
     assert count == 1, (
-        f"schema_version must have exactly 1 row for v5, got {count}"
+        f"_schema_version must have exactly 1 row for ('spec-019','v1'), got {count}"
     )
 
 

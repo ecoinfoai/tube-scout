@@ -154,14 +154,16 @@ def _materialise_spec018_persistence(
 
     with sqlite3.connect(db_path) as conn:
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS schema_version ("
-            "    version    INTEGER PRIMARY KEY,"
-            "    applied_at TEXT NOT NULL"
+            "CREATE TABLE IF NOT EXISTS _schema_version ("
+            "    spec       TEXT NOT NULL,"
+            "    version    TEXT NOT NULL,"
+            "    applied_at TEXT NOT NULL,"
+            "    PRIMARY KEY (spec, version)"
             ")"
         )
         conn.execute(
-            "INSERT OR IGNORE INTO schema_version (version, applied_at) "
-            "VALUES (4, datetime('now'))"
+            "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
+            "VALUES ('spec-018', 'v1', datetime('now'))"
         )
         conn.execute("DROP TABLE IF EXISTS comparison_results")
         conn.execute(

@@ -891,12 +891,14 @@ def _seed_reuse_runs(tmp_path: Path, runs: list[dict[str, object]]) -> Path:
     try:
         conn.executescript(
             """
-            CREATE TABLE schema_version (
-                version    INTEGER PRIMARY KEY,
-                applied_at TEXT NOT NULL
+            CREATE TABLE _schema_version (
+                spec       TEXT NOT NULL,
+                version    TEXT NOT NULL,
+                applied_at TEXT NOT NULL,
+                PRIMARY KEY (spec, version)
             );
-            INSERT INTO schema_version (version, applied_at)
-                VALUES (5, datetime('now'));
+            INSERT INTO _schema_version (spec, version, applied_at)
+                VALUES ('spec-019', 'v1', datetime('now'));
             CREATE TABLE reuse_runs (
                 run_id                  TEXT PRIMARY KEY,
                 department              TEXT NOT NULL,

@@ -175,12 +175,14 @@ def _seed_v5_db(db_path: Path) -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(
             """
-            CREATE TABLE schema_version (
-                version    INTEGER PRIMARY KEY,
-                applied_at TEXT NOT NULL
+            CREATE TABLE _schema_version (
+                spec       TEXT NOT NULL,
+                version    TEXT NOT NULL,
+                applied_at TEXT NOT NULL,
+                PRIMARY KEY (spec, version)
             );
-            INSERT INTO schema_version (version, applied_at)
-                VALUES (4, datetime('now'));
+            INSERT INTO _schema_version (spec, version, applied_at)
+                VALUES ('spec-018', 'v1', datetime('now'));
 
             CREATE TABLE channel_metadata (
                 alias TEXT PRIMARY KEY
