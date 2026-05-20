@@ -18,9 +18,12 @@ from pathlib import Path
 
 _V5_SQL_PATH = Path(__file__).parent / "migrations" / "v5.sql"
 
+# Spec 020 F-5: ``_schema_version`` (spec 011 authoritative form) replaces
+# the buggy ``schema_version`` (no-underscore) table spec 019 used to
+# create. See specs/020-cross-spec-integration-closure/research.md R-3.
 _REQUIRED_V4_TABLES: frozenset[str] = frozenset(
     {
-        "schema_version",
+        "_schema_version",
         "comparison_results",
         "processing_status",
         "audio_fingerprint",
@@ -30,8 +33,18 @@ _REQUIRED_V4_TABLES: frozenset[str] = frozenset(
     }
 )
 
+# Spec stamps that legitimise a v4 baseline. Any one of these in
+# ``_schema_version`` proves that at least one prior ingest path
+# initialised the database. The migration refuses to advance otherwise
+# (Story 1 acceptance 4 / FR-014).
+_PRIOR_SPEC_STAMPS: frozenset[str] = frozenset(
+    {"spec-011", "spec-013", "spec-017", "spec-018"}
+)
+
 _PRECONDITION_MESSAGE = (
-    "SQLite is not at v4; please complete spec 013/017/018 migrations first."
+    "SQLite is not at v4. Run `tube-scout collect ingest --department "
+    "<alias>` first to populate the v4 schema (spec 011/013/017/018), then "
+    "retry the analyze command."
 )
 
 
@@ -83,13 +96,24 @@ def migrate_to_v5(db_path: Path) -> None:
     backup_path = db_path.with_suffix(db_path.suffix + ".v4.bak")
     shutil.copy2(db_path, backup_path)
 
-    conn = sqlite3.connect(str(db_path))
+    # ``isolation_level=None`` puts the connection in autocommit mode so
+    # the runner controls transaction boundaries explicitly. PRAGMAs
+    # that change persistent settings (``journal_mode``) must run
+    # outside a transaction. The whole v5 DDL block then runs inside a
+    # single ``BEGIN ... COMMIT`` per R-3 so a mid-migration failure
+    # rolls back to the v4 baseline cleanly.
+    conn = sqlite3.connect(str(db_path), isolation_level=None)
     try:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA journal_mode = WAL")
-        _execute_v5_sql(conn)
-        conn.execute("PRAGMA user_version = 5")
-        conn.commit()
+        conn.execute("BEGIN")
+        try:
+            _execute_v5_sql(conn)
+            conn.execute("PRAGMA user_version = 5")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
     finally:
         conn.close()
 
@@ -108,7 +132,9 @@ def _assert_v4(db_path: Path) -> None:
 
     Raises:
         MigrationPreconditionError: A required v4 table is missing or
-            ``schema_version`` reports a version other than 4 or 5.
+            ``_schema_version`` does not contain at least one row
+            stamped by spec 011/013/017/018 (the cross-spec baseline
+            v5 builds on).
     """
     conn = sqlite3.connect(str(db_path))
     try:
@@ -125,13 +151,22 @@ def _assert_v4(db_path: Path) -> None:
                 f"{sorted(missing)}."
             )
 
-        row = conn.execute(
-            "SELECT MAX(version) FROM schema_version"
-        ).fetchone()
-        version = row[0] if row else None
-        if version not in (4, 5):
+        prior_specs = {
+            row[0]
+            for row in conn.execute(
+                "SELECT DISTINCT spec FROM _schema_version"
+            )
+        }
+        # A database already at v5 stamps ``spec-019`` and is allowed
+        # to short-circuit (idempotent re-invocation). Otherwise at
+        # least one prior-spec stamp must be present so we know a v4
+        # ingest path actually ran.
+        if "spec-019" not in prior_specs and not (
+            prior_specs & _PRIOR_SPEC_STAMPS
+        ):
             raise MigrationPreconditionError(
-                f"{_PRECONDITION_MESSAGE} Found schema_version={version!r}."
+                f"{_PRECONDITION_MESSAGE} _schema_version has no rows "
+                f"from spec 011/013/017/018 ({sorted(prior_specs)!r})."
             )
     finally:
         conn.close()
@@ -153,6 +188,7 @@ def _execute_v5_sql(conn: sqlite3.Connection) -> None:
         conn: Open SQLite connection to the database being migrated.
     """
     _rebuild_comparison_results_if_legacy_pk(conn)
+    _bridge_comparison_results_pair_columns(conn)
     sql_text = _V5_SQL_PATH.read_text(encoding="utf-8")
     for stmt in _split_statements(sql_text):
         if _is_alter_add_column(stmt):
@@ -218,6 +254,56 @@ def _rebuild_comparison_results_if_legacy_pk(
     # it in a debug assertion — the variable is kept for future column
     # introspection (e.g. if spec 020 adds another v4 base column).
     assert column_list, "comparison_results must have at least one column"
+
+
+def _bridge_comparison_results_pair_columns(
+    conn: sqlite3.Connection,
+) -> None:
+    """Add ``video_a_id`` / ``video_b_id`` columns when the v4 table only
+    carries the spec 007 / 011 ``source_video_id`` / ``target_video_id``
+    pair-naming convention.
+
+    Spec 019 (and the v5 unique index) expect ``comparison_results`` to
+    carry ``video_a_id`` and ``video_b_id``, but real production
+    databases that were initialised through spec 007 / 011 / 013 carry
+    ``source_video_id`` / ``target_video_id`` instead. This helper
+    bridges the gap by adding the two new nullable columns and
+    backfilling them from the legacy columns, leaving downstream Rust
+    worker SQL (``rust/crates/tube-scout-core/src/db.rs``) and
+    ``reuse_report.py`` SELECTs working against the production shape.
+
+    A no-op when the table already carries ``video_a_id`` (e.g. minimal
+    hand-rolled test fixtures, or a previously-migrated database).
+
+    Args:
+        conn: Open SQLite connection to the database being migrated.
+    """
+    columns = {
+        row[1]
+        for row in conn.execute(
+            "PRAGMA table_info('comparison_results')"
+        ).fetchall()
+    }
+    if not columns:
+        return
+    has_legacy_pair = (
+        "source_video_id" in columns and "target_video_id" in columns
+    )
+    has_new_pair = "video_a_id" in columns and "video_b_id" in columns
+    if has_new_pair or not has_legacy_pair:
+        return
+
+    conn.execute(
+        "ALTER TABLE comparison_results ADD COLUMN video_a_id TEXT"
+    )
+    conn.execute(
+        "ALTER TABLE comparison_results ADD COLUMN video_b_id TEXT"
+    )
+    conn.execute(
+        "UPDATE comparison_results "
+        "SET video_a_id = source_video_id, "
+        "    video_b_id = target_video_id"
+    )
 
 
 def _split_statements(sql_text: str) -> list[str]:
