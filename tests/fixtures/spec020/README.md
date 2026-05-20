@@ -2,6 +2,10 @@
 
 Cross-Spec Integration Closure (F-1 ~ F-5) test fixtures.
 
+**Authoritative filename + invariant definitions**: see
+`specs/020-cross-spec-integration-closure/contracts/cross_spec_migration.contract.md`
+(this README is a navigation aid; the contract wins on any drift).
+
 ## Purpose
 
 Fixtures in this directory capture **prior-state SQLite schemas** from
@@ -15,11 +19,15 @@ produced spec 020's F-1 ~ F-5 defect set proved this gap is real.
 
 ## File names (built in Phase 2 T010 — not yet present)
 
-| File | Source spec | Schema version | Purpose |
-|---|---|---|---|
-| `baseline_v4_spec011.db` | spec 011 | v4 | Pre-reuse-detection state — only `content_reuse` skeleton |
-| `baseline_v4_spec017.db` | spec 017 | v4 | Post-ingest unified state — `processing_status` + `quality_results` populated |
-| `baseline_v4_spec018.db` | spec 018 | v4 | Post-idempotent-ingest state — `audio_fingerprint` rows + retry manifest evidence |
+The `_schema_version` row count is the **objective verifiable invariant**
+each fixture must satisfy; the contract makes this the test surface for
+FR-018, not narrative descriptions of which tables happen to be present.
+
+| File | `_schema_version` rows | Invariant |
+|---|---|---|
+| `v4_after_spec011.db` | 1 | `('spec-011', 'v1', …)` only |
+| `v4_after_spec017.db` | 3 | `spec-011`, `spec-013`, `spec-017` (one row each) |
+| `v4_after_spec018.db` | 4 | `spec-011`, `spec-013`, `spec-017`, `spec-018` — actual production shape |
 
 Each `.db` file is < 50 KB (schema + a handful of representative rows).
 
