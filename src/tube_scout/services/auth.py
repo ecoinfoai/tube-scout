@@ -303,73 +303,177 @@ def build_reporting_client(alias: str) -> Any:
 # ─── Multi-channel registry management ───
 
 
-def load_registry(tokens_path: Path | None = None) -> dict[str, ChannelRegistration]:
-    """Load channel registry from channels.json.
+def _adapt_department_to_channel_registration(
+    entry: Any,  # DepartmentEntry — imported lazily to keep test-time isolation
+    tokens_path: Path,
+) -> ChannelRegistration:
+    """Adapt a spec 020 :class:`DepartmentEntry` to the legacy registration shape.
+
+    The spec 020 model carries fewer fields than :class:`ChannelRegistration`
+    (no ``channel_name`` or ``token_path``) — we synthesise them from
+    ``display_name`` and ``alias`` so every existing caller keeps working
+    without each one rewriting its access pattern.
 
     Args:
-        tokens_path: Path to tokens directory. Defaults to _tokens_dir().
+        entry: A :class:`tube_scout.models.department.DepartmentEntry`.
+        tokens_path: Tokens directory used to materialise ``token_path``.
 
     Returns:
-        Dictionary mapping alias to ChannelRegistration.
+        The adapted :class:`ChannelRegistration`.
+    """
+    return ChannelRegistration(
+        alias=entry.alias,
+        channel_id=entry.channel_id,
+        channel_name=entry.display_name,
+        registered_at=entry.created_at.isoformat(),
+        last_used_at=entry.updated_at.isoformat(),
+        token_path=str(tokens_path / f"{entry.alias}.json"),
+    )
+
+
+def load_registry(tokens_path: Path | None = None) -> dict[str, ChannelRegistration]:
+    """Load channel registry from ``departments.json`` (spec 020 authority).
+
+    Per spec 020 FR-001/FR-004:
+
+    - Single source of truth is ``~/.config/tube-scout/departments.json``
+      (resolved via :func:`registry_writer.get_registry_path`).
+    - When the legacy ``channels.json`` is present and the spec 020
+      file is empty, an auto-migration runs once (FR-004). The legacy
+      file is preserved untouched for rollback safety.
+    - Downstream consumers keep their existing
+      ``dict[str, ChannelRegistration]`` view via an in-memory adapter;
+      no caller has to learn the new schema in lockstep.
+
+    Args:
+        tokens_path: Path to tokens directory. Defaults to ``_tokens_dir()``.
+            Used to synthesise per-alias ``token_path`` on the returned
+            ``ChannelRegistration`` rows.
+
+    Returns:
+        Dictionary mapping alias to :class:`ChannelRegistration`.
 
     Raises:
-        json.JSONDecodeError: If channels.json is corrupt.
+        ValueError: If ``departments.json`` is present but malformed.
+        ValidationError: If a row fails :class:`DepartmentEntry` validation.
     """
+    from tube_scout.services import registry_legacy_migration, registry_writer
+
     tokens_path = tokens_path or _tokens_dir()
     tokens_path.mkdir(parents=True, exist_ok=True)
-    channels_file = tokens_path / "channels.json"
-    if not channels_file.exists():
-        return {}
 
-    raw = channels_file.read_text(encoding="utf-8")
-    data = json.loads(raw)
-    result: dict[str, ChannelRegistration] = {}
-    for alias, entry in data.items():
-        if not isinstance(entry, dict):
-            raise ValueError(
-                f"channels.json: entry for alias {alias!r} is not a JSON object"
+    registry_path = registry_writer.get_registry_path()
+    legacy_path = registry_legacy_migration.detect_legacy_channels_json(tokens_path)
+    target_rows = registry_writer.read_registry(registry_path)
+
+    # FR-004: trigger one-shot migration only when there is legacy data
+    # to merge AND it has not already been migrated. The migrator is
+    # itself idempotent on the alias key, so a redundant call is safe.
+    if legacy_path is not None:
+        legacy_aliases = set(json.loads(legacy_path.read_text(encoding="utf-8")).keys())
+        if legacy_aliases - set(target_rows):
+            registry_legacy_migration.maybe_auto_migrate(
+                tokens_dir=tokens_path, target_path=registry_path
             )
-        result[alias] = ChannelRegistration(**entry)
-    return result
+            target_rows = registry_writer.read_registry(registry_path)
+
+    return {
+        alias: _adapt_department_to_channel_registration(entry, tokens_path)
+        for alias, entry in target_rows.items()
+    }
 
 
 def save_registry(
     tokens_path: Path | None,
     registry: dict[str, ChannelRegistration],
 ) -> None:
-    """Save channel registry to channels.json.
+    """Save channel registry — spec 020 thin compatibility shim.
+
+    Spec 020 makes ``departments.json`` the single authority; the
+    operator manages it via ``tube-scout admin add-department`` /
+    ``update-department`` / ``remove-department`` which write through
+    :mod:`tube_scout.services.registry_writer` directly.
+
+    This shim remains so the OAuth ``register_channel`` flow (which
+    historically called ``save_registry`` after a successful login) can
+    still operate, but it now upserts each :class:`ChannelRegistration`
+    into the spec 020 ``departments.json`` rather than the legacy
+    ``channels.json``. ``ChannelRegistration`` lacks a ``secret_env_var``,
+    so we synthesise a conventional ``TUBE_SCOUT_<ALIAS>_CLIENT_SECRET``
+    placeholder; the operator should follow up with ``update-department``
+    if the agenix variable uses a different name.
 
     Args:
-        tokens_path: Path to tokens directory. Defaults to _tokens_dir().
-        registry: Dictionary mapping alias to ChannelRegistration.
+        tokens_path: Path to tokens directory. Defaults to ``_tokens_dir()``.
+        registry: Mapping alias → :class:`ChannelRegistration` (the
+            in-memory view returned by :func:`load_registry`).
     """
+    from tube_scout.models.department import DepartmentEntry
+    from tube_scout.services import registry_writer
+
     tokens_path = tokens_path or _tokens_dir()
     tokens_path.mkdir(parents=True, exist_ok=True)
-    channels_file = tokens_path / "channels.json"
-    data = {alias: reg.model_dump() for alias, reg in registry.items()}
-    _secure_write(
-        channels_file,
-        json.dumps(data, ensure_ascii=False, indent=2),
-    )
+
+    target_path = registry_writer.get_registry_path()
+    existing = registry_writer.read_registry(target_path)
+
+    now = datetime.now(UTC)
+    merged: dict[str, DepartmentEntry] = dict(existing)
+    for alias, reg in registry.items():
+        prev = existing.get(alias)
+        # Preserve the original secret_env_var + created_at when the row
+        # already exists; only refresh updated_at / display_name /
+        # channel_id which the legacy flow may have changed.
+        secret_env = (
+            prev.secret_env_var
+            if prev is not None
+            else f"TUBE_SCOUT_{alias.upper().replace('-', '_')}_CLIENT_SECRET"
+        )
+        created_at = prev.created_at if prev is not None else now
+        merged[alias] = DepartmentEntry(
+            alias=alias,
+            display_name=reg.channel_name,
+            channel_id=reg.channel_id,
+            secret_env_var=secret_env,
+            created_at=created_at,
+            updated_at=now,
+            legacy_channels_json_migrated_at=(
+                prev.legacy_channels_json_migrated_at if prev is not None else None
+            ),
+        )
+    registry_writer.write_registry(merged, target_path)
 
 
 def update_last_used(tokens_path: Path | None, alias: str) -> None:
-    """Update the last_used_at timestamp for a channel.
+    """Touch the last_used_at tracker for a channel (FR-003 spec 020 no-op).
+
+    Historical behaviour: persist a fresh ``last_used_at`` timestamp to
+    ``channels.json`` on every authenticated call. Spec 020 FR-003
+    explicitly says the OAuth token-refresh path must *not* mutate the
+    registry; the new :class:`DepartmentEntry` deliberately omits
+    ``last_used_at`` for that reason.
+
+    We keep the function name so call sites (and unit tests) don't have
+    to be rewritten; it just validates the alias and confirms the row
+    exists. Future telemetry needs would live in a separate file
+    (``data/<dept>/auth_audit.log`` or similar) — not the authoritative
+    registry.
 
     Args:
-        tokens_path: Path to tokens directory. Defaults to _tokens_dir().
-        alias: Channel alias to update.
+        tokens_path: Tokens directory (kept for the legacy signature).
+        alias: Channel alias to validate.
 
     Raises:
-        KeyError: If alias is not registered.
+        KeyError: When ``alias`` is not registered.
     """
     _validate_alias(alias)
     tokens_path = tokens_path or _tokens_dir()
     registry = load_registry(tokens_path)
     if alias not in registry:
         raise KeyError(f"Channel '{alias}' is not registered")
-    registry[alias].last_used_at = datetime.now(UTC).isoformat()
-    save_registry(tokens_path, registry)
+    # intentional-no-op (spec 020 FR-003): the spec 020 schema has no
+    # last_used_at field; the historical write is suppressed so OAuth
+    # refresh leaves departments.json byte-identical.
 
 
 # ─── Multi-channel auth operations ───
