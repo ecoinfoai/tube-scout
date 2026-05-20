@@ -796,14 +796,23 @@ def _ensure_schema_v5(db_path: Path) -> None:
     ``comparison_results.run_id`` column, ``reuse_checkpoints``) so any
     v4 database must be advanced before the orchestrator can INSERT its
     running row. The probe + migrate is idempotent: a database already
-    at v5 (detected via ``user_version`` pragma, ``schema_version``
-    table, or presence of v5-only tables) short-circuits without log
-    output.
+    at v5 (detected via ``user_version`` pragma, ``_schema_version``
+    table holding a ``('spec-019', 'v1')`` row, or presence of v5-only
+    tables) short-circuits without log output.
+
+    Spec 020 F-5: ``_schema_version`` (spec 011 authoritative form)
+    replaces the buggy ``schema_version`` (no-underscore) probe. When
+    ``_schema_version`` records ``spec-019`` but a v5-only table is
+    missing the database is in a partial-migration state — surface a
+    RuntimeError with an English message (Principle II) rather than
+    silently retrying.
 
     Args:
         db_path: Path to the SQLite database used by the reuse run.
 
     Raises:
+        RuntimeError: ``_schema_version`` claims spec-019 has run but a
+            required v5 table is missing.
         Exception: Any failure from :func:`migrate_to_v5` is re-raised
             so the caller can translate it into a failed
             :class:`RunOutcome`.
@@ -813,14 +822,15 @@ def _ensure_schema_v5(db_path: Path) -> None:
         user_version_row = conn.execute("PRAGMA user_version").fetchone()
         user_version = user_version_row[0] if user_version_row else 0
 
-        schema_version: int | None
+        spec_019_stamped = False
         try:
             row = conn.execute(
-                "SELECT MAX(version) FROM schema_version"
+                "SELECT 1 FROM _schema_version "
+                "WHERE spec = 'spec-019' AND version = 'v1' LIMIT 1"
             ).fetchone()
-            schema_version = row[0] if row else None
+            spec_019_stamped = row is not None
         except sqlite3.OperationalError:
-            schema_version = None
+            spec_019_stamped = False
 
         # Probe for v5-only artefacts: if ``reuse_runs`` exists the
         # database has already been advanced (unit-test fixtures take
@@ -834,15 +844,23 @@ def _ensure_schema_v5(db_path: Path) -> None:
     finally:
         conn.close()
 
-    if user_version >= 5 or schema_version == 5 or v5_table_present:
+    if spec_019_stamped and not v5_table_present:
+        raise RuntimeError(
+            f"reuse_orchestrator: _schema_version reports spec-019/v1 has "
+            f"been applied to {db_path} but the v5 table 'reuse_runs' is "
+            "missing — refusing to silently re-run migration. Restore the "
+            "matching <db>.v4.bak backup or hand-inspect the schema."
+        )
+
+    if user_version >= 5 or spec_019_stamped or v5_table_present:
         return
 
     _logger.info(
         "reuse_orchestrator: auto-migrating %s to schema v5 "
-        "(user_version=%d schema_version=%r)",
+        "(user_version=%d spec_019_stamped=%s)",
         db_path,
         user_version,
-        schema_version,
+        spec_019_stamped,
     )
     migrate_to_v5(db_path)
 
