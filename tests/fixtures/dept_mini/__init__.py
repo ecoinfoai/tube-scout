@@ -4,7 +4,7 @@ T034 (RED) introduces this builder so the integration test for
 ``tube-scout reuse analyze`` can run end-to-end against deterministic
 inputs without depending on a real Takeout archive.
 
-Layout produced by :func:`build_dept_mini`:
+Layout produced by :func:`build_dept_mini` (spec 020 F-4 권위 경로):
 
 .. code-block:: text
 
@@ -12,8 +12,9 @@ Layout produced by :func:`build_dept_mini`:
       data/
         dept_mini/
           02_analyze/
+            content/
+              content_reuse.db    # SQLite v5 (migrated from minimal v4 seed)
             reuse/
-              reuse.db            # SQLite v5 (migrated from minimal v4 seed)
               embeddings.parquet  # 5 video_ids x 1024-dim Float64 list
 
 Schema notes:
@@ -56,8 +57,10 @@ DUPLICATE_PAIR: Final[tuple[str, str]] = ("vid_2", "vid_4")
 def build_dept_mini(root: Path) -> Path:
     """Materialise the ``dept_mini`` synthetic fixture under ``root``.
 
-    Creates ``<root>/data/dept_mini/02_analyze/reuse/{reuse.db,
-    embeddings.parquet}`` as described in the module docstring.
+    Creates ``<root>/data/dept_mini/02_analyze/content/content_reuse.db``
+    (spec 020 F-4 권위 경로) and ``<root>/data/dept_mini/02_analyze/
+    reuse/embeddings.parquet`` (spec 011 baseline) as described in the
+    module docstring.
 
     Args:
         root: Directory under which the ``data/`` tree is created. Must
@@ -77,10 +80,12 @@ def build_dept_mini(root: Path) -> Path:
         raise FileNotFoundError(f"fixture root does not exist: {root}")
 
     data_root = root / "data"
+    content_dir = data_root / DEPT_ALIAS / "02_analyze" / "content"
     reuse_dir = data_root / DEPT_ALIAS / "02_analyze" / "reuse"
+    content_dir.mkdir(parents=True, exist_ok=True)
     reuse_dir.mkdir(parents=True, exist_ok=True)
 
-    db_path = reuse_dir / "reuse.db"
+    db_path = content_dir / "content_reuse.db"
     parquet_path = reuse_dir / "embeddings.parquet"
 
     _seed_v4_then_migrate(db_path)

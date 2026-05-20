@@ -98,19 +98,23 @@ def _resolve_paths(
     if not dept_dir.is_dir():
         raise _error(f"Department '{department}' not found under data/")
 
-    reuse_dir = dept_dir / "02_analyze" / "reuse"
-    db_path = reuse_dir / "reuse.db"
+    # Spec 020 Clarifications Q3 + FR-012/FR-013: spec 013/017 의 적재
+    # 경로 ``02_analyze/content/content_reuse.db`` 가 한 권위 경로.
+    # 디렉토리 의미 계층상 *재사용 탐지는 콘텐츠 분석의 한 분과* 이므로
+    # ``content/`` 우산 아래가 자연. 임베딩 parquet 는 spec 011 baseline
+    # (commit 8c267fa) 의 ``02_analyze/reuse/embeddings.parquet`` 그대로.
+    db_path = dept_dir / "02_analyze" / "content" / "content_reuse.db"
     if not db_path.exists():
         raise _error(
             f"SQLite database not found at {db_path}; "
-            "run `tube-scout collect ingest` first."
+            f"run `tube-scout collect ingest --department {department}` first."
         )
 
-    embeddings_path = reuse_dir / "embeddings.parquet"
+    embeddings_path = dept_dir / "02_analyze" / "reuse" / "embeddings.parquet"
     if not embeddings_path.exists():
         raise _error(
             f"Embedding Parquet not found at {embeddings_path}; "
-            "run `tube-scout content embed` first."
+            f"run `tube-scout content embed --department {department}` first."
         )
 
     return dept_dir, db_path, embeddings_path
@@ -483,12 +487,13 @@ def rebuild(
 
 
 def _find_status_db(data_dir: Path, department: str | None) -> Path | None:
-    """Locate a reuse.db under ``data_dir`` for the ``status`` action.
+    """Locate a ``content_reuse.db`` under ``data_dir`` for ``status``.
 
     When ``department`` is supplied we target that subdirectory
-    directly. Otherwise we fall back to the first ``data/<alias>/
-    02_analyze/reuse/reuse.db`` we find — ``status`` is allowed to
-    cross-cut departments per cli-commands.md §1.2.
+    directly. Otherwise we scan ``data/<alias>/02_analyze/content/
+    content_reuse.db`` (spec 020 Clarifications Q3 권위 경로) until the
+    first hit — ``status`` is allowed to cross-cut departments per
+    cli-commands.md §1.2.
 
     Args:
         data_dir: Root data directory (``--data-dir``).
@@ -498,12 +503,14 @@ def _find_status_db(data_dir: Path, department: str | None) -> Path | None:
         Path to the SQLite database, or ``None`` when nothing matches.
     """
     if department is not None:
-        candidate = data_dir / department / "02_analyze" / "reuse" / "reuse.db"
+        candidate = (
+            data_dir / department / "02_analyze" / "content" / "content_reuse.db"
+        )
         return candidate if candidate.exists() else None
     if not data_dir.is_dir():
         return None
     for child in sorted(data_dir.iterdir()):
-        candidate = child / "02_analyze" / "reuse" / "reuse.db"
+        candidate = child / "02_analyze" / "content" / "content_reuse.db"
         if candidate.exists():
             return candidate
     return None
@@ -655,9 +662,9 @@ def status(
     db_path = _find_status_db(data_dir, department)
     if db_path is None:
         raise _error(
-            f"No reuse.db found under {data_dir}/"
+            f"No content_reuse.db found under {data_dir}/"
             + (f"{department}/" if department is not None else "<any>/")
-            + "02_analyze/reuse/."
+            + "02_analyze/content/."
         )
 
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)

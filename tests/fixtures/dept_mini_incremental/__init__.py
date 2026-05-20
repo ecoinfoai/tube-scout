@@ -80,10 +80,12 @@ PRIOR_RUN_ID: Final[str] = "00000000-0000-4000-8000-000000000001"
 def build_dept_mini_incremental(root: Path) -> Path:
     """Materialize the ``dept_mini_inc`` fixture under ``root``.
 
-    Creates ``<root>/data/dept_mini_inc/02_analyze/reuse/{reuse.db,
-    embeddings.parquet}`` and pre-seeds a successful prior full run
-    (run_id :data:`PRIOR_RUN_ID`) so the incremental analyze under test
-    is the *second* run on this database.
+    Creates ``<root>/data/dept_mini_inc/02_analyze/content/
+    content_reuse.db`` (spec 020 F-4 권위 경로) and ``<root>/data/
+    dept_mini_inc/02_analyze/reuse/embeddings.parquet`` (spec 011
+    baseline), then pre-seeds a successful prior full run (run_id
+    :data:`PRIOR_RUN_ID`) so the incremental analyze under test is the
+    *second* run on this database.
 
     Args:
         root: Directory under which the ``data/`` tree is created. Must
@@ -103,10 +105,12 @@ def build_dept_mini_incremental(root: Path) -> Path:
         raise FileNotFoundError(f"fixture root does not exist: {root}")
 
     data_root = root / "data"
+    content_dir = data_root / DEPT_ALIAS / "02_analyze" / "content"
     reuse_dir = data_root / DEPT_ALIAS / "02_analyze" / "reuse"
+    content_dir.mkdir(parents=True, exist_ok=True)
     reuse_dir.mkdir(parents=True, exist_ok=True)
 
-    db_path = reuse_dir / "reuse.db"
+    db_path = content_dir / "content_reuse.db"
     parquet_path = reuse_dir / "embeddings.parquet"
 
     _seed_v4_then_migrate(db_path)

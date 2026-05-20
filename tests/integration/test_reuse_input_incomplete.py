@@ -81,7 +81,12 @@ def dept_incomplete_cwd(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def reuse_db_path(dept_incomplete_cwd: Path) -> Path:
     """Convenience handle to the v5 SQLite under the fixture."""
     return (
-        dept_incomplete_cwd / "data" / DEPT_ALIAS / "02_analyze" / "reuse" / "reuse.db"
+        dept_incomplete_cwd
+        / "data"
+        / DEPT_ALIAS
+        / "02_analyze"
+        / "content"
+        / "content_reuse.db"
     )
 
 

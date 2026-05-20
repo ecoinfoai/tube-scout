@@ -90,7 +90,14 @@ def dept_mini_cwd(tmp_path: Path) -> Path:
 @pytest.fixture()
 def reuse_db_path(dept_mini_cwd: Path) -> Path:
     """Filesystem path to the v5 SQLite under ``dept_mini``."""
-    return dept_mini_cwd / "data" / DEPT_ALIAS / "02_analyze" / "reuse" / "reuse.db"
+    return (
+        dept_mini_cwd
+        / "data"
+        / DEPT_ALIAS
+        / "02_analyze"
+        / "content"
+        / "content_reuse.db"
+    )
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────

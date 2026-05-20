@@ -59,15 +59,20 @@ class _StubRunOutcome:
 def _make_department_dir(tmp_path: Path, alias: str = "nursing") -> Path:
     """Create the directory layout cli-commands.md §2 expects.
 
-    Returns the data root containing the department alias subdir.
+    Returns the data root containing the department alias subdir. The
+    layout follows spec 020 F-4 권위 경로: SQLite at
+    ``02_analyze/content/content_reuse.db``, embeddings parquet at
+    ``02_analyze/reuse/embeddings.parquet``.
     """
     data_root = tmp_path / "data"
     dept_dir = data_root / alias
-    analyze_dir = dept_dir / "02_analyze" / "reuse"
-    analyze_dir.mkdir(parents=True)
+    content_dir = dept_dir / "02_analyze" / "content"
+    reuse_dir = dept_dir / "02_analyze" / "reuse"
+    content_dir.mkdir(parents=True)
+    reuse_dir.mkdir(parents=True)
     # SQLite + embeddings parquet stubs (cli-commands.md §2 input checks).
-    (analyze_dir / "reuse.db").write_bytes(b"")
-    (analyze_dir / "embeddings.parquet").write_bytes(b"")
+    (content_dir / "content_reuse.db").write_bytes(b"")
+    (reuse_dir / "embeddings.parquet").write_bytes(b"")
     return data_root
 
 
@@ -882,9 +887,11 @@ def _seed_reuse_runs(tmp_path: Path, runs: list[dict[str, object]]) -> Path:
     """
     department = "nursing"
     data_root = tmp_path / "data"
+    content_dir = data_root / department / "02_analyze" / "content"
     reuse_dir = data_root / department / "02_analyze" / "reuse"
+    content_dir.mkdir(parents=True)
     reuse_dir.mkdir(parents=True)
-    db_path = reuse_dir / "reuse.db"
+    db_path = content_dir / "content_reuse.db"
     (reuse_dir / "embeddings.parquet").write_bytes(b"")
 
     conn = sqlite3.connect(str(db_path))
@@ -1044,7 +1051,9 @@ def test_reuse_status_filter_by_department_returns_subset(
     # filter excludes it. ``cli-commands.md §1.2`` scopes the query at
     # the reuse_runs.department column, not at the data/ directory tree,
     # so a single SQLite file is sufficient for the test.
-    db_path = data_root / "nursing" / "02_analyze" / "reuse" / "reuse.db"
+    db_path = (
+        data_root / "nursing" / "02_analyze" / "content" / "content_reuse.db"
+    )
     conn = sqlite3.connect(str(db_path))
     try:
         conn.execute(

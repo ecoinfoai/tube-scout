@@ -28,7 +28,7 @@ Stages
   requires, plus seeds a ``schema_version`` row so the v5 boundary
   check accepts the DB.
 * **B — spec 011.** The same ``video_id`` set drives synthesis of
-  ``02_analyze/reuse/embeddings.parquet`` with the canonical
+  ``02_analyze/reuse/embeddings.parquet`` (spec 011 baseline) with the canonical
   ``(video_id: Utf8, embedding: List[Float64])`` schema (see
   ``tests/fixtures/dept_mini/__init__.py`` for the reference pattern).
 * **C — spec 019.** ``tube-scout reuse analyze`` is invoked via Typer's
@@ -107,11 +107,16 @@ def _deterministic_embedding(video_id: str) -> list[float]:
 
 
 def _run_stage_a_ingest(base: Path) -> tuple[Path, Path, list[str]]:
-    """Stage A — invoke ``ingest_takeout`` (spec 017 boundary)."""
+    """Stage A — invoke ``ingest_takeout`` (spec 017 boundary).
+
+    Spec 020 F-4 권위 경로: the v4 SQLite lands at ``02_analyze/
+    content/content_reuse.db``, the spec 011 embedding parquet at
+    ``02_analyze/reuse/embeddings.parquet``.
+    """
     data_dir = base / "data"
-    reuse_dir = data_dir / _ALIAS / "02_analyze" / "reuse"
-    reuse_dir.mkdir(parents=True, exist_ok=True)
-    db_path = reuse_dir / "reuse.db"
+    content_dir = data_dir / _ALIAS / "02_analyze" / "content"
+    content_dir.mkdir(parents=True, exist_ok=True)
+    db_path = content_dir / "content_reuse.db"
 
     mock_reg = MagicMock()
     mock_reg.channel_id = _CHANNEL_ID
@@ -209,8 +214,16 @@ def _materialise_spec018_persistence(
 
 
 def _stage_b_write_embeddings(db_path: Path, video_ids: list[str]) -> Path:
-    """Stage B — synthesise ``embeddings.parquet`` (spec 011 boundary)."""
-    parquet_path = db_path.parent / "embeddings.parquet"
+    """Stage B — synthesise ``embeddings.parquet`` (spec 011 boundary).
+
+    The parquet lives at the spec 011 baseline ``02_analyze/reuse/
+    embeddings.parquet`` — *not* alongside the spec 020 F-4 SQLite at
+    ``02_analyze/content/``.
+    """
+    # db_path is ``<dept>/02_analyze/content/content_reuse.db``; jump two
+    # parents to reach the dept dir, then descend into ``reuse/``.
+    parquet_path = db_path.parent.parent / "reuse" / "embeddings.parquet"
+    parquet_path.parent.mkdir(parents=True, exist_ok=True)
     df = pl.DataFrame(
         {
             "video_id": video_ids,

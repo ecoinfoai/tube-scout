@@ -124,8 +124,15 @@ def _invoke_analyze(
 
 
 def _reuse_db_path(cwd: Path) -> Path:
-    """Return the SQLite v5 reuse.db path under the fixture root."""
-    return cwd / "data" / DEPT_ALIAS / "02_analyze" / "reuse" / "reuse.db"
+    """Return the SQLite v5 content_reuse.db path under the fixture root."""
+    return (
+        cwd
+        / "data"
+        / DEPT_ALIAS
+        / "02_analyze"
+        / "content"
+        / "content_reuse.db"
+    )
 
 
 def _all_runs(

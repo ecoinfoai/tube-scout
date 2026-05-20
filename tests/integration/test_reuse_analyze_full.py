@@ -75,7 +75,14 @@ def dept_mini_cwd(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(scope="module")
 def reuse_db_path(dept_mini_cwd: Path) -> Path:
     """Convenience handle to the v5 SQLite under the fixture."""
-    return dept_mini_cwd / "data" / DEPT_ALIAS / "02_analyze" / "reuse" / "reuse.db"
+    return (
+        dept_mini_cwd
+        / "data"
+        / DEPT_ALIAS
+        / "02_analyze"
+        / "content"
+        / "content_reuse.db"
+    )
 
 
 @pytest.fixture(scope="module")
