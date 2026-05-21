@@ -623,6 +623,8 @@ def revoke_channel(alias: str) -> None:
     Raises:
         KeyError: If alias is not registered.
     """
+    from tube_scout.services import registry_writer
+
     _validate_alias(alias)
     tokens_path = _tokens_dir()
     registry = load_registry(tokens_path)
@@ -634,9 +636,10 @@ def revoke_channel(alias: str) -> None:
     if token_file.exists():
         token_file.unlink()
 
-    # Remove from registry
-    del registry[alias]
-    save_registry(tokens_path, registry)
+    # Remove from the spec 020 authoritative registry. ``save_registry``
+    # is upsert-only by design, so we call the writer directly for the
+    # destructive case.
+    registry_writer.remove_entry(alias=alias)
 
 
 # ─── Channel alias resolution (spec 009 FR-006) ───
