@@ -240,8 +240,10 @@ def _register_channel_device_flow(
     The alias has to be pre-registered via
     ``tube-scout admin add-department``; this function only performs the
     RFC 8628 device-code OAuth handshake and writes the resulting token
-    to ``~/.config/tube-scout/tokens/<alias>.json`` (0600 atomic). On a
-    channel_id mismatch the just-written token file is removed.
+    to ``~/.config/tube-scout/tokens/<alias>.json`` (0600 atomic). The
+    OAuth-returned channel_id is validated against the registered row
+    BEFORE the token bytes hit disk, so a mismatch never produces a
+    token file on disk that has to be cleaned up.
 
     When the OAuth client type does not support device authorization
     (HTTP 401 invalid_client), falls back to browser-redirect flow once.
@@ -251,6 +253,7 @@ def _register_channel_device_flow(
         alias: Department alias previously registered via add-department.
         _browser_fallback: Internal guard — True when already in fallback path.
     """
+    # Validate-then-persist: token bytes only hit disk after channel_id matches the registry.  # noqa: E501
     import json  # noqa: PLC0415
 
     from googleapiclient.discovery import build as build_api  # noqa: PLC0415
@@ -342,14 +345,12 @@ def _register_channel_device_flow(
         client_secret=client_secret,
         scopes=granted_scopes,
     )
-    _secure_write(token_file, creds.to_json())  # type: ignore[no-untyped-call]
 
     yt_service = build_api("youtube", "v3", http=_authorized_http(creds))
     response = yt_service.channels().list(mine=True, part="snippet").execute()
     items = response.get("items", [])
 
     if not items:
-        token_file.unlink(missing_ok=True)
         console.print("[red]No channel found on the authenticated account.[/red]")
         raise typer.Exit(code=1)
 
@@ -360,9 +361,9 @@ def _register_channel_device_flow(
     # Spec 020 FR-003 channel-id guard: the OAuth-returned channel must
     # match the row registered via add-department. A mismatch usually
     # means the operator authenticated with the wrong Google account;
-    # we delete the just-written token so it cannot be silently reused.
+    # we refuse to persist the token so no bound-to-wrong-channel bytes
+    # ever hit disk.
     if channel_id != registered_entry.channel_id:
-        token_file.unlink(missing_ok=True)
         console.print(
             "[red]"
             f"OAuth channel_id mismatch for alias '{alias}': "
@@ -375,6 +376,8 @@ def _register_channel_device_flow(
             "[/red]"
         )
         raise typer.Exit(code=2)
+
+    _secure_write(token_file, creds.to_json())  # type: ignore[no-untyped-call]
 
     console.print(
         f"[green]Channel '{alias}' registered via device-code flow "

@@ -558,9 +558,9 @@ def register_channel(alias: str) -> ChannelRegistration:
     synthesised from the registry row + the freshly obtained token.
 
     The OAuth-returned ``channel_id`` is compared against the
-    registered value; a mismatch deletes the just-written token file
-    and raises so an operator who authenticated with the wrong Google
-    account does not end up with a token bound to the wrong channel.
+    registered value BEFORE the token is persisted; a mismatch raises
+    so an operator who authenticated with the wrong Google account
+    never produces a token file on disk bound to the wrong channel.
 
     Args:
         alias: Department alias previously registered via
@@ -577,6 +577,7 @@ def register_channel(alias: str) -> ChannelRegistration:
         ValueError: If no channel is found on the authenticated account.
         InteractiveAuthRequired: If stdin is not a TTY.
     """
+    # Validate-then-persist: token bytes only hit disk after channel_id matches the registry.  # noqa: E501
     from tube_scout.cli.errors import UserFacingError  # noqa: PLC0415
 
     _validate_alias(alias)
@@ -626,17 +627,13 @@ def register_channel(alias: str) -> ChannelRegistration:
     channel = items[0]
     channel_id = channel["id"]
 
-    # Save token file (atomic, 0600).
-    token_file = tokens_path / f"{alias}.json"
-    _secure_write(token_file, creds.to_json())
-
     # Spec 020 FR-003 channel-id guard: the OAuth-returned channel must
     # match the row registered via add-department. A mismatch usually
     # means the operator authenticated with the wrong Google account;
-    # we delete the just-written token so it cannot be silently reused.
+    # we refuse to persist the token so no bound-to-wrong-channel bytes
+    # ever hit disk.
     registered_entry = registry[alias]
     if channel_id != registered_entry.channel_id:
-        token_file.unlink(missing_ok=True)
         raise UserFacingError(
             message=(
                 f"OAuth channel_id mismatch for alias '{alias}': "
@@ -649,6 +646,11 @@ def register_channel(alias: str) -> ChannelRegistration:
             ),
             next_command=f"tube-scout auth --channel {alias}",
         )
+
+    # Save token file (atomic, 0600) — last side effect, only after
+    # channel_id matched the registry row.
+    token_file = tokens_path / f"{alias}.json"
+    _secure_write(token_file, creds.to_json())
 
     # Synthesize a ChannelRegistration view from the registry row + the
     # now-fresh token. We deliberately do NOT write back to the registry
