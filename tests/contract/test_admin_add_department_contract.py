@@ -1,11 +1,21 @@
-"""T037 RED — admin add-department contract (4-combination matrix, spec 016 US2).
+"""Admin add-department contract — adapted for spec 020 F-1 cutover.
 
-Covers contracts/admin-add-department.md option matrix:
-  A — Takeout-only (no env opts) → exit 0, OAuth fields null
-  B — all 3 env opts + envs defined → exit 0 (with --no-oauth-consent)
-  C — 1 of 3 env opts specified → exit 1
-  D — 2 of 3 env opts specified → exit 1
-  E — wrong alias format → exit 1
+Spec 016's ``contracts/admin-add-department.md`` defined a four-row
+option matrix (A: Takeout-only no env, B: full OAuth, C: 1-of-3, D:
+2-of-3). Spec 020 collapses the legacy three-env-var surface into a
+single ``--secret-env-var`` and makes ``channel_id`` mandatory at
+registration. The new matrix is:
+
+- Spec 020 canonical (--channel-id + --secret-env-var) → exit 0
+- Legacy ``--display`` alias still accepted → exit 0
+- Partial legacy env options → exit 2
+- Wrong alias format → exit 2 (Pydantic regex)
+- Missing required options → exit 2 (clear message)
+
+The spec 020 contract test suite proper lives at
+``tests/contract/test_registry_unification.py``; this file preserves
+the *intent* of the spec 016 RED matrix while pointing at the new
+surface so a regression in either still surfaces a failure.
 """
 
 from __future__ import annotations
@@ -31,27 +41,40 @@ def _run(args: list[str], env: dict | None = None) -> subprocess.CompletedProces
 def tokens_env(tmp_path: Path) -> dict:
     tokens_dir = tmp_path / "tokens"
     tokens_dir.mkdir()
-    return {"TUBE_SCOUT_TOKENS_DIR": str(tokens_dir), "_tokens_dir": str(tokens_dir)}
+    config_dir = tmp_path / "config"
+    return {
+        "TUBE_SCOUT_TOKENS_DIR": str(tokens_dir),
+        "TUBE_SCOUT_CONFIG_DIR": str(config_dir),
+        "_tokens_dir": str(tokens_dir),
+        "_config_dir": str(config_dir),
+    }
 
 
 class TestAdminAddDepartmentContract:
-    """T037 — 4-combination matrix from contracts/admin-add-department.md."""
+    """Spec 020 add-department option matrix."""
 
-    def test_combination_a_takeout_only_exit0(
+    def test_combination_a_spec020_canonical_exit0(
         self, tmp_path: Path, tokens_env: dict
     ) -> None:
-        """Combination A: no OAuth env opts → exit 0, null fields in departments.json."""
+        """Canonical spec 020 invocation → exit 0; departments.json populated."""
         env = {k: v for k, v in tokens_env.items() if not k.startswith("_")}
-        tokens_dir = Path(tokens_env["_tokens_dir"])
+        config_dir = Path(tokens_env["_config_dir"])
 
         result = _run(
-            ["admin", "add-department", "--alias", "dept-a", "--display", "학과A"],
+            [
+                "admin", "add-department",
+                "--alias", "dept-a",
+                "--display-name", "학과A",
+                "--channel-id", "UCabcdefghijklmnopqrstuv",
+                "--secret-env-var", "TUBE_SCOUT_DEPT_A_CLIENT_SECRET",
+            ],
             env=env,
         )
         assert result.returncode == 0, (
-            f"Combination A must exit 0.\nstdout:{result.stdout}\nstderr:{result.stderr}"
+            f"Spec 020 canonical invocation must exit 0.\n"
+            f"stdout:{result.stdout}\nstderr:{result.stderr}"
         )
-        dept_file = tokens_dir / "departments.json"
+        dept_file = config_dir / "departments.json"
         assert dept_file.exists()
         data = json.loads(dept_file.read_text(encoding="utf-8"))
         if isinstance(data, list):
@@ -61,74 +84,71 @@ class TestAdminAddDepartmentContract:
         else:
             entries = list(data.values())
         entry = next(e for e in entries if e.get("alias") == "dept-a")
-        assert entry["channel_id_env"] is None, "channel_id_env must be null (Combination A)"
-        assert entry["client_secret_env"] is None
-        assert entry["api_key_env"] is None
+        assert entry["channel_id"] == "UCabcdefghijklmnopqrstuv"
+        assert entry["secret_env_var"] == "TUBE_SCOUT_DEPT_A_CLIENT_SECRET"
 
-    def test_combination_b_full_oauth_exit0(
+    def test_combination_b_legacy_display_still_works_exit0(
         self, tmp_path: Path, tokens_env: dict
     ) -> None:
-        """Combination B: all 3 env opts + vars defined + --no-oauth-consent → exit 0."""
+        """Legacy ``--display`` synonym for ``--display-name`` is still accepted."""
         env = {k: v for k, v in tokens_env.items() if not k.startswith("_")}
-        env.update({
-            "TUBE_SCOUT_CHANNEL_ID_DEPTB": "UCdeptb001",
-            "TUBE_SCOUT_CLIENT_SECRET_DEPTB": "secret",
-            "TUBE_SCOUT_API_KEY_DEPTB": "apikey",
-        })
 
         result = _run(
             [
                 "admin", "add-department",
                 "--alias", "dept-b",
                 "--display", "학과B",
-                "--channel-id-env", "TUBE_SCOUT_CHANNEL_ID_DEPTB",
-                "--client-secret-env", "TUBE_SCOUT_CLIENT_SECRET_DEPTB",
-                "--api-key-env", "TUBE_SCOUT_API_KEY_DEPTB",
+                "--channel-id", "UCabcdefghijklmnopqrstuv",
+                "--secret-env-var", "TUBE_SCOUT_DEPT_B_CLIENT_SECRET",
                 "--no-oauth-consent",
             ],
             env=env,
         )
         assert result.returncode == 0, (
-            f"Combination B must exit 0.\nstdout:{result.stdout}\nstderr:{result.stderr}"
+            f"Legacy --display option must exit 0.\n"
+            f"stdout:{result.stdout}\nstderr:{result.stderr}"
         )
 
-    def test_combination_c_one_env_opt_exit1(
+    def test_combination_c_partial_legacy_env_exit2(
         self, tmp_path: Path, tokens_env: dict
     ) -> None:
-        """Combination C: only 1 of 3 env opts specified → exit 1."""
+        """Only 1 of 3 legacy env opts specified → exit 2."""
         env = {k: v for k, v in tokens_env.items() if not k.startswith("_")}
 
         result = _run(
             [
                 "admin", "add-department",
                 "--alias", "dept-c",
-                "--display", "학과C",
+                "--display-name", "학과C",
+                "--channel-id", "UCabcdefghijklmnopqrstuv",
+                "--secret-env-var", "TUBE_SCOUT_DEPT_C_CLIENT_SECRET",
                 "--channel-id-env", "TUBE_SCOUT_CHANNEL_ID_DEPTC",
             ],
             env=env,
         )
-        assert result.returncode == 1, (
-            f"Combination C (1 of 3) must exit 1.\n"
+        assert result.returncode == 2, (
+            f"Partial legacy env (1 of 3) must exit 2.\n"
             f"stdout:{result.stdout}\nstderr:{result.stderr}"
         )
 
-    def test_combination_d_two_env_opts_exit1(
+    def test_combination_d_missing_channel_id_exit2(
         self, tmp_path: Path, tokens_env: dict
     ) -> None:
-        """Combination D: 2 of 3 env opts specified → exit 1."""
+        """Missing ``--channel-id`` (and no ``--from-takeout``) → exit 2."""
         env = {k: v for k, v in tokens_env.items() if not k.startswith("_")}
 
         result = _run(
             [
                 "admin", "add-department",
                 "--alias", "dept-d",
-                "--display", "학과D",
-                "--channel-id-env", "TUBE_SCOUT_CHANNEL_ID_DEPTD",
-                "--client-secret-env", "TUBE_SCOUT_CLIENT_SECRET_DEPTD",
+                "--display-name", "학과D",
+                "--secret-env-var", "TUBE_SCOUT_DEPT_D_CLIENT_SECRET",
             ],
             env=env,
         )
-        assert result.returncode == 1, (
-            f"Combination D (2 of 3) must exit 1.\n"
+        assert result.returncode == 2, (
+            f"Missing channel_id must exit 2.\n"
             f"stdout:{result.stdout}\nstderr:{result.stderr}"
         )
+        combined = result.stdout + result.stderr
+        assert "--channel-id" in combined or "from-takeout" in combined

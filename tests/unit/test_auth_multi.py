@@ -1,6 +1,17 @@
-"""Tests for multi-channel authentication."""
+"""Tests for multi-channel authentication — spec 020 F-1 adapted.
+
+The historical fixture wrote a spec 003 ``channels.json`` and asserted
+that ``load_registry`` round-tripped the row in-place. Spec 020 makes
+``departments.json`` (``DepartmentEntry`` shape) the single authority;
+the in-memory return type (``dict[str, ChannelRegistration]``) is kept
+intentionally for backward compatibility via an adapter inside
+``auth.py``. These tests now seed ``departments.json`` directly and
+exercise the same public surface.
+"""
 
 import json
+import os
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -26,32 +37,47 @@ def tokens_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture()
-def _mock_tokens_dir(tokens_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Set TUBE_SCOUT_TOKENS_DIR to temporary directory."""
-    monkeypatch.setenv("TUBE_SCOUT_TOKENS_DIR", str(tokens_dir))
+def config_dir(tmp_path: Path) -> Path:
+    """Create a temporary config directory hosting departments.json."""
+    d = tmp_path / "config"
+    d.mkdir()
+    return d
 
 
 @pytest.fixture()
-def sample_registry(tokens_dir: Path) -> Path:
-    """Create a sample channels.json registry."""
-    registry = {
-        "nursing": {
-            "alias": "nursing",
-            "channel_id": "UCxxxxxxxxxxxxxxxxxxxxxx",
-            "channel_name": "Nursing Department",
-            "registered_at": "2026-04-04T12:00:00",
-            "last_used_at": "2026-04-04T15:30:00",
-            "token_path": str(tokens_dir / "nursing.json"),
-        },
+def _mock_tokens_dir(
+    tokens_dir: Path, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pin both tokens and config dirs into tmp_path."""
+    monkeypatch.setenv("TUBE_SCOUT_TOKENS_DIR", str(tokens_dir))
+    monkeypatch.setenv("TUBE_SCOUT_CONFIG_DIR", str(config_dir))
+
+
+@pytest.fixture()
+def sample_registry(config_dir: Path, tokens_dir: Path) -> Path:
+    """Seed ``departments.json`` in spec 020 shape with one row."""
+    now = datetime.now(UTC).isoformat()
+    payload = {
+        "departments": [
+            {
+                "alias": "nursing",
+                "display_name": "Nursing Department",
+                "channel_id": "UCxxxxxxxxxxxxxxxxxxxxxx",
+                "secret_env_var": "TUBE_SCOUT_NURSING_CLIENT_SECRET",
+                "created_at": now,
+                "updated_at": now,
+                "legacy_channels_json_migrated_at": None,
+            }
+        ]
     }
-    channels_file = tokens_dir / "channels.json"
-    channels_file.write_text(json.dumps(registry, ensure_ascii=False), encoding="utf-8")
-    return channels_file
+    dept_file = config_dir / "departments.json"
+    dept_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return dept_file
 
 
 @pytest.fixture()
 def sample_token(tokens_dir: Path) -> Path:
-    """Create a sample token file for nursing alias."""
+    """Create a sample token file for the nursing alias."""
     token_data = {
         "token": "ya29.fake_access_token",
         "refresh_token": "1//fake_refresh_token",
@@ -71,6 +97,7 @@ def sample_token(tokens_dir: Path) -> Path:
 class TestLoadRegistry:
     """Tests for load_registry function."""
 
+    @pytest.mark.usefixtures("_mock_tokens_dir")
     def test_load_existing_registry(
         self, tokens_dir: Path, sample_registry: Path
     ) -> None:
@@ -78,26 +105,40 @@ class TestLoadRegistry:
         assert "nursing" in registry
         assert registry["nursing"].channel_id == "UCxxxxxxxxxxxxxxxxxxxxxx"
 
-    def test_load_empty_dir_returns_empty_dict(self, tokens_dir: Path) -> None:
-        registry = load_registry(tokens_dir)
-        assert registry == {}
+    def test_load_empty_dir_returns_empty_dict(
+        self, tokens_dir: Path, config_dir: Path
+    ) -> None:
+        # _mock_tokens_dir-style env pinning so registry_path resolves
+        # to the empty config dir.
+        os.environ["TUBE_SCOUT_CONFIG_DIR"] = str(config_dir)
+        try:
+            registry = load_registry(tokens_dir)
+            assert registry == {}
+        finally:
+            os.environ.pop("TUBE_SCOUT_CONFIG_DIR", None)
 
     def test_load_creates_dir_if_missing(self, tmp_path: Path) -> None:
         missing_dir = tmp_path / "nonexistent" / "tokens"
-        registry = load_registry(missing_dir)
-        assert registry == {}
-        assert missing_dir.exists()
+        config_dir = tmp_path / "nonexistent" / "config"
+        os.environ["TUBE_SCOUT_CONFIG_DIR"] = str(config_dir)
+        try:
+            registry = load_registry(missing_dir)
+            assert registry == {}
+            assert missing_dir.exists()
+        finally:
+            os.environ.pop("TUBE_SCOUT_CONFIG_DIR", None)
 
 
 class TestSaveRegistry:
-    """Tests for save_registry function."""
+    """Tests for save_registry function (spec 020: upserts into departments.json)."""
 
+    @pytest.mark.usefixtures("_mock_tokens_dir")
     def test_save_and_reload(self, tokens_dir: Path) -> None:
         from tube_scout.models.config import ChannelRegistration
 
         reg = ChannelRegistration(
             alias="physical",
-            channel_id="UCtest1234567890abcdef",
+            channel_id="UCtest1234567890abcdef12",
             channel_name="Physical Therapy Department",
             registered_at="2026-04-04T12:00:00",
             last_used_at="2026-04-04T12:00:00",
@@ -106,24 +147,37 @@ class TestSaveRegistry:
         save_registry(tokens_dir, {"physical": reg})
         reloaded = load_registry(tokens_dir)
         assert "physical" in reloaded
-        assert reloaded["physical"].channel_id == "UCtest1234567890abcdef"
+        assert reloaded["physical"].channel_id == "UCtest1234567890abcdef12"
 
 
 class TestUpdateLastUsed:
-    """Tests for update_last_used function."""
+    """Tests for update_last_used function (spec 020: no-op registry write)."""
 
-    def test_update_last_used_timestamp(
-        self, tokens_dir: Path, sample_registry: Path
+    def test_update_last_used_is_no_op_for_known_alias(
+        self, tokens_dir: Path, config_dir: Path, sample_registry: Path
     ) -> None:
-        registry = load_registry(tokens_dir)
-        old_timestamp = registry["nursing"].last_used_at
-        update_last_used(tokens_dir, "nursing")
-        updated = load_registry(tokens_dir)
-        assert updated["nursing"].last_used_at != old_timestamp
+        """FR-003: OAuth refresh must not mutate departments.json."""
+        os.environ["TUBE_SCOUT_CONFIG_DIR"] = str(config_dir)
+        try:
+            before = sample_registry.read_bytes()
+            update_last_used(tokens_dir, "nursing")
+            after = sample_registry.read_bytes()
+            assert before == after, (
+                "spec 020 FR-003: registry must be byte-identical after "
+                "update_last_used"
+            )
+        finally:
+            os.environ.pop("TUBE_SCOUT_CONFIG_DIR", None)
 
-    def test_update_missing_alias_raises(self, tokens_dir: Path) -> None:
-        with pytest.raises(KeyError, match="not registered"):
-            update_last_used(tokens_dir, "nonexistent")
+    def test_update_missing_alias_raises(
+        self, tokens_dir: Path, config_dir: Path
+    ) -> None:
+        os.environ["TUBE_SCOUT_CONFIG_DIR"] = str(config_dir)
+        try:
+            with pytest.raises(KeyError, match="not registered"):
+                update_last_used(tokens_dir, "nonexistent")
+        finally:
+            os.environ.pop("TUBE_SCOUT_CONFIG_DIR", None)
 
 
 class TestListChannels:
@@ -171,8 +225,7 @@ class TestAuthenticateChannel:
 
         mock_creds = MagicMock()
         mock_creds.valid = True
-        # idea6 ADR-IDEA6-005 / FR-IDEA6-005: _verify_scopes runs after
-        # every creds.valid path. Stub the scope set to satisfy the check.
+        # FR-IDEA6-005: _verify_scopes runs after every creds.valid path.
         mock_creds.scopes = list(SCOPES)
         mock_creds.granted_scopes = list(SCOPES)
         with patch(
@@ -218,12 +271,7 @@ class TestRegisterChannel:
 
     @pytest.fixture(autouse=True)
     def _force_tty(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """idea6 NFR-IDEA6-003 §"Headless guard": pretend a TTY is attached.
-
-        register_channel now refuses ``flow.run_local_server`` in non-TTY
-        contexts (B7). The unit tests mock the flow itself so we just
-        force ``sys.stdin.isatty`` -> True for the duration of each test.
-        """
+        """NFR-IDEA6-003 headless guard: pretend a TTY is attached."""
         import sys
 
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
@@ -243,7 +291,7 @@ class TestRegisterChannel:
         mock_channels_response = {
             "items": [
                 {
-                    "id": "UCnew_channel_id_12345",
+                    "id": "UCnewchannelid1234567890",
                     "snippet": {"title": "New Dept Channel"},
                 }
             ]
@@ -270,7 +318,7 @@ class TestRegisterChannel:
             reg = register_channel("newdept")
 
         assert reg.alias == "newdept"
-        assert reg.channel_id == "UCnew_channel_id_12345"
+        assert reg.channel_id == "UCnewchannelid1234567890"
         assert reg.channel_name == "New Dept Channel"
         assert (tokens_dir / "newdept.json").exists()
 
@@ -323,7 +371,7 @@ class TestRegisterChannel:
         mock_channels_response = {
             "items": [
                 {
-                    "id": "UCauto_detected_chan_123",
+                    "id": "UCautodetectedchan123abc",
                     "snippet": {"title": "Auto Detected Channel"},
                 }
             ]
@@ -348,7 +396,7 @@ class TestRegisterChannel:
             ch_list.return_value.execute.return_value = mock_channels_response
 
             reg = register_channel("autodept")
-            assert reg.channel_id == "UCauto_detected_chan_123"
+            assert reg.channel_id == "UCautodetectedchan123abc"
 
 
 class TestSecureWrite:
@@ -376,18 +424,30 @@ class TestSecureWrite:
         assert target.read_text() == '{"new": true}'
         assert oct(target.stat().st_mode & 0o777) == oct(0o600)
 
-    def test_save_registry_sets_permissions(self, tokens_dir: Path) -> None:
-        """save_registry should produce a 0o600 channels.json."""
+    @pytest.mark.usefixtures("_mock_tokens_dir")
+    def test_save_registry_writes_departments_json(
+        self, tokens_dir: Path, config_dir: Path
+    ) -> None:
+        """spec 020: save_registry now persists into departments.json.
+
+        The legacy "save_registry writes 0600 channels.json" contract is
+        replaced by "save_registry upserts DepartmentEntry rows into
+        departments.json (0644)". A regression that re-introduces the
+        ``channels.json`` write would surface here as ``dept_file.exists()``
+        going False.
+        """
         from tube_scout.models.config import ChannelRegistration
 
         reg = ChannelRegistration(
             alias="test",
-            channel_id="UCtest",
+            channel_id="UCtestchannelidaaaaaaaaa",
             channel_name="Test",
             registered_at="2026-04-04T12:00:00",
             last_used_at="2026-04-04T12:00:00",
             token_path=str(tokens_dir / "test.json"),
         )
         save_registry(tokens_dir, {"test": reg})
-        channels_file = tokens_dir / "channels.json"
-        assert oct(channels_file.stat().st_mode & 0o777) == oct(0o600)
+        dept_file = config_dir / "departments.json"
+        assert dept_file.exists()
+        # No channels.json side-effect anymore — spec 020 single authority.
+        assert not (tokens_dir / "channels.json").exists()
