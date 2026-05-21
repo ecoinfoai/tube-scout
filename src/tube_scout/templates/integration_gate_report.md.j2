@@ -1,0 +1,30 @@
+# Integration Gate Report — {{ session_date }}
+
+**spec**: {{ spec_id }}
+**executed_by**: {{ operator_alias }}
+**branch**: {{ branch_name }}
+**started_at**: {{ started_iso }}
+**finished_at**: {{ finished_iso }}
+
+## 사전 조건 검증
+
+- departments.json : {{ "PASS" if precheck_registry else "FAIL" }}
+- token (<alias>.json) : {{ "PASS" if precheck_token else "FAIL" }}
+- takeout (<alias>.zip / .tgz) : {{ "PASS" if precheck_takeout else "FAIL" }}
+
+## STEP 1–6 결과
+
+| STEP | 명령 | exit code | 소요(s) | 우회 | 메모 |
+|---|---|---|---|---|---|
+| 1 | tube-scout doctor | {{ step1.exit }} | {{ "%.2f"|format(step1.elapsed_seconds) }} | {{ step1.bypass or "-" }} | {{ step1.note or "-" }} |
+| 2 | tube-scout collect ingest | {{ step2.exit }} | {{ "%.2f"|format(step2.elapsed_seconds) }} | {{ step2.bypass or "-" }} | {{ step2.note or "-" }} |
+| 3 | tube-scout content embed | {{ step3.exit }} | {{ "%.2f"|format(step3.elapsed_seconds) }} | {{ step3.bypass or "-" }} | {{ step3.note or "-" }} |
+| 4 | tube-scout reuse analyze | {{ step4.exit }} | {{ "%.2f"|format(step4.elapsed_seconds) }} | {{ step4.bypass or "-" }} | {{ step4.note or "-" }} |
+| 5 | tube-scout reuse status | {{ step5.exit }} | {{ "%.2f"|format(step5.elapsed_seconds) }} | {{ step5.bypass or "-" }} | {{ step5.note or "-" }} |
+| 6 | report.html 산출 확인 | {{ step6.exit }} | {{ "%.2f"|format(step6.elapsed_seconds) }} | {{ step6.bypass or "-" }} | {{ step6.note or "-" }} |
+
+## Closure
+
+- 우회 발생 0 건 : {% if bypass_count == 0 %}PASS{% else %}FAIL ({{ bypass_count }}건){% endif %}
+- SC-001 / SC-007 통과 여부 : {% if all_step_pass and bypass_count == 0 %}PASS{% else %}FAIL{% endif %}
+- 운영자 검토 의견 : {{ operator_review_text }}

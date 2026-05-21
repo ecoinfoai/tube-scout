@@ -992,3 +992,57 @@ def remove_department(
         f"[green]✓ 학과 삭제 완료: {entry.alias} ({entry.display_name})."
         f" 토큰 파일은 별도 명령으로 정리하세요.[/green]"
     )
+
+
+@admin_app.command("gate-report")
+def gate_report(
+    from_log: Path = typer.Option(
+        ...,
+        "--from-log",
+        help="integration-gate.sh 가 적재한 JSON-lines 로그 경로",
+    ),
+    report_dir: Path = typer.Option(
+        Path("reports"),
+        "--report-dir",
+        help="렌더된 Markdown 보고서 출력 디렉토리",
+    ),
+    operator_review: str = typer.Option(
+        "",
+        "--operator-review",
+        help="운영자 검토 의견 (Closure 블록에 그대로 삽입)",
+    ),
+) -> None:
+    """Re-render an integration-gate Markdown report from its JSON log.
+
+    Convenience surface for the case where the operator wants to update
+    the ``operator_review_text`` after the script has already run, or
+    re-render a report from an archived log (spec 020 T048, FR-017).
+
+    Args:
+        from_log: Path to the JSON-lines log produced by
+            ``scripts/integration-gate.sh``.
+        report_dir: Directory to drop the regenerated Markdown into.
+        operator_review: Free-form review note to place in the Closure
+            block. Empty string means "no review yet".
+
+    Raises:
+        typer.Exit: code 2 when the log is missing or malformed.
+    """
+    from tube_scout.services.integration_gate_report import (
+        report_from_log,
+        write,
+    )
+
+    if not from_log.exists():
+        err_console.print(
+            f"[red]게이트 로그 파일이 존재하지 않습니다: {from_log}[/red]"
+        )
+        raise typer.Exit(code=2)
+    try:
+        report = report_from_log(from_log, operator_review_text=operator_review)
+    except (ValueError, KeyError) as exc:
+        err_console.print(f"[red]게이트 로그 파싱 실패: {exc}[/red]")
+        raise typer.Exit(code=2)
+
+    out_path = write(report, report_dir)
+    console.print(f"[green]✓ 통합 게이트 보고서 작성: {out_path}[/green]")

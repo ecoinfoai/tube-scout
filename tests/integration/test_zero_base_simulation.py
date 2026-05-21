@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import stat
 import subprocess
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +35,20 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "integration-gate.sh"
+
+
+def _tube_scout_binary() -> str:
+    """Resolve the ``tube-scout`` entry-point shipped by ``uv sync``.
+
+    Mirrors :mod:`tests.integration.test_reuse_worker_crash_recovery` so
+    every CLI subprocess test resolves the same path under hermetic
+    conditions.
+    """
+    venv_bin = Path(sys.executable).parent / "tube-scout"
+    if venv_bin.exists() and os.access(venv_bin, os.X_OK):
+        return str(venv_bin)
+    pytest.skip("tube-scout entry point not installed in this venv")
+    return ""  # unreachable
 SHIM_TEMPLATE = """#!/usr/bin/env bash
 # Recording shim for tube-scout invocations from the integration gate.
 # Writes one JSON line per call to the SHIM_LOG, then exits with the
@@ -358,9 +372,7 @@ class TestGateReportCLI:
         # Invoke via python -m to avoid the entry-point packaging path.
         result = subprocess.run(
             [
-                "python",
-                "-m",
-                "tube_scout.cli.main",
+                _tube_scout_binary(),
                 "admin",
                 "gate-report",
                 "--from-log",
@@ -434,9 +446,7 @@ class TestBypassDetection:
         report_dir.mkdir()
         result = subprocess.run(
             [
-                "python",
-                "-m",
-                "tube_scout.cli.main",
+                _tube_scout_binary(),
                 "admin",
                 "gate-report",
                 "--from-log",
