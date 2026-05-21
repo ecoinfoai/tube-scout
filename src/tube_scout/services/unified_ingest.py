@@ -325,7 +325,8 @@ def _run_transcript_and_fingerprint(
         disable=not sys.stdout.isatty(),
     ) as progress:
         task_id = progress.add_task("자막+지문 처리", total=len(mp4_video_id_map))
-        for mp4_path_str, video_id in mp4_video_id_map.items():
+        _total_videos = len(mp4_video_id_map)
+        for _idx, (mp4_path_str, video_id) in enumerate(mp4_video_id_map.items(), 1):
             # F-11: mark in-flight video for SIGINT handler
             _current_video_ref[:] = [video_id]
             mp4_path = Path(mp4_path_str)
@@ -335,6 +336,16 @@ def _run_transcript_and_fingerprint(
             progress.update(task_id, description=f"자막+지문: {video_id[:11]}")
             attempted_at = datetime.now(tz=UTC)
             ts = attempted_at.isoformat()
+            # spec 020 follow-up: piped-friendly progress line. The Rich
+            # ``Progress`` above is disabled when stdout is not a TTY
+            # (e.g. under ``tee``), so emit an unconditional one-liner
+            # that survives any redirection. flush=True ensures it
+            # appears even when the runtime buffers stdout aggressively.
+            _stage_start = time.perf_counter()
+            print(
+                f"[{_idx}/{_total_videos}] {video_id} — 시작",
+                flush=True,
+            )
 
             # T028: idempotency guard — check before any IO (FR-018C)
             guard: IdempotencyGuardResult | None = None
@@ -539,6 +550,11 @@ def _run_transcript_and_fingerprint(
             for _k in _current_video_meta:
                 _current_video_meta[_k] = None
             progress.advance(task_id)
+            _stage_elapsed = time.perf_counter() - _stage_start
+            print(
+                f"[{_idx}/{_total_videos}] {video_id} — 완료 ({_stage_elapsed:.1f}s)",
+                flush=True,
+            )
 
     # F-11: restore original SIGINT handler
     signal.signal(signal.SIGINT, _prev_sigint)
