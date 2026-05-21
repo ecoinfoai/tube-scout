@@ -165,7 +165,7 @@ def test_asr_invoked_with_wav_path(tmp_path: Path) -> None:
     ) as mock_wav_cls, patch(
         "tube_scout.services.unified_ingest.extract_wav_16k_mono",
     ), patch(
-        "tube_scout.services.unified_ingest.transcribe_audio",
+        "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
     ) as mock_asr, patch(
         "tube_scout.services.unified_ingest._update_retry_manifest",
         return_value=_make_retry_manifest_delta(),
@@ -304,7 +304,7 @@ def test_sc_005_audio_decode_once_per_mp4(tmp_path: Path) -> None:
         "tube_scout.services.unified_ingest.WavLifecycle",
         _CountingWavLifecycle,
     ), patch(
-        "tube_scout.services.unified_ingest.transcribe_audio",
+        "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
         return_value=MagicMock(),
     ), patch(
         "tube_scout.services.unified_ingest.extract_chromaprint_fingerprint",
@@ -342,7 +342,7 @@ def test_mp4_absent_skips_asr_and_fingerprint(tmp_path: Path) -> None:
     ), patch(
         "tube_scout.services.unified_ingest.WavLifecycle",
     ) as mock_wav_cls, patch(
-        "tube_scout.services.unified_ingest.transcribe_audio",
+        "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
     ) as mock_asr, patch(
         "tube_scout.services.unified_ingest.extract_chromaprint_fingerprint",
     ) as mock_fp, patch(

@@ -84,7 +84,7 @@ def test_logger_exception_on_asr_failure(tmp_path: Path, caplog: pytest.LogCaptu
     with patch(
         "tube_scout.services.unified_ingest.extract_wav_16k_mono",
     ), patch(
-        "tube_scout.services.unified_ingest.transcribe_audio",
+        "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
         side_effect=RuntimeError("model load failed"),
     ), patch(
         "tube_scout.services.unified_ingest.extract_chromaprint_fingerprint",
@@ -129,7 +129,7 @@ def test_logger_exception_on_fingerprint_failure(tmp_path: Path, caplog: pytest.
     with patch(
         "tube_scout.services.unified_ingest.extract_wav_16k_mono",
     ), patch(
-        "tube_scout.services.unified_ingest.transcribe_audio",
+        "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
         return_value=fake_asr,
     ), patch(
         "tube_scout.services.unified_ingest.extract_chromaprint_fingerprint",

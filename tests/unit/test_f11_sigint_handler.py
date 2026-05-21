@@ -183,7 +183,7 @@ def test_original_sigint_handler_restored_after_run(tmp_path: Path) -> None:
     with patch(
         "tube_scout.services.unified_ingest.extract_wav_16k_mono",
     ), patch(
-        "tube_scout.services.unified_ingest.transcribe_audio",
+        "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
         return_value=MagicMock(),
     ), patch(
         "tube_scout.services.unified_ingest.extract_chromaprint_fingerprint",

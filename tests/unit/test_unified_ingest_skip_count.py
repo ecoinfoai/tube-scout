@@ -129,7 +129,7 @@ class TestSkipCountAccumulation:
                 "tube_scout.services.unified_ingest.extract_wav_16k_mono"
             ),
             patch(
-                "tube_scout.services.unified_ingest.transcribe_audio",
+                "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
                 return_value=asr_result,
             ),
             patch(
@@ -169,7 +169,7 @@ class TestSkipCountAccumulation:
                 "tube_scout.services.unified_ingest.extract_wav_16k_mono"
             ),
             patch(
-                "tube_scout.services.unified_ingest.transcribe_audio",
+                "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
                 return_value=asr_result,
             ),
             patch(
@@ -220,7 +220,7 @@ class TestSkipCountAccumulation:
                 "tube_scout.services.unified_ingest.extract_wav_16k_mono"
             ),
             patch(
-                "tube_scout.services.unified_ingest.transcribe_audio",
+                "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
                 return_value=asr_result,
             ),
             patch(

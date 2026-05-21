@@ -102,6 +102,38 @@ def nursing_transcripts(tmp_path: Path) -> Path:
     return tmp_path
 
 
+@pytest.fixture
+def stub_embed_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spec 020 F-3 cutover: route invoke_wrapper back to in-process build.
+
+    The post-spec-020 ``content embed`` shells out to the isolated
+    ``[embed]`` venv via ``isolated_venv.invoke_wrapper``. For these
+    contract tests we want the *contract output* (parquet on disk)
+    without paying the cost of spawning a real subprocess — so the
+    wrapper invocation is short-circuited to call
+    ``reuse_embed.build_embeddings`` in-process, which the per-test
+    ``_load_encoder`` monkeypatch already covers.
+    """
+    from tube_scout.services import isolated_venv, reuse_embed
+
+    def _fake_ensure(*, force_resync: bool = False) -> Path:
+        return Path("/tmp/embed-venv-fixture")
+
+    def _fake_invoke_wrapper(
+        *, venv_path: Path, module: str, stdin_json: str, timeout: float
+    ) -> dict[str, int]:
+        payload = json.loads(stdin_json)
+        return reuse_embed.build_embeddings(
+            transcripts_dir=Path(payload["transcripts_dir"]),
+            output_path=Path(payload["output_path"]),
+            model_name=payload["model_name"],
+            force=bool(payload.get("force", False)),
+        )
+
+    monkeypatch.setattr(isolated_venv, "ensure_embed_venv", _fake_ensure)
+    monkeypatch.setattr(isolated_venv, "invoke_wrapper", _fake_invoke_wrapper)
+
+
 def test_embed_command_is_registered() -> None:
     """``content embed --help`` exists and lists ``--department``.
 
@@ -124,6 +156,7 @@ def test_default_model_is_multilingual_e5_large() -> None:
 def test_embed_writes_parquet_with_contract_schema(
     nursing_transcripts: Path,
     monkeypatch: pytest.MonkeyPatch,
+    stub_embed_isolation: None,
 ) -> None:
     """3 transcripts in → 3-row parquet out, schema matches nc2_matcher."""
     from tube_scout.services import reuse_embed
@@ -168,6 +201,7 @@ def test_embed_writes_parquet_with_contract_schema(
 def test_embed_is_idempotent_without_force(
     nursing_transcripts: Path,
     monkeypatch: pytest.MonkeyPatch,
+    stub_embed_isolation: None,
 ) -> None:
     """Second invocation without ``--force`` does not rewrite the parquet."""
     from tube_scout.services import reuse_embed
@@ -206,6 +240,7 @@ def test_embed_is_idempotent_without_force(
 def test_embed_force_regenerates(
     nursing_transcripts: Path,
     monkeypatch: pytest.MonkeyPatch,
+    stub_embed_isolation: None,
 ) -> None:
     """``--force`` rewrites the parquet even if it already exists."""
     from tube_scout.services import reuse_embed
