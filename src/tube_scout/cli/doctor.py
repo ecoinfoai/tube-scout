@@ -71,19 +71,13 @@ def _check_nix_shell() -> _CheckResult:
     )
 
 
-def _check_faster_whisper() -> _CheckResult:
-    try:
-        import faster_whisper  # type: ignore[import-untyped]  # noqa: F401
-
-        ver = getattr(faster_whisper, "__version__", "unknown")
-        return _CheckResult("faster_whisper import", _PASS, f"v{ver}")
-    except ImportError as exc:
-        return _CheckResult(
-            "faster_whisper import",
-            _FAIL,
-            "ImportError — uv sync --extra asr",
-            str(exc),
-        )
+# Legacy in-process probes for ``faster_whisper`` and ``torch.cuda`` were
+# removed in spec 020 (F-3). They directed operators to ``uv sync
+# --extra asr`` / ``--extra ml-sentiment``, which would have re-injected
+# the heavy ML stack into the lean main venv and broken Consistency
+# Invariant §5. The authoritative replacements are ``ASR venv`` /
+# ``Embed venv`` / ``Main venv leak`` rows produced by
+# :func:`_check_isolated_venvs` and :func:`_check_main_venv_leak`.
 
 
 # F-12 followup (2026-05-17 audit v3 incident): the 4 shared libraries
@@ -214,31 +208,6 @@ def _check_nvidia_smi(*, verbose: bool = False) -> _CheckResult:
         except Exception as exc:
             return _CheckResult("nvidia-smi", _WARN, path, f"query failed: {exc}")
     return _CheckResult("nvidia-smi", _PASS, path)
-
-
-def _check_torch_cuda() -> _CheckResult:
-    try:
-        import torch  # type: ignore[import-untyped]
-
-        avail = torch.cuda.is_available()
-        count = torch.cuda.device_count() if avail else 0
-        if avail:
-            return _CheckResult(
-                "torch.cuda.is_available",
-                _PASS,
-                f"True — {count} device(s)",
-            )
-        return _CheckResult(
-            "torch.cuda.is_available",
-            _WARN,
-            "False — no CUDA device visible to torch",
-        )
-    except ImportError:
-        return _CheckResult(
-            "torch.cuda.is_available",
-            _WARN,
-            "torch not installed (uv sync --extra ml-sentiment or asr)",
-        )
 
 
 def _check_sqlite_version() -> _CheckResult:
@@ -390,13 +359,11 @@ def _run_checks(*, verbose: bool) -> list[_CheckResult]:
     return [
         _check_python(),
         _check_nix_shell(),
-        _check_faster_whisper(),
         _check_ld_library_path(),
         _check_which("fpcalc"),
         _check_which("ffmpeg"),
         _check_which("sqlite3"),
         _check_nvidia_smi(verbose=verbose),
-        _check_torch_cuda(),
         _check_sqlite_version(),
         *_check_isolated_venvs(),
         _check_main_venv_leak(),

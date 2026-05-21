@@ -7,8 +7,7 @@ main.app command registration.  All checks use mocking — no network/HF calls.
 from __future__ import annotations
 
 import os
-import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -53,29 +52,11 @@ def test_check_nix_shell_warn_when_absent() -> None:
 
 
 # ---------------------------------------------------------------------------
-# _check_faster_whisper
+# Legacy ``_check_faster_whisper`` + ``_check_torch_cuda`` were removed
+# in spec 020 F-3 (their remediation messages contradicted Consistency
+# Invariant §5). Coverage now lives in ``test_doctor_runtime_consistency``
+# for the spec 020 rows ``ASR venv`` / ``Embed venv`` / ``Main venv leak``.
 # ---------------------------------------------------------------------------
-
-def test_check_faster_whisper_pass_when_importable() -> None:
-    from tube_scout.cli.doctor import _PASS, _check_faster_whisper
-
-    fake_fw = MagicMock()
-    fake_fw.__version__ = "1.1.0"
-    with patch.dict(sys.modules, {"faster_whisper": fake_fw}):
-        r = _check_faster_whisper()
-
-    assert r.status == _PASS
-    assert "1.1.0" in r.detail
-
-
-def test_check_faster_whisper_fail_when_missing() -> None:
-    from tube_scout.cli.doctor import _FAIL, _check_faster_whisper
-
-    with patch.dict(sys.modules, {"faster_whisper": None}):
-        r = _check_faster_whisper()
-
-    assert r.status == _FAIL
-    assert "uv sync" in r.detail
 
 
 # ---------------------------------------------------------------------------
