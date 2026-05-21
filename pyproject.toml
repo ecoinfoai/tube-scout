@@ -7,7 +7,7 @@ name = "tube-scout"
 version = "0.6.0"
 description = "YouTube lecture video analytics CLI tool"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.12"
 license = "MIT"
 
 # ─── Core runtime dependencies ───
