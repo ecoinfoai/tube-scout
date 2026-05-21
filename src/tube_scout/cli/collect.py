@@ -2716,41 +2716,31 @@ def collect_ingest_command(
     from tube_scout.services.audit_writer import AuditWriter
     from tube_scout.services.unified_ingest import ingest_unified
 
-    # B-9: block collect if alias has a mismatch between registries (Fix T-17/T-18)
+    # Spec 020 F-1: ``departments.json`` is the single authoritative
+    # registry. The legacy ``channels.json`` cross-check used to live
+    # here (see commit history) but cannot coexist with the single-
+    # authority contract — verify alias presence in the spec 020
+    # registry directly and abort with an actionable error otherwise.
     try:
         from tube_scout.services.auth import load_registry
-        from tube_scout.web.repo.departments_repo import DepartmentsRepo
 
-        channels_reg = load_registry()
-        depts_reg = {d.alias: d for d in DepartmentsRepo().list_all()}
-        alias_in_channels = channel in channels_reg
-        alias_in_depts = channel in depts_reg
-        if alias_in_channels and alias_in_depts:
-            dept = depts_reg[channel]
-            ch_channel_id = channels_reg[channel].channel_id
-            dept_channel_id = (
-                os.environ.get(dept.channel_id_env) if dept.channel_id_env else None
-            )
-            if dept_channel_id and dept_channel_id != ch_channel_id:
-                console.print(
-                    f"[red]Error: alias '{channel}' mismatch between registries "
-                    f"(channels.json={ch_channel_id!r}, "
-                    f"departments.json env={dept_channel_id!r}). "
-                    f"Resolve the inconsistency before running ingest.[/red]"
-                )
-                raise typer.Exit(code=1)
-        elif not alias_in_channels and not alias_in_depts:
+        registry = load_registry()
+        if channel not in registry:
             console.print(
-                f"[red]Error: alias '{channel}' not registered in any registry. "
-                f"Run 'tube-scout admin list' to inspect.[/red]"
+                f"[red]Error: alias '{channel}' not registered. "
+                f"Run 'tube-scout admin add-department --alias {channel} ...' "
+                f"first, then 'tube-scout admin list' to verify.[/red]"
             )
             raise typer.Exit(code=1)
     except typer.Exit:
         raise
     except (FileNotFoundError, KeyError, ValueError) as exc:
-        # intentional-skip: registry load failure non-blocking (B-9 via service layer)
+        # Non-blocking: a malformed registry is the operator's hand to fix
+        # via ``tube-scout admin list``; surface it but let ingest attempt
+        # to proceed (downstream code will fail-fast if the alias really
+        # cannot be resolved).
         console.print(
-            f"[yellow]Warning: alias mismatch check skipped "
+            f"[yellow]Warning: alias check skipped "
             f"— registry load failed: {exc}[/yellow]"
         )
 
