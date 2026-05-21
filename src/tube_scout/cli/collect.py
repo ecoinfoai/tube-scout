@@ -638,7 +638,11 @@ def _collect_transcripts_asr(  # noqa: C901
     import datetime
     import sqlite3
 
-    from tube_scout.services.asr import PRESET_TABLE, transcribe_audio
+    # spec 020 F-3 / T055: route transcription through the isolated
+    # `[asr]` venv. The main process MUST NOT import faster-whisper or
+    # torch — `transcribe_via_isolated_venv` shells out to the wrapper
+    # subprocess and re-hydrates the JSON result as a TranscribeResult.
+    from tube_scout.services.asr import PRESET_TABLE, transcribe_via_isolated_venv
     from tube_scout.services.audit_writer import AuditWriter
     from tube_scout.services.text_normalizer import normalize_transcript_json
     from tube_scout.services.worker_pool import run_pool
@@ -735,15 +739,13 @@ def _collect_transcripts_asr(  # noqa: C901
             continue
 
         try:
-            result = transcribe_audio(
+            result = transcribe_via_isolated_venv(
                 wav_path,
                 model_size=resolved_model,
                 compute_type=resolved_compute,
                 device=resolved_device,
                 device_index=device_index,
                 language=language,
-                beam_size=beam_size,
-                vad_filter=vad_filter,
             )
         except Exception as exc:
             console.print(f"[yellow]asr fail[/yellow] {video_id}: {exc}")
@@ -2155,7 +2157,9 @@ def collect_process_audio_command(  # noqa: C901
     import signal
     import sqlite3
 
-    from tube_scout.services.asr import PRESET_TABLE, transcribe_audio
+    # spec 020 F-3 / T055: ASR runs in the isolated `[asr]` venv. Main
+    # process MUST NOT import faster-whisper / torch.
+    from tube_scout.services.asr import PRESET_TABLE, transcribe_via_isolated_venv
     from tube_scout.services.audio_extract import extract_wav_16k_mono
     from tube_scout.services.audio_fingerprint import extract_chromaprint_fingerprint
     from tube_scout.services.audit_writer import AuditWriter
@@ -2287,7 +2291,7 @@ def collect_process_audio_command(  # noqa: C901
                     import tempfile as _tempfile
 
                     try:
-                        asr_result = transcribe_audio(
+                        asr_result = transcribe_via_isolated_venv(
                             wav_path,
                             model_size=model_size,
                             compute_type=compute_type,

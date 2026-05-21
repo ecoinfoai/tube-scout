@@ -318,7 +318,13 @@ def content_embed_command(
         force: Re-encode and overwrite even when the existing parquet
             already covers every input transcript.
     """
-    from tube_scout.services import reuse_embed
+    # spec 020 F-3 / R-2: route the sentence-transformers payload through
+    # the isolated `[embed]` venv so the main process never imports torch.
+    # `reuse_embed.DEFAULT_MODEL` is read here (no heavy import — module
+    # body is stdlib only) so the CLI advertises the resolved model name.
+    import json as _json
+
+    from tube_scout.services import isolated_venv, reuse_embed
 
     model_name = model or reuse_embed.DEFAULT_MODEL
     data_root = Path(data_dir)
@@ -338,15 +344,25 @@ def content_embed_command(
         f"  model: {model_name}"
     )
 
+    embed_venv = isolated_venv.ensure_embed_venv()
+    stdin_json = _json.dumps({
+        "transcripts_dir": str(transcripts_dir),
+        "output_path": str(output_path),
+        "model_name": model_name,
+        "force": force,
+    })
     try:
-        report = reuse_embed.build_embeddings(
-            transcripts_dir=transcripts_dir,
-            output_path=output_path,
-            model_name=model_name,
-            force=force,
+        report = isolated_venv.invoke_wrapper(
+            venv_path=embed_venv,
+            module="tube_scout.services.embed_subprocess_wrapper",
+            stdin_json=stdin_json,
+            timeout=isolated_venv.DEFAULT_EMBED_TIMEOUT_SECONDS,
         )
-    except (FileNotFoundError, ValueError) as e:
+    except (ValueError, FileNotFoundError) as e:
         console.print(f"[red]Embedding build failed: {e}[/red]")
+        raise typer.Exit(code=2) from e
+    except (RuntimeError, TimeoutError) as e:
+        console.print(f"[red]Embedding wrapper system fault: {e}[/red]")
         raise typer.Exit(code=2) from e
 
     if report["skipped"]:

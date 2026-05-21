@@ -39,7 +39,7 @@ from tube_scout.models.content import (
     TranscriptStageResult,
     UnifiedIngestSummary,
 )
-from tube_scout.services.asr import TranscribeResult, transcribe_audio
+from tube_scout.services.asr import TranscribeResult, transcribe_via_isolated_venv
 from tube_scout.services.audio_extract import WavLifecycle, extract_wav_16k_mono
 from tube_scout.services.audio_fingerprint import extract_chromaprint_fingerprint
 from tube_scout.services.takeout_ingest import IngestResult, ingest_takeout
@@ -428,9 +428,13 @@ def _run_transcript_and_fingerprint(
                         },
                     )
                 else:
-                    # ASR (boundary B-2) + persist transcript JSON (FR-018A)
+                    # ASR (boundary B-2) + persist transcript JSON (FR-018A).
+                    # spec 020 F-3: routed via the isolated-venv wrapper so
+                    # faster-whisper / torch never load in the main process.
                     try:
-                        asr_result = transcribe_audio(wav_path, **_asr_kwargs)
+                        asr_result = transcribe_via_isolated_venv(
+                            wav_path, **_asr_kwargs
+                        )
                         if transcript_dir is not None:
                             _persist_transcript(
                                 transcript_dir, video_id, asr_result, ts
