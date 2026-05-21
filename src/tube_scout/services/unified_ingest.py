@@ -381,6 +381,10 @@ def _run_transcript_and_fingerprint(
                     },
                 )
                 progress.advance(task_id)
+                print(
+                    f"[{_idx}/{_total_videos}] {video_id} — skip (이미 처리)",
+                    flush=True,
+                )
                 continue
 
             with WavLifecycle(mp4_path, wav_dir, video_id) as wav_path:
