@@ -92,6 +92,11 @@ from tube_scout.cli.admin import admin_app  # noqa: E402
 
 app.add_typer(admin_app, name="admin")
 
+# spec 019 T047: register reuse subcommand group (department reuse detection).
+from tube_scout.cli.reuse import app as reuse_app  # noqa: E402
+
+app.add_typer(reuse_app, name="reuse")
+
 # Register collect subcommands
 collect_app.command(name="videos")(collect_videos_command)
 collect_app.command(name="retention")(collect_retention_command)

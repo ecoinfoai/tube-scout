@@ -116,4 +116,6 @@ class TestResolveLatestRaisesOnEmpty:
         latest.symlink_to(proj.resolve())
         with pytest.raises(UserFacingError) as exc_info:
             mgr.resolve_latest_strict()
-        assert "repair-latest" in exc_info.value.next_command
+        # Spec 020 F-2: ``repair-latest`` was a dead-pointer (never
+        # registered); ``admin status`` is the real inspection entry.
+        assert "admin status" in exc_info.value.next_command

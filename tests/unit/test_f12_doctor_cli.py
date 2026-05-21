@@ -7,8 +7,8 @@ main.app command registration.  All checks use mocking — no network/HF calls.
 from __future__ import annotations
 
 import os
-import sys
-from unittest.mock import MagicMock, patch
+import subprocess as _subprocess
+from unittest.mock import patch
 
 import pytest
 
@@ -53,29 +53,11 @@ def test_check_nix_shell_warn_when_absent() -> None:
 
 
 # ---------------------------------------------------------------------------
-# _check_faster_whisper
+# Legacy ``_check_faster_whisper`` + ``_check_torch_cuda`` were removed
+# in spec 020 F-3 (their remediation messages contradicted Consistency
+# Invariant §5). Coverage now lives in ``test_doctor_runtime_consistency``
+# for the spec 020 rows ``ASR venv`` / ``Embed venv`` / ``Main venv leak``.
 # ---------------------------------------------------------------------------
-
-def test_check_faster_whisper_pass_when_importable() -> None:
-    from tube_scout.cli.doctor import _PASS, _check_faster_whisper
-
-    fake_fw = MagicMock()
-    fake_fw.__version__ = "1.1.0"
-    with patch.dict(sys.modules, {"faster_whisper": fake_fw}):
-        r = _check_faster_whisper()
-
-    assert r.status == _PASS
-    assert "1.1.0" in r.detail
-
-
-def test_check_faster_whisper_fail_when_missing() -> None:
-    from tube_scout.cli.doctor import _FAIL, _check_faster_whisper
-
-    with patch.dict(sys.modules, {"faster_whisper": None}):
-        r = _check_faster_whisper()
-
-    assert r.status == _FAIL
-    assert "uv sync" in r.detail
 
 
 # ---------------------------------------------------------------------------
@@ -307,3 +289,197 @@ def test_doctor_registered_in_main_app() -> None:
     assert "doctor" in command_names, (
         f"F-12: 'doctor' must be in main.app; found: {command_names}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Spec 020 follow-up: functional GPU readiness probes inside isolated venvs.
+#
+# `_probe_embed_venv_gpu` / `_probe_asr_venv_gpu` subprocess-probe the
+# isolated venvs to confirm that GPU is not just installed but actually
+# usable. They MUST NOT import torch / ctranslate2 in the main process —
+# spec 020 F-3 forbids that leak.
+#
+# Probe stdout protocols:
+#   embed: "<is_available_bool> <device_count_int> <device_name...>"
+#   asr  : "<device_count_int> <compute_type> <compute_type> ..."
+# ---------------------------------------------------------------------------
+
+
+class _FakeSubprocess:
+    """Stand-in for the ``subprocess`` module that swaps only ``run``."""
+
+    def __init__(self, fake_run):
+        self._fake_run = fake_run
+
+    def run(self, *args, **kwargs):
+        return self._fake_run(*args, **kwargs)
+
+    def __getattr__(self, name: str):
+        return getattr(_subprocess, name)
+
+
+# --- Embed venv GPU probe ---------------------------------------------------
+
+
+def test_probe_embed_venv_gpu_pass_when_available(tmp_path, monkeypatch) -> None:
+    """PASS when torch.cuda.is_available is True and a device is named."""
+    from tube_scout.cli import doctor as doctor_mod
+    from tube_scout.cli.doctor import _PASS
+
+    embed_venv = tmp_path / "embed"
+    embed_venv.mkdir()
+    monkeypatch.setattr(
+        "tube_scout.services.isolated_venv.EMBED_VENV_PATH", embed_venv
+    )
+
+    def fake_run(cmd, **kwargs):
+        return _subprocess.CompletedProcess(
+            cmd, 0, stdout="True 1 NVIDIA A6000\n", stderr=""
+        )
+
+    monkeypatch.setattr(doctor_mod, "subprocess", _FakeSubprocess(fake_run))
+
+    r = doctor_mod._probe_embed_venv_gpu()
+    assert r.label == "Embed venv GPU"
+    assert r.status == _PASS, r
+    assert "NVIDIA A6000" in r.detail
+    assert "1 device" in r.detail
+
+
+def test_probe_embed_venv_gpu_warn_when_no_device(tmp_path, monkeypatch) -> None:
+    """WARN when torch reports is_available=False (CPU-only fallback)."""
+    from tube_scout.cli import doctor as doctor_mod
+    from tube_scout.cli.doctor import _WARN
+
+    embed_venv = tmp_path / "embed"
+    embed_venv.mkdir()
+    monkeypatch.setattr(
+        "tube_scout.services.isolated_venv.EMBED_VENV_PATH", embed_venv
+    )
+
+    def fake_run(cmd, **kwargs):
+        return _subprocess.CompletedProcess(cmd, 0, stdout="False 0 \n", stderr="")
+
+    monkeypatch.setattr(doctor_mod, "subprocess", _FakeSubprocess(fake_run))
+
+    r = doctor_mod._probe_embed_venv_gpu()
+    assert r.status == _WARN, r
+    assert "no CUDA device" in r.detail.lower() or "no cuda" in r.detail.lower()
+
+
+def test_probe_embed_venv_gpu_fail_on_import_error(tmp_path, monkeypatch) -> None:
+    """FAIL when the subprocess import raises (non-zero rc with stderr)."""
+    from tube_scout.cli import doctor as doctor_mod
+    from tube_scout.cli.doctor import _FAIL
+
+    embed_venv = tmp_path / "embed"
+    embed_venv.mkdir()
+    monkeypatch.setattr(
+        "tube_scout.services.isolated_venv.EMBED_VENV_PATH", embed_venv
+    )
+
+    def fake_run(cmd, **kwargs):
+        return _subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="ModuleNotFoundError: No module named 'torch'",
+        )
+
+    monkeypatch.setattr(doctor_mod, "subprocess", _FakeSubprocess(fake_run))
+
+    r = doctor_mod._probe_embed_venv_gpu()
+    assert r.status == _FAIL, r
+    # stderr forwarded so operator sees the actual import failure
+    assert "ModuleNotFoundError" in (r.detail + r.verbose_detail)
+
+
+def test_probe_embed_venv_gpu_fail_when_venv_absent(tmp_path, monkeypatch) -> None:
+    """FAIL when the embed venv directory does not exist."""
+    from tube_scout.cli import doctor as doctor_mod
+    from tube_scout.cli.doctor import _FAIL
+
+    absent = tmp_path / "no_embed"  # intentionally not created
+    monkeypatch.setattr(
+        "tube_scout.services.isolated_venv.EMBED_VENV_PATH", absent
+    )
+
+    r = doctor_mod._probe_embed_venv_gpu()
+    assert r.status == _FAIL, r
+    assert "--sync-isolated-venvs" in r.detail
+
+
+# --- ASR venv GPU probe -----------------------------------------------------
+
+
+def test_probe_asr_venv_gpu_pass_when_cuda_supported(tmp_path, monkeypatch) -> None:
+    """PASS when ctranslate2 reports device_count > 0."""
+    from tube_scout.cli import doctor as doctor_mod
+    from tube_scout.cli.doctor import _PASS
+
+    asr_venv = tmp_path / "asr"
+    asr_venv.mkdir()
+    monkeypatch.setattr(
+        "tube_scout.services.isolated_venv.ASR_VENV_PATH", asr_venv
+    )
+
+    def fake_run(cmd, **kwargs):
+        return _subprocess.CompletedProcess(
+            cmd, 0, stdout="1 int8 int8_float16 float16\n", stderr=""
+        )
+
+    monkeypatch.setattr(doctor_mod, "subprocess", _FakeSubprocess(fake_run))
+
+    r = doctor_mod._probe_asr_venv_gpu()
+    assert r.label == "ASR venv GPU"
+    assert r.status == _PASS, r
+    assert "CUDA device count = 1" in r.detail
+    # at least one of the compute types must appear in detail
+    assert "int8" in r.detail or "float16" in r.detail
+
+
+def test_probe_asr_venv_gpu_warn_when_cpu_only(tmp_path, monkeypatch) -> None:
+    """WARN when ctranslate2 reports device_count == 0."""
+    from tube_scout.cli import doctor as doctor_mod
+    from tube_scout.cli.doctor import _WARN
+
+    asr_venv = tmp_path / "asr"
+    asr_venv.mkdir()
+    monkeypatch.setattr(
+        "tube_scout.services.isolated_venv.ASR_VENV_PATH", asr_venv
+    )
+
+    def fake_run(cmd, **kwargs):
+        return _subprocess.CompletedProcess(cmd, 0, stdout="0 \n", stderr="")
+
+    monkeypatch.setattr(doctor_mod, "subprocess", _FakeSubprocess(fake_run))
+
+    r = doctor_mod._probe_asr_venv_gpu()
+    assert r.status == _WARN, r
+    assert "no CUDA" in r.detail.lower() or "cpu" in r.detail.lower()
+
+
+def test_probe_asr_venv_gpu_fail_on_import_error(tmp_path, monkeypatch) -> None:
+    """FAIL when ctranslate2 cannot be imported in the ASR venv."""
+    from tube_scout.cli import doctor as doctor_mod
+    from tube_scout.cli.doctor import _FAIL
+
+    asr_venv = tmp_path / "asr"
+    asr_venv.mkdir()
+    monkeypatch.setattr(
+        "tube_scout.services.isolated_venv.ASR_VENV_PATH", asr_venv
+    )
+
+    def fake_run(cmd, **kwargs):
+        return _subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="ModuleNotFoundError: No module named 'ctranslate2'",
+        )
+
+    monkeypatch.setattr(doctor_mod, "subprocess", _FakeSubprocess(fake_run))
+
+    r = doctor_mod._probe_asr_venv_gpu()
+    assert r.status == _FAIL, r
+    assert "ModuleNotFoundError" in (r.detail + r.verbose_detail)

@@ -1,0 +1,329 @@
+"""HTML + JSON sidecar renderer for spec 019 학과 풀 재사용 보고서 (T044).
+
+Loads the comparison results that the Rust worker has persisted into
+SQLite v5 and writes three artifacts under ``output_dir`` per the
+contract defined in:
+
+* ``specs/019-reuse-rust-worker/spec.md`` FR-022 (가독 보고서 + 기계
+  가독 사이드카, 임계치 통과 *전수* 사이드카에 포함).
+* ``specs/019-reuse-rust-worker/contracts/sqlite-schema.md`` §5.6
+  (top-N JOIN query against ``comparison_results`` + ``video_metadata``).
+* ``specs/019-reuse-rust-worker/research.md`` §8 (출력 디렉토리 컨벤션
+  — ``index.html`` / ``report-data.json`` / ``run-meta.json``).
+
+The module is intentionally read-only with respect to SQLite — it opens
+the database in URI mode with ``?mode=ro`` so a concurrent worker or
+operator session cannot be perturbed. The two JSON sidecars are written
+atomically (``tempfile`` + :func:`os.replace`) so a partial write never
+leaves a malformed file in place.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+_TEMPLATE_DIR: Path = (
+    Path(__file__).resolve().parent.parent
+    / "reporting"
+    / "templates"
+    / "reuse_department"
+)
+
+_INDEX_TEMPLATE_NAME: str = "index.html.j2"
+
+# Order matches ``sqlite-schema.md`` §5.6. The query is expressed as an
+# f-string with a single LIMIT toggle so ``top_n == 0`` can be honoured
+# (no LIMIT) without resorting to LIMIT -1 magic.
+_BASE_PAIR_QUERY: str = """
+SELECT
+    cr.video_a_id,
+    cr.video_b_id,
+    cr.confidence,
+    cr.tier2_evidence_score,
+    cr.span_info_json,
+    cr.tier1_cosine_score,
+    cr.tier1_fp_hamming,
+    va.title AS video_a_title,
+    vb.title AS video_b_title
+FROM comparison_results cr
+LEFT JOIN video_metadata va ON va.video_id = cr.video_a_id
+LEFT JOIN video_metadata vb ON vb.video_id = cr.video_b_id
+WHERE cr.run_id = ?
+  AND cr.confidence IS NOT NULL
+ORDER BY
+    CASE cr.confidence
+        WHEN 'high' THEN 1
+        WHEN 'medium' THEN 2
+        WHEN 'low' THEN 3
+        ELSE 4
+    END,
+    cr.tier2_evidence_score DESC
+"""
+
+_RUN_META_QUERY: str = """
+SELECT
+    run_id, department, mode, since_ts,
+    cosine_threshold, fp_distance_threshold,
+    started_at, ended_at, status, reason,
+    resumable, total_pairs_planned, total_pairs_completed,
+    excluded_videos_count, worker_exit_code
+FROM reuse_runs
+WHERE run_id = ?
+"""
+
+
+@dataclass(frozen=True)
+class ReportArtifacts:
+    """Absolute paths of the three artifacts written by :func:`generate_report`.
+
+    Attributes:
+        index_html: Path of the human-readable Jinja2-rendered report.
+        report_data_json: Path of the machine-readable JSON sidecar
+            (FR-022 전수 — all threshold-passing pairs).
+        run_meta_json: Path of the run metadata sidecar (run_id,
+            thresholds, status, reason, resumable, ...).
+    """
+
+    index_html: Path
+    report_data_json: Path
+    run_meta_json: Path
+
+
+def generate_report(
+    run_id: str,
+    output_dir: Path,
+    db_path: Path,
+    top_n: int = 50,
+) -> ReportArtifacts:
+    """Render the spec 019 학과 풀 재사용 보고서 trio.
+
+    Reads ``comparison_results`` + ``reuse_runs`` from the SQLite v5
+    database at ``db_path``, then writes three artifacts under
+    ``output_dir``:
+
+    * ``index.html`` — Jinja2-rendered human-readable report. The
+      pair table is capped at ``top_n`` rows when ``top_n > 0``; when
+      ``top_n == 0`` (cli-commands.md §1.1: "0 = 전수") the table
+      shows every threshold-passing pair.
+    * ``report-data.json`` — machine-readable JSON sidecar that
+      always contains the full set of threshold-passing pairs
+      regardless of ``top_n`` (FR-022 "기계 가독 부산물 ... 전수").
+    * ``run-meta.json`` — run metadata sidecar (run_id, department,
+      mode, thresholds, status, reason, resumable, ...).
+
+    Args:
+        run_id: UUID of the reuse run whose results should be rendered.
+        output_dir: Directory that will receive the three artifacts.
+            Must exist; the function does not create parents.
+        db_path: Path to the SQLite v5 database containing
+            ``reuse_runs`` and ``comparison_results``.
+        top_n: Maximum number of pair rows to include in
+            ``index.html``. ``0`` means "no cap" (전수). Negative
+            values are rejected at the boundary.
+
+    Returns:
+        :class:`ReportArtifacts` referencing the three resolved
+        absolute paths that were written.
+
+    Raises:
+        ValueError: ``top_n`` is negative.
+        FileNotFoundError: ``output_dir`` or ``db_path`` does not
+            exist on disk.
+        LookupError: No ``reuse_runs`` row matches ``run_id``.
+    """
+    if top_n < 0:
+        raise ValueError(
+            f"top_n must be >= 0 (0 means '전수'); got {top_n}"
+        )
+
+    output_dir = Path(output_dir)
+    db_path = Path(db_path)
+
+    if not output_dir.exists():
+        raise FileNotFoundError(
+            f"output_dir does not exist: {output_dir}"
+        )
+    if not db_path.exists():
+        raise FileNotFoundError(f"db_path does not exist: {db_path}")
+
+    all_pairs = _fetch_pairs(db_path, run_id, limit=None)
+    top_pairs = all_pairs if top_n == 0 else all_pairs[:top_n]
+    run_meta = _fetch_run_meta(db_path, run_id)
+
+    index_html_path = output_dir / "index.html"
+    report_data_path = output_dir / "report-data.json"
+    run_meta_path = output_dir / "run-meta.json"
+
+    _render_index_html(
+        index_html_path,
+        run_id=run_id,
+        run_meta=run_meta,
+        pair_rows=top_pairs,
+        pair_total=len(all_pairs),
+        top_n=top_n,
+    )
+
+    _atomic_write_json(
+        report_data_path,
+        {
+            "run_id": run_id,
+            "department": run_meta.get("department"),
+            "pair_total": len(all_pairs),
+            "pairs": all_pairs,
+        },
+    )
+
+    _atomic_write_json(run_meta_path, run_meta)
+
+    return ReportArtifacts(
+        index_html=index_html_path.resolve(),
+        report_data_json=report_data_path.resolve(),
+        run_meta_json=run_meta_path.resolve(),
+    )
+
+
+def _open_readonly(db_path: Path) -> sqlite3.Connection:
+    """Open ``db_path`` in read-only URI mode so the renderer never mutates state.
+
+    Args:
+        db_path: Filesystem path to the SQLite database.
+
+    Returns:
+        An :class:`sqlite3.Connection` configured with
+        ``Row`` factory for dict-like access by column name.
+    """
+    uri = f"file:{db_path}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _fetch_pairs(
+    db_path: Path, run_id: str, limit: int | None
+) -> list[dict[str, Any]]:
+    """Fetch threshold-passing pair rows for ``run_id``.
+
+    Args:
+        db_path: Path to the SQLite v5 database.
+        run_id: Run identifier used in the ``cr.run_id = ?`` filter.
+        limit: Optional ``LIMIT`` clause value. ``None`` means
+            unlimited (the JSON sidecar code path uses this).
+
+    Returns:
+        List of dictionaries — one per pair row — preserving the
+        ordering defined in ``sqlite-schema.md`` §5.6.
+    """
+    query = _BASE_PAIR_QUERY
+    params: tuple[Any, ...] = (run_id,)
+    if limit is not None:
+        query = f"{query}\nLIMIT ?"
+        params = (run_id, limit)
+
+    conn = _open_readonly(db_path)
+    try:
+        rows = conn.execute(query, params).fetchall()
+    finally:
+        conn.close()
+    return [dict(row) for row in rows]
+
+
+def _fetch_run_meta(db_path: Path, run_id: str) -> dict[str, Any]:
+    """Fetch the ``reuse_runs`` row keyed by ``run_id``.
+
+    Args:
+        db_path: Path to the SQLite v5 database.
+        run_id: Run identifier.
+
+    Returns:
+        Dictionary of the run's metadata columns.
+
+    Raises:
+        LookupError: No row matched ``run_id``.
+    """
+    conn = _open_readonly(db_path)
+    try:
+        row = conn.execute(_RUN_META_QUERY, (run_id,)).fetchone()
+    finally:
+        conn.close()
+
+    if row is None:
+        raise LookupError(
+            f"No reuse_runs row matched run_id={run_id!r}; "
+            "report cannot be rendered without a run record."
+        )
+    return dict(row)
+
+
+def _render_index_html(
+    path: Path,
+    *,
+    run_id: str,
+    run_meta: dict[str, Any],
+    pair_rows: list[dict[str, Any]],
+    pair_total: int,
+    top_n: int,
+) -> None:
+    """Render the index.html.j2 template into ``path``.
+
+    Args:
+        path: Destination filesystem path for the rendered HTML.
+        run_id: Run identifier (passed explicitly so the template can
+            reference it even when ``run_meta`` is sparse).
+        run_meta: ``reuse_runs`` row as a dict.
+        pair_rows: Pair rows to render in the table (already capped).
+        pair_total: Total threshold-passing pair count (for the
+            "표시 건수" caption — independent of ``pair_rows`` length).
+        top_n: Effective ``top_n`` argument (0 means "전수").
+    """
+    env = Environment(
+        loader=FileSystemLoader(str(_TEMPLATE_DIR)),
+        autoescape=select_autoescape(["html", "xml"]),
+    )
+    template = env.get_template(_INDEX_TEMPLATE_NAME)
+    html = template.render(
+        run_id=run_id,
+        department=run_meta.get("department", ""),
+        mode=run_meta.get("mode", ""),
+        status=run_meta.get("status", ""),
+        reason=run_meta.get("reason"),
+        resumable=run_meta.get("resumable", 0),
+        cosine_threshold=run_meta.get("cosine_threshold", ""),
+        fp_distance_threshold=run_meta.get("fp_distance_threshold", ""),
+        since_ts=run_meta.get("since_ts"),
+        started_at=run_meta.get("started_at", ""),
+        ended_at=run_meta.get("ended_at"),
+        total_pairs_completed=run_meta.get("total_pairs_completed", 0),
+        pair_rows=pair_rows,
+        pair_total=pair_total,
+        top_n=top_n,
+    )
+    path.write_text(html, encoding="utf-8")
+
+
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    """Write ``payload`` to ``path`` atomically via tmp + :func:`os.replace`.
+
+    Args:
+        path: Destination JSON file path.
+        payload: Any JSON-serialisable object.
+    """
+    parent = path.parent
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=str(parent),
+        prefix=path.name + ".",
+        suffix=".tmp",
+        delete=False,
+    ) as tmp:
+        json.dump(payload, tmp, ensure_ascii=False, indent=2, default=str)
+        tmp_path = Path(tmp.name)
+    os.replace(tmp_path, path)

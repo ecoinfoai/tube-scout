@@ -1,0 +1,36 @@
+[package]
+name = "tube-scout-reuse"
+version = "0.6.0"
+edition = "2021"
+
+[lib]
+name = "tube_scout_reuse"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tube-scout-worker"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+ctrlc = "3"
+ndarray = "0.17"
+rayon = "1"
+rusqlite = "0.39"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tube-scout-core = { path = "../tube-scout-core" }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+# Integration tests under `tests/checkpoint_resume.rs` (T060) need to
+# fabricate (a) a deterministic embeddings.parquet for N=64 synthetic
+# videos and (b) a v5-migrated SQLite file with a pre-registered
+# `reuse_runs` row. The arrow/parquet writer matches the loader's
+# expected `(video_id: Utf8, embedding: List<Float64>)` schema; rusqlite
+# is also already a direct dep but is restated here for clarity.
+arrow = "58"
+parquet = "58"
+tempfile = "3"

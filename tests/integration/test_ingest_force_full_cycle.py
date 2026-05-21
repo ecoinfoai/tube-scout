@@ -135,7 +135,7 @@ class TestForceFullCycle:
         with (
             patch("tube_scout.services.unified_ingest.extract_wav_16k_mono"),
             patch(
-                "tube_scout.services.unified_ingest.transcribe_audio",
+                "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
                 return_value=asr_result,
             ) as mock_asr,
             patch(
@@ -179,7 +179,7 @@ class TestForceFullCycle:
         with (
             patch("tube_scout.services.unified_ingest.extract_wav_16k_mono"),
             patch(
-                "tube_scout.services.unified_ingest.transcribe_audio",
+                "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
                 return_value=asr_result,
             ),
             patch(
@@ -224,7 +224,7 @@ class TestForceFullCycle:
         with (
             patch("tube_scout.services.unified_ingest.extract_wav_16k_mono"),
             patch(
-                "tube_scout.services.unified_ingest.transcribe_audio",
+                "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
                 return_value=asr_result,
             ),
             patch(
@@ -265,7 +265,7 @@ class TestForceFullCycle:
             patch("tube_scout.services.unified_ingest.ingest_takeout") as mock_takeout,
             patch("tube_scout.services.unified_ingest.extract_wav_16k_mono"),
             patch(
-                "tube_scout.services.unified_ingest.transcribe_audio",
+                "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
                 return_value=asr_result,
             ),
             patch(

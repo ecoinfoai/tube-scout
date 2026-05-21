@@ -39,7 +39,7 @@ from tube_scout.models.content import (
     TranscriptStageResult,
     UnifiedIngestSummary,
 )
-from tube_scout.services.asr import TranscribeResult, transcribe_audio
+from tube_scout.services.asr import TranscribeResult, transcribe_via_isolated_venv
 from tube_scout.services.audio_extract import WavLifecycle, extract_wav_16k_mono
 from tube_scout.services.audio_fingerprint import extract_chromaprint_fingerprint
 from tube_scout.services.takeout_ingest import IngestResult, ingest_takeout
@@ -325,7 +325,8 @@ def _run_transcript_and_fingerprint(
         disable=not sys.stdout.isatty(),
     ) as progress:
         task_id = progress.add_task("자막+지문 처리", total=len(mp4_video_id_map))
-        for mp4_path_str, video_id in mp4_video_id_map.items():
+        _total_videos = len(mp4_video_id_map)
+        for _idx, (mp4_path_str, video_id) in enumerate(mp4_video_id_map.items(), 1):
             # F-11: mark in-flight video for SIGINT handler
             _current_video_ref[:] = [video_id]
             mp4_path = Path(mp4_path_str)
@@ -335,6 +336,16 @@ def _run_transcript_and_fingerprint(
             progress.update(task_id, description=f"자막+지문: {video_id[:11]}")
             attempted_at = datetime.now(tz=UTC)
             ts = attempted_at.isoformat()
+            # spec 020 follow-up: piped-friendly progress line. The Rich
+            # ``Progress`` above is disabled when stdout is not a TTY
+            # (e.g. under ``tee``), so emit an unconditional one-liner
+            # that survives any redirection. flush=True ensures it
+            # appears even when the runtime buffers stdout aggressively.
+            _stage_start = time.perf_counter()
+            print(
+                f"[{_idx}/{_total_videos}] {video_id} — 시작",
+                flush=True,
+            )
 
             # T028: idempotency guard — check before any IO (FR-018C)
             guard: IdempotencyGuardResult | None = None
@@ -370,6 +381,10 @@ def _run_transcript_and_fingerprint(
                     },
                 )
                 progress.advance(task_id)
+                print(
+                    f"[{_idx}/{_total_videos}] {video_id} — skip (이미 처리)",
+                    flush=True,
+                )
                 continue
 
             with WavLifecycle(mp4_path, wav_dir, video_id) as wav_path:
@@ -428,9 +443,13 @@ def _run_transcript_and_fingerprint(
                         },
                     )
                 else:
-                    # ASR (boundary B-2) + persist transcript JSON (FR-018A)
+                    # ASR (boundary B-2) + persist transcript JSON (FR-018A).
+                    # spec 020 F-3: routed via the isolated-venv wrapper so
+                    # faster-whisper / torch never load in the main process.
                     try:
-                        asr_result = transcribe_audio(wav_path, **_asr_kwargs)
+                        asr_result = transcribe_via_isolated_venv(
+                            wav_path, **_asr_kwargs
+                        )
                         if transcript_dir is not None:
                             _persist_transcript(
                                 transcript_dir, video_id, asr_result, ts
@@ -535,6 +554,11 @@ def _run_transcript_and_fingerprint(
             for _k in _current_video_meta:
                 _current_video_meta[_k] = None
             progress.advance(task_id)
+            _stage_elapsed = time.perf_counter() - _stage_start
+            print(
+                f"[{_idx}/{_total_videos}] {video_id} — 완료 ({_stage_elapsed:.1f}s)",
+                flush=True,
+            )
 
     # F-11: restore original SIGINT handler
     signal.signal(signal.SIGINT, _prev_sigint)

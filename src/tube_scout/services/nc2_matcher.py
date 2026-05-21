@@ -445,7 +445,7 @@ def _generate_nc2_candidate_pairs(
     if emb_df is None:
         raise RuntimeError(
             f"embeddings.parquet not found at '{emb_path}'. "
-            f"Run 'tube-scout content fingerprint --project <project>' first."
+            f"Run `tube-scout content embed --department <alias>` first."
         )
 
     video_id_set = set(video_ids)

@@ -4,10 +4,10 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tube-scout"
-version = "0.6.0"
+version = "0.6.1"
 description = "YouTube lecture video analytics CLI tool"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.12"
 license = "MIT"
 
 # ─── Core runtime dependencies ───
@@ -74,6 +74,18 @@ ml = [
 pdf = [
     "weasyprint>=62.0",
 ]
+# ─── 격리 venv 운영 정책 (spec 020 F-3 / Clarifications Q4 / B-4) ───
+# [asr] 와 [embed] 는 둘 다 CUDA 런타임(ctranslate2 / torch)을 dlopen 하지만
+# 서로 다른 CUDA·cuDNN 메이저 라인을 요구할 수 있다. 한 venv 안에 동시에
+# 설치하면 ABI 충돌·LD_LIBRARY_PATH 경합으로 한쪽 import 가 silent 하게
+# 깨진다. 운영 표준은 다음과 같다:
+#   - 기본 개발 venv (`.venv/`) : ASR / embed 둘 다 미설치 (lean baseline).
+#   - ASR 워크로드          : `~/.cache/tube-scout/venvs/asr/` 에서
+#                             `uv sync --extra asr` 로 단독 격리.
+#   - Embed 워크로드        : `~/.cache/tube-scout/venvs/embed/` 에서
+#                             `uv sync --extra embed` 로 단독 격리.
+# `tube-scout doctor` 가 두 venv 의 dlopen 결과를 검증한다 (Phase 5 T044).
+#
 # `pip install tube-scout[asr]` — faster-whisper local ASR transcription.
 # Required ONLY when TranscriptService(source="asr") or the collect
 # transcripts --source asr subcommand is invoked (spec 013).
@@ -82,9 +94,21 @@ asr = [
     "faster-whisper>=1.0.0,<2.0.0",
     "ctranslate2>=4.7.0,<5.0.0",
 ]
+# `pip install tube-scout[embed]` — caption-to-embedding pipeline for
+# spec 011 / spec 019 reuse detection. Pulls sentence-transformers and
+# torch as a transitive dep. The default model is
+# `intfloat/multilingual-e5-large` (1024-dim, multilingual, pinned by
+# operator decision 2026-05-20 — see services.reuse_embed.DEFAULT_MODEL).
+# Heavy: torch wheel ~1 GB, model download ~2 GB on first encode().
+# Required ONLY when generating `02_analyze/reuse/embeddings.parquet`
+# via `tube-scout content embed`.
+embed = [
+    "sentence-transformers>=2.6.0,<3.0.0",
+    "torch>=2.2.0",
+]
 # Everything-and-the-kitchen-sink.
 all = [
-    "tube-scout[ml,pdf,asr]",
+    "tube-scout[ml,pdf,asr,embed]",
 ]
 # Test + lint toolchain.
 dev = [
@@ -125,12 +149,15 @@ asyncio_mode = "auto"
 norecursedirs = ["tests/manual"]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "perf: marks performance baseline tests (run explicitly with '-m perf')",
 ]
 # Default deselect — `slow`-marked tests (archive + ASR + faster-whisper)
 # are excluded from `uv run pytest` because they peak above the 10 GiB
-# RLIMIT_AS cap and take ~15-60 min each. Run explicitly with
-# `uv run pytest -m slow` or by passing a file/node id directly.
-addopts = ["-m", "not slow"]
+# RLIMIT_AS cap and take ~15-60 min each. `perf`-marked tests measure
+# wall-clock baselines on synthetic fixtures (spec 019 T076) and are
+# similarly opt-in. Run explicitly with `uv run pytest -m slow` /
+# `-m perf` or by passing a file/node id directly.
+addopts = ["-m", "not slow and not perf"]
 
 [tool.ruff]
 target-version = "py311"

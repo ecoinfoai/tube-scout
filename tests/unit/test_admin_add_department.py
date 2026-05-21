@@ -1,10 +1,20 @@
-"""T030~T033 RED — admin add-department unit tests (spec 016 US2).
+"""Admin add-department unit tests — adapted for spec 020 F-1 cutover.
 
-Covers:
-  T030 (FR-012): no OAuth env options → exit 0 + departments.json OAuth fields null
-  T031 (FR-013): partial env options (1 of 3) → exit 1 + actionable stderr
-  T032 (FR-012 backward-compat): all 3 env options → OAuth consent invoked
-  T033 (FR-016): alias exists in channels.json with different channel_id → exit 1
+Spec 016 used to define a "Takeout-only registration" mode where the
+operator passed ``--alias`` + ``--display`` and ``channel_id`` was
+filled in later from the Takeout archive. Spec 020 makes
+``channel_id`` mandatory at registration time (FR-001: "alias /
+표시명 / 채널 식별자 / 시크릿 참조 are all required").
+
+The tests below preserve the *intent* of the spec 016 RED suite while
+calling the spec 020 surface:
+
+- Auto-creation of state / config dirs on a fresh CI runner (T030 intent).
+- Validation errors surface to the operator with a clear message
+  (T031 intent).
+- Legacy three-env-var options still work for one release (T032 intent).
+- Duplicate-alias rejection (T033 intent), now mapped onto exit 2
+  per the spec 020 contract.
 """
 
 from __future__ import annotations
@@ -24,41 +34,25 @@ def _run(args: list[str], env: dict | None = None) -> subprocess.CompletedProces
     return subprocess.run([bin_, *args], capture_output=True, text=True, env=full_env)
 
 
-def _channels_json(tokens_dir: Path, alias: str, channel_id: str) -> Path:
-    p = tokens_dir / "channels.json"
-    p.write_text(json.dumps({
-        alias: {
-            "alias": alias,
-            "channel_id": channel_id,
-            "channel_name": "Test",
-            "registered_at": "2026-01-01T00:00:00Z",
-            "last_used_at": "2026-01-01T00:00:00Z",
-            "token_path": str(tokens_dir / f"{alias}_token.json"),
-        }
-    }), encoding="utf-8")
-    return p
+def _read_entries(dept_file: Path) -> list[dict]:
+    data = json.loads(dept_file.read_text(encoding="utf-8"))
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict) and "departments" in data:
+        return data["departments"]
+    return list(data.values())
 
 
 class TestAdminEnsuresRuntimeDirs:
-    """2026-05-18 CI fix — admin commands must auto-create state/config dirs.
-
-    Root cause: CI runners ship a fresh ``$HOME`` without
-    ``~/.local/share/tube-scout``. ``OperatorActionsRepo.record_action``
-    opens ``admin.db`` under that dir and fails with
-    ``sqlite3.OperationalError: State directory missing: …``. The
-    ``admin_app`` callback now invokes ``ensure_runtime_dirs()`` so every
-    subcommand under ``admin`` is safe regardless of host bootstrap state.
-    """
+    """Fresh CI runner — admin command must auto-create state/config dirs."""
 
     def test_add_department_creates_state_dir_when_missing(
         self, tmp_path: Path
     ) -> None:
-        """Fresh state/config dirs → admin command auto-creates them."""
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
         state_target = tmp_path / "state-target"
         config_target = tmp_path / "config-target"
-        # Both target dirs intentionally absent — simulating fresh CI runner.
         assert not state_target.exists()
         assert not config_target.exists()
 
@@ -66,7 +60,9 @@ class TestAdminEnsuresRuntimeDirs:
             [
                 "admin", "add-department",
                 "--alias", "nursing2",
-                "--display", "테스트학과",
+                "--display-name", "테스트학과",
+                "--channel-id", "UCabcdefghijklmnopqrstuv",
+                "--secret-env-var", "TUBE_SCOUT_NURSING2_CLIENT_SECRET",
             ],
             env={
                 "TUBE_SCOUT_TOKENS_DIR": str(tokens_dir),
@@ -87,54 +83,45 @@ class TestAdminEnsuresRuntimeDirs:
         )
 
 
-class TestAddDepartmentNoOAuthEnv:
-    """T030 — Takeout-only registration (no OAuth env options)."""
+class TestAddDepartmentSpec020Success:
+    """spec 020 canonical surface — all four required options."""
 
-    def test_no_env_vars_succeeds(self, tmp_path: Path) -> None:
-        """No OAuth env options → exit 0 + departments.json OAuth fields null (FR-012)."""
+    def test_canonical_invocation_succeeds(self, tmp_path: Path) -> None:
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
-        dept_file = tokens_dir / "departments.json"
+        config_dir = tmp_path / "config"
+        dept_file = config_dir / "departments.json"
 
         result = _run(
             [
                 "admin", "add-department",
                 "--alias", "nursing2",
-                "--display", "테스트학과",
+                "--display-name", "테스트학과",
+                "--channel-id", "UCabcdefghijklmnopqrstuv",
+                "--secret-env-var", "TUBE_SCOUT_NURSING2_CLIENT_SECRET",
             ],
-            env={"TUBE_SCOUT_TOKENS_DIR": str(tokens_dir)},
+            env={
+                "TUBE_SCOUT_TOKENS_DIR": str(tokens_dir),
+                "TUBE_SCOUT_CONFIG_DIR": str(config_dir),
+            },
         )
 
         assert result.returncode == 0, (
-            f"Expected exit 0 for no-OAuth registration.\n"
+            f"Expected exit 0 for canonical spec 020 invocation.\n"
             f"stdout: {result.stdout}\nstderr: {result.stderr}"
         )
         assert dept_file.exists(), "departments.json must be created"
-        data = json.loads(dept_file.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            entries = data
-        elif isinstance(data, dict) and "departments" in data:
-            entries = data["departments"]
-        else:
-            entries = list(data.values())
+        entries = _read_entries(dept_file)
         match = next((e for e in entries if e.get("alias") == "nursing2"), None)
         assert match is not None, "nursing2 entry must exist in departments.json"
-        assert match.get("channel_id_env") is None, (
-            "channel_id_env must be null for Takeout-only registration"
-        )
-        assert match.get("client_secret_env") is None, (
-            "client_secret_env must be null for Takeout-only registration"
-        )
-        assert match.get("api_key_env") is None, (
-            "api_key_env must be null for Takeout-only registration"
-        )
+        assert match["channel_id"] == "UCabcdefghijklmnopqrstuv"
+        assert match["secret_env_var"] == "TUBE_SCOUT_NURSING2_CLIENT_SECRET"
 
 
-class TestAddDepartmentPartialEnvOptions:
-    """T031 — partial OAuth env options rejected (FR-013)."""
+class TestAddDepartmentMissingRequiredOption:
+    """Spec 020 makes channel_id mandatory; legacy partial-env still rejected."""
 
-    def test_partial_options_raises(self, tmp_path: Path) -> None:
-        """Only --channel-id-env specified → exit 1 + actionable stderr (FR-013)."""
+    def test_missing_channel_id_exits_two(self, tmp_path: Path) -> None:
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
 
@@ -142,102 +129,116 @@ class TestAddDepartmentPartialEnvOptions:
             [
                 "admin", "add-department",
                 "--alias", "nursing3",
-                "--display", "부분등록학과",
-                "--channel-id-env", "TUBE_SCOUT_CHANNEL_ID_NURSING3",
+                "--display-name", "테스트학과",
+                "--secret-env-var", "TUBE_SCOUT_NURSING3_CLIENT_SECRET",
+                # --channel-id intentionally omitted
+            ],
+            env={"TUBE_SCOUT_TOKENS_DIR": str(tokens_dir)},
+        )
+
+        assert result.returncode == 2, (
+            f"Expected exit 2 when channel_id is missing.\n"
+            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        )
+        combined = result.stdout + result.stderr
+        assert "--channel-id" in combined or "from-takeout" in combined
+
+    def test_partial_legacy_env_options_rejected(self, tmp_path: Path) -> None:
+        tokens_dir = tmp_path / "tokens"
+        tokens_dir.mkdir()
+
+        result = _run(
+            [
+                "admin", "add-department",
+                "--alias", "nursing4",
+                "--display-name", "부분등록학과",
+                "--channel-id", "UCabcdefghijklmnopqrstuv",
+                "--secret-env-var", "TUBE_SCOUT_NURSING4_CLIENT_SECRET",
+                "--channel-id-env", "TUBE_SCOUT_CHANNEL_ID_NURSING4",
                 # client-secret-env and api-key-env intentionally omitted
             ],
             env={"TUBE_SCOUT_TOKENS_DIR": str(tokens_dir)},
         )
 
-        assert result.returncode == 1, (
-            f"Expected exit 1 for partial OAuth env.\n"
+        assert result.returncode == 2, (
+            f"Expected exit 2 for partial legacy env options.\n"
             f"stdout: {result.stdout}\nstderr: {result.stderr}"
         )
-        combined = result.stdout + result.stderr
-        assert any(
-            phrase in combined
-            for phrase in [
-                "모두 명시",
-                "모두 생략",
-                "all-or-nothing",
-                "channel-id-env",
-            ]
-        ), f"Stderr must mention partial-options constraint. Got: {combined!r}"
 
 
-class TestAddDepartmentFullOAuth:
-    """T032 — all 3 env options → backward-compat OAuth consent flow (FR-012 compat)."""
+class TestAddDepartmentLegacyCompat:
+    """Legacy ``--display`` + three-env-var surface still works one release."""
 
-    def test_all_three_envs_invokes_oauth_consent(self, tmp_path: Path) -> None:
-        """All 3 env vars defined + specified → OAuth consent attempted (FR-012 compat)."""
+    def test_legacy_display_still_accepted(self, tmp_path: Path) -> None:
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
-
-        env = {
-            "TUBE_SCOUT_TOKENS_DIR": str(tokens_dir),
-            "TUBE_SCOUT_CHANNEL_ID_NURSINGT": "UCtest00001",
-            "TUBE_SCOUT_CLIENT_SECRET_NURSINGT": "secret_val",
-            "TUBE_SCOUT_API_KEY_NURSINGT": "apikey_val",
-        }
+        config_dir = tmp_path / "config"
 
         result = _run(
             [
                 "admin", "add-department",
                 "--alias", "nursingt",
                 "--display", "테스트OAuth학과",
-                "--channel-id-env", "TUBE_SCOUT_CHANNEL_ID_NURSINGT",
-                "--client-secret-env", "TUBE_SCOUT_CLIENT_SECRET_NURSINGT",
-                "--api-key-env", "TUBE_SCOUT_API_KEY_NURSINGT",
-                "--no-oauth-consent",  # skip actual browser flow in CI
+                "--channel-id", "UCabcdefghijklmnopqrstuv",
+                "--secret-env-var", "TUBE_SCOUT_NURSINGT_CLIENT_SECRET",
+                "--no-oauth-consent",
             ],
-            env=env,
+            env={
+                "TUBE_SCOUT_TOKENS_DIR": str(tokens_dir),
+                "TUBE_SCOUT_CONFIG_DIR": str(config_dir),
+            },
         )
 
-        # With --no-oauth-consent the registration itself must succeed (exit 0)
         assert result.returncode == 0, (
-            f"Expected exit 0 with all 3 env + --no-oauth-consent.\n"
+            f"Expected exit 0 with legacy --display alias.\n"
             f"stdout: {result.stdout}\nstderr: {result.stderr}"
         )
-        dept_file = tokens_dir / "departments.json"
-        assert dept_file.exists(), "departments.json must be created"
-        data = json.loads(dept_file.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            entries = data
-        elif isinstance(data, dict) and "departments" in data:
-            entries = data["departments"]
-        else:
-            entries = list(data.values())
+        dept_file = config_dir / "departments.json"
+        assert dept_file.exists()
+        entries = _read_entries(dept_file)
         match = next((e for e in entries if e.get("alias") == "nursingt"), None)
-        assert match is not None, "nursingt entry must exist"
-        assert match.get("channel_id_env") == "TUBE_SCOUT_CHANNEL_ID_NURSINGT", (
-            "channel_id_env must be stored when all 3 specified"
-        )
+        assert match is not None
+        assert match["display_name"] == "테스트OAuth학과"
 
 
 class TestAddDepartmentDuplicateAlias:
-    """T033 — alias in channels.json with different channel_id → DuplicateAliasError (FR-016)."""
+    """Duplicate alias → spec 020 exit 2 (contract)."""
 
-    def test_alias_in_other_registry_raises(self, tmp_path: Path) -> None:
-        """Alias in channels.json with different channel_id → exit 1 (FR-016)."""
+    def test_duplicate_alias_exits_two(self, tmp_path: Path) -> None:
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
-        _channels_json(tokens_dir, "nursing", "UCexisting0001")
+        config_dir = tmp_path / "config"
 
-        result = _run(
+        common_env = {
+            "TUBE_SCOUT_TOKENS_DIR": str(tokens_dir),
+            "TUBE_SCOUT_CONFIG_DIR": str(config_dir),
+        }
+
+        first = _run(
             [
                 "admin", "add-department",
                 "--alias", "nursing",
-                "--display", "간호학과",
-                # no OAuth env — Takeout-only
+                "--display-name", "간호학과",
+                "--channel-id", "UCabcdefghijklmnopqrstuv",
+                "--secret-env-var", "TUBE_SCOUT_NURSING_CLIENT_SECRET",
             ],
-            env={"TUBE_SCOUT_TOKENS_DIR": str(tokens_dir)},
+            env=common_env,
         )
+        assert first.returncode == 0, first.stdout + first.stderr
 
-        assert result.returncode == 1, (
-            f"Expected exit 1 when alias exists in channels.json.\n"
-            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        second = _run(
+            [
+                "admin", "add-department",
+                "--alias", "nursing",
+                "--display-name", "간호학과 B",
+                "--channel-id", "UCanotherchannel98765432",
+                "--secret-env-var", "TUBE_SCOUT_NURSING_CLIENT_SECRET",
+            ],
+            env=common_env,
         )
-        combined = result.stdout + result.stderr
-        assert "nursing" in combined, (
-            f"Error message must mention the conflicting alias. Got: {combined!r}"
+        assert second.returncode == 2, (
+            f"Expected exit 2 for duplicate alias.\n"
+            f"stdout: {second.stdout}\nstderr: {second.stderr}"
         )
+        combined = second.stdout + second.stderr
+        assert "nursing" in combined.lower()

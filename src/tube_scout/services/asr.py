@@ -523,6 +523,87 @@ def detect_quality_flags(
     )
 
 
+def transcribe_via_isolated_venv(
+    wav_path: Path,
+    *,
+    model_size: ModelSize = "large-v3",
+    compute_type: ComputeType = "int8_float16",
+    device: Device = "cuda",
+    device_index: int = 0,
+    language: str = "ko",
+    beam_size: int = 5,
+    vad_filter: bool = True,
+) -> TranscribeResult:
+    """Transcribe a WAV via the isolated ASR venv subprocess.
+
+    Spec 020 F-3 / R-2 boundary entry: the main process MUST NOT
+    import faster-whisper. This helper packages the parameters into a
+    one-line JSON stdin payload, invokes
+    ``tube_scout.services.asr_subprocess_wrapper`` inside
+    ``~/.cache/tube-scout/venvs/asr/`` via
+    :func:`isolated_venv.invoke_wrapper`, and re-hydrates the wrapper's
+    JSON result into a :class:`TranscribeResult` so callers stay
+    unaware of the subprocess boundary.
+
+    Args:
+        wav_path: 16 kHz mono PCM WAV path (must exist).
+        model_size: Whisper model size.
+        compute_type: Quantization type.
+        device: ``"cuda"`` or ``"cpu"``.
+        device_index: GPU device index. Forwarded via the stdin JSON
+            payload AND used to set ``CUDA_VISIBLE_DEVICES`` inside
+            the wrapper before the lazy ``faster_whisper`` import, so
+            the value actually selects the device.
+        language: Forced transcription language.
+        beam_size: Beam search width forwarded to
+            :func:`transcribe_audio`.
+        vad_filter: Enable silero-VAD filtering (FR-017 default
+            ``True``).
+
+    Returns:
+        Same shape as :func:`transcribe_audio`.
+
+    Raises:
+        FileNotFoundError: ``wav_path`` does not exist.
+        ValueError: Wrapper reported user fault (exit 1).
+        RuntimeError: Wrapper reported system fault (exit 2).
+        TimeoutError: Wrapper did not return within the default ASR
+            timeout (:data:`isolated_venv.DEFAULT_ASR_TIMEOUT_SECONDS`).
+    """
+    import json as _json  # noqa: PLC0415
+
+    from tube_scout.services import isolated_venv  # noqa: PLC0415
+
+    if not wav_path.exists():
+        raise FileNotFoundError(f"WAV file not found: {wav_path}")
+
+    asr_venv = isolated_venv.ensure_asr_venv()
+    payload = _json.dumps({
+        "video_id": wav_path.stem,
+        "audio_path": str(wav_path),
+        "language": language,
+        "model": str(model_size),
+        "device": str(device),
+        "device_index": int(device_index),
+        "compute_type": str(compute_type),
+        "beam_size": int(beam_size),
+        "vad_filter": bool(vad_filter),
+    })
+    result = isolated_venv.invoke_wrapper(
+        venv_path=asr_venv,
+        module="tube_scout.services.asr_subprocess_wrapper",
+        stdin_json=payload,
+        timeout=isolated_venv.DEFAULT_ASR_TIMEOUT_SECONDS,
+    )
+    return TranscribeResult(
+        segments=result["segments"],
+        language_detected=result["language_detected"],
+        duration=result["duration"],
+        asr_quality_flags=AsrQualityFlags(**result["asr_quality_flags"]),
+        caption_source_detail=result["caption_source_detail"],
+    )
+
+
 def transcribe_audio(
     wav_path: Path,
     *,

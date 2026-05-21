@@ -1,0 +1,698 @@
+"""Typer subcommand: ``tube-scout reuse <action>`` (spec 019, T046).
+
+The CLI surface is the *boundary* between the operator and the rest of
+the spec 019 stack — every argument is validated here before the
+orchestrator (which in turn spawns the Rust worker) gets a chance to
+fault.
+
+References:
+    specs/019-reuse-rust-worker/contracts/cli-commands.md §1.1 (analyze
+    command), §2 (boundary validation table), §3 (audit emission),
+    §4 (English operator messages).
+    specs/019-reuse-rust-worker/quickstart.md §0 step 5 (v5 auto-
+    migration).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from pydantic import ValidationError
+
+import tube_scout
+from tube_scout.models.reuse import AnalysisInput
+from tube_scout.services import reuse_orchestrator, reuse_report
+from tube_scout.services.reuse_lock import ConcurrentRunError
+from tube_scout.storage import reuse_db
+
+__all__ = ["analyze", "app", "rebuild", "status"]
+
+app = typer.Typer(
+    name="reuse",
+    help="Department-scope reuse detection (spec 019).",
+    no_args_is_help=True,
+)
+
+
+# Accepts ``YYYY-MM-DD`` or ``YYYY-MM-DDTHH:MM:SS`` per cli-commands.md §2.
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2})?$")
+
+
+def _error(message: str) -> typer.Exit:
+    """Emit ``message`` to stderr and return a ``typer.Exit(2)`` to raise.
+
+    Args:
+        message: English operator-facing message (cli-commands.md §4).
+
+    Returns:
+        A :class:`typer.Exit` instance with exit code ``2`` that the
+        caller is expected to raise immediately.
+    """
+    typer.echo(message, err=True)
+    return typer.Exit(code=2)
+
+
+def _validate_since(since: str | None) -> None:
+    """Validate ``--since`` against ISO-8601 ``YYYY-MM-DD[THH:MM:SS]``.
+
+    Args:
+        since: Raw operator-supplied value or ``None``.
+
+    Raises:
+        typer.Exit: With exit code 2 if the value cannot be parsed.
+    """
+    if since is None:
+        return
+    if not _ISO_DATE_RE.match(since):
+        raise _error(
+            f"--since must be ISO-8601 (YYYY-MM-DD[THH:MM:SS]); got {since!r}"
+        )
+
+
+def _resolve_paths(
+    data_dir: Path,
+    department: str,
+) -> tuple[Path, Path, Path]:
+    """Resolve department, SQLite, and embeddings parquet paths.
+
+    Args:
+        data_dir: Root data directory (defaults to ``./data``).
+        department: Department alias (subdirectory name under ``data/``).
+
+    Returns:
+        Tuple ``(dept_dir, db_path, embeddings_path)``.
+
+    Raises:
+        typer.Exit: With exit code 2 if any of the three required paths
+            are missing on disk (cli-commands.md §2).
+    """
+    dept_dir = data_dir / department
+    if not dept_dir.is_dir():
+        raise _error(f"Department '{department}' not found under data/")
+
+    # Spec 020 Clarifications Q3 + FR-012/FR-013: spec 013/017 의 적재
+    # 경로 ``02_analyze/content/content_reuse.db`` 가 한 권위 경로.
+    # 디렉토리 의미 계층상 *재사용 탐지는 콘텐츠 분석의 한 분과* 이므로
+    # ``content/`` 우산 아래가 자연. 임베딩 parquet 는 spec 011 baseline
+    # (commit 8c267fa) 의 ``02_analyze/reuse/embeddings.parquet`` 그대로.
+    db_path = dept_dir / "02_analyze" / "content" / "content_reuse.db"
+    if not db_path.exists():
+        raise _error(
+            f"SQLite database not found at {db_path}; "
+            f"run `tube-scout collect ingest --department {department}` first."
+        )
+
+    embeddings_path = dept_dir / "02_analyze" / "reuse" / "embeddings.parquet"
+    if not embeddings_path.exists():
+        raise _error(
+            f"Embedding Parquet not found at {embeddings_path}; "
+            f"run `tube-scout content embed --department {department}` first."
+        )
+
+    return dept_dir, db_path, embeddings_path
+
+
+def _resolve_repo_root() -> Path:
+    """Best-effort repo-root resolution for worker binary discovery.
+
+    The orchestrator searches under ``<repo_root>/rust/target/...`` for
+    the worker binary. When the user's cwd is inside a Typer test
+    fixture (``mp.chdir(tmp_path)``) ``Path.cwd()`` no longer points at
+    the project tree, so we anchor the search at the tube-scout package
+    location instead.
+
+    Returns:
+        The directory containing ``rust/`` for an editable install of
+        tube-scout, or :func:`Path.cwd` as a last resort.
+    """
+    env_override = os.environ.get("TUBE_SCOUT_REPO_ROOT")
+    if env_override:
+        candidate = Path(env_override)
+        if (candidate / "rust").exists():
+            return candidate
+    pkg_path = Path(tube_scout.__file__).resolve()
+    for parent in pkg_path.parents:
+        if (parent / "rust" / "target").exists():
+            return parent
+    return Path.cwd()
+
+
+def _default_output_dir(department: str) -> Path:
+    """Build the default per-job output directory.
+
+    research §8 mandates ``projects/<auto-job-id>/reuse-department/
+    <alias>/`` so each invocation lands in a fresh, time-stamped folder.
+
+    Args:
+        department: Department alias for the per-job leaf segment.
+
+    Returns:
+        Resolved :class:`pathlib.Path` under ``projects/``.
+    """
+    job_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+    return Path("projects") / job_id / "reuse-department" / department
+
+
+def _validate_output_dir(output_dir: Path) -> None:
+    """Validate ``--output-dir``: parent must exist and be writable.
+
+    Args:
+        output_dir: Directory where the report artifacts will land.
+
+    Raises:
+        typer.Exit: With exit code 2 if the parent is missing or read-
+            only on the filesystem.
+    """
+    parent = output_dir.parent
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise _error(
+            f"--output-dir parent is not creatable: {parent} ({exc})"
+        ) from None
+
+
+@app.command("analyze")
+def analyze(
+    department: Annotated[
+        str,
+        typer.Option("--department", help="Department alias (data/<alias>/)."),
+    ],
+    since: Annotated[
+        str | None,
+        typer.Option(
+            "--since",
+            help=(
+                "ISO-8601 boundary (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS). "
+                "Videos ingested at or after this timestamp are treated "
+                "as 'new' for incremental mode; supplying this flag "
+                "activates incremental mode (FR-006). Omit for full nC2."
+            ),
+        ),
+    ] = None,
+    cosine_threshold: Annotated[
+        float,
+        typer.Option(
+            "--cosine-threshold",
+            help="Tier 1 cosine threshold in [0.0, 1.0]. Default 0.55.",
+        ),
+    ] = 0.55,
+    fp_distance_threshold: Annotated[
+        int,
+        typer.Option(
+            "--fp-distance-threshold",
+            help="Tier 1 chromaprint hamming threshold, >= 0. Default 50.",
+        ),
+    ] = 50,
+    top_n: Annotated[
+        int,
+        typer.Option(
+            "--top-n",
+            help="Top-N pairs shown in HTML report; 0 = unbounded. Default 50.",
+        ),
+    ] = 50,
+    no_new_pair_nc2: Annotated[
+        bool,
+        typer.Option(
+            "--no-new-pair-nc2",
+            help=(
+                "Skip new-vs-new pair comparisons in incremental mode. "
+                "By default the incremental sub-pass evaluates both "
+                "K*(N-K) new-vs-existing pairs AND K*(K-1)/2 new-vs-new "
+                "pairs (FR-007); this flag suppresses the latter."
+            ),
+        ),
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Bypass the idempotency guard and start a fresh run.",
+        ),
+    ] = False,
+    output_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--output-dir",
+            help="Report output directory; default projects/<job-id>/...",
+        ),
+    ] = None,
+    data_dir: Annotated[
+        Path,
+        typer.Option(
+            "--data-dir",
+            help="Root data directory (default ./data).",
+        ),
+    ] = Path("./data"),
+    threads: Annotated[
+        int | None,
+        typer.Option(
+            "--threads",
+            help=(
+                "Rayon worker thread count override (FR-019). When "
+                "omitted the worker selects its own default based on "
+                "os.cpu_count()."
+            ),
+        ),
+    ] = None,
+    verbose: Annotated[
+        bool,
+        typer.Option("-v", "--verbose", help="Increase stderr log verbosity."),
+    ] = False,
+) -> None:
+    """Run department-scope reuse analysis (cli-commands.md §1.1).
+
+    Boundary validation runs first (cli-commands.md §2). On a clean
+    validation pass the orchestrator spawns the Rust worker, streams
+    progress, and returns a :class:`~tube_scout.services.reuse_orchestrator.RunOutcome`.
+    The CLI then renders the HTML + JSON report when the run succeeded
+    and prints the one-line summary defined in cli-commands.md §1.1.
+
+    Exit codes follow cli-commands.md §1.1: ``0`` success, ``1`` general
+    failure, ``2`` user/boundary error, ``3`` concurrent-run rejection,
+    ``4`` input-incomplete (resumable=0), ``10`` worker terminated
+    (resumable=1).
+    """
+    # ── Boundary validation (cli-commands.md §2) ─────────────────────
+    if not (0.0 <= cosine_threshold <= 1.0):
+        raise _error(
+            f"--cosine-threshold must be in [0.0, 1.0]; got {cosine_threshold}"
+        )
+    if fp_distance_threshold < 0:
+        raise _error(
+            f"--fp-distance-threshold must be >= 0; got {fp_distance_threshold}"
+        )
+    if top_n < 0:
+        raise _error(f"--top-n must be >= 0 (0 = unbounded); got {top_n}")
+    _validate_since(since)
+
+    dept_dir, db_path, embeddings_path = _resolve_paths(data_dir, department)
+
+    resolved_output_dir = (
+        Path(output_dir) if output_dir is not None else _default_output_dir(department)
+    )
+    _validate_output_dir(resolved_output_dir)
+
+    # ── Build the validated analysis input ───────────────────────────
+    mode = "incremental" if since is not None else "full"
+    try:
+        analysis_input = AnalysisInput(
+            department=department,
+            mode=mode,
+            since_ts=since,
+            cosine_threshold=cosine_threshold,
+            fp_distance_threshold=fp_distance_threshold,
+            top_n=top_n,
+            no_new_pair_nc2=no_new_pair_nc2,
+            force=force,
+            output_dir=resolved_output_dir,
+        )
+    except ValidationError as exc:
+        raise _error(f"Invalid analyze input: {exc}") from None
+
+    # ── Dispatch to orchestrator (which owns the Rust subprocess) ────
+    effective_threads = threads if threads is not None else os.cpu_count()
+    try:
+        outcome = reuse_orchestrator.run_analyze(
+            analysis_input,
+            db_path=db_path,
+            embeddings_path=embeddings_path,
+            project_dir=dept_dir,
+            repo_root=_resolve_repo_root(),
+            threads=effective_threads,
+        )
+    except ConcurrentRunError as exc:
+        typer.echo(
+            f"Another analysis is in progress for department '{department}' "
+            f"(run_id={exc.existing_run_id}); refusing concurrent run.",
+            err=True,
+        )
+        raise typer.Exit(code=3) from None
+    except reuse_orchestrator.WorkerBinaryNotFoundError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from None
+
+    # ── Idempotent short-circuit (cli-commands.md §4) ────────────────
+    if outcome.status == "success" and outcome.reason == "already_analyzed":
+        typer.echo(
+            f"Already analyzed (run_id={outcome.run_id}); "
+            "use --force to rebuild."
+        )
+        raise typer.Exit(code=0)
+
+    # ── Render the report on a clean success ─────────────────────────
+    # The orchestrator pre-populates ``outcome.report_path`` with the
+    # predicted destination so the audit row is truthful even before
+    # rendering happens (T078). The CLI still owns the actual file
+    # materialisation — but only when the predicted file doesn't yet
+    # exist on disk, so callers that pre-render (e.g., contract test
+    # stubs) are not double-rendered against an empty SQLite.
+    report_path = outcome.report_path
+    if outcome.status == "success" and (
+        not report_path or not Path(report_path).exists()
+    ):
+        resolved_output_dir.mkdir(parents=True, exist_ok=True)
+        artifacts = reuse_report.generate_report(
+            run_id=outcome.run_id,
+            output_dir=resolved_output_dir,
+            db_path=db_path,
+            top_n=top_n,
+        )
+        report_path = str(artifacts.index_html)
+
+    # ── Summary line (cli-commands.md §1.1) ──────────────────────────
+    if outcome.status == "success":
+        summary = (
+            f"✅ analysis complete | run_id={outcome.run_id} | "
+            f"pairs={outcome.pairs_total} | high={outcome.pairs_high} | "
+            f"medium={outcome.pairs_medium} | low={outcome.pairs_low} | "
+            f"report={report_path}"
+        )
+        typer.echo(summary)
+    else:
+        typer.echo(
+            f"Run finished with status={outcome.status!r} "
+            f"reason={outcome.reason!r} run_id={outcome.run_id}",
+            err=True,
+        )
+
+    if verbose:
+        typer.echo(
+            f"duration_sec={outcome.duration_sec} "
+            f"worker_exit_code={outcome.worker_exit_code}",
+            err=True,
+        )
+
+    raise typer.Exit(code=outcome.exit_code)
+
+
+@app.command("rebuild")
+def rebuild(
+    department: Annotated[
+        str,
+        typer.Option("--department", help="Department alias (data/<alias>/)."),
+    ],
+    since: Annotated[
+        str | None,
+        typer.Option(
+            "--since",
+            help=(
+                "ISO-8601 boundary (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS). "
+                "Same semantics as ``analyze --since``."
+            ),
+        ),
+    ] = None,
+    cosine_threshold: Annotated[
+        float,
+        typer.Option(
+            "--cosine-threshold",
+            help="Tier 1 cosine threshold in [0.0, 1.0]. Default 0.55.",
+        ),
+    ] = 0.55,
+    fp_distance_threshold: Annotated[
+        int,
+        typer.Option(
+            "--fp-distance-threshold",
+            help="Tier 1 chromaprint hamming threshold, >= 0. Default 50.",
+        ),
+    ] = 50,
+    top_n: Annotated[
+        int,
+        typer.Option(
+            "--top-n",
+            help="Top-N pairs shown in HTML report; 0 = unbounded. Default 50.",
+        ),
+    ] = 50,
+    no_new_pair_nc2: Annotated[
+        bool,
+        typer.Option(
+            "--no-new-pair-nc2",
+            help="Skip new-vs-new pair comparisons in incremental mode.",
+        ),
+    ] = False,
+    output_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--output-dir",
+            help="Report output directory; default projects/<job-id>/...",
+        ),
+    ] = None,
+    data_dir: Annotated[
+        Path,
+        typer.Option(
+            "--data-dir",
+            help="Root data directory (default ./data).",
+        ),
+    ] = Path("./data"),
+    threads: Annotated[
+        int | None,
+        typer.Option(
+            "--threads",
+            help="Rayon worker thread count override (FR-019).",
+        ),
+    ] = None,
+    verbose: Annotated[
+        bool,
+        typer.Option("-v", "--verbose", help="Increase stderr log verbosity."),
+    ] = False,
+) -> None:
+    """Rebuild a department report (cli-commands.md §1.3).
+
+    ``reuse rebuild`` is the operator-facing alias for ``analyze
+    --force``: it shares the entire option surface and exit-code matrix
+    with :func:`analyze`, the only difference being that ``--force`` is
+    implicit so the idempotent guard is always bypassed.
+    """
+    analyze(
+        department=department,
+        since=since,
+        cosine_threshold=cosine_threshold,
+        fp_distance_threshold=fp_distance_threshold,
+        top_n=top_n,
+        no_new_pair_nc2=no_new_pair_nc2,
+        force=True,
+        output_dir=output_dir,
+        data_dir=data_dir,
+        threads=threads,
+        verbose=verbose,
+    )
+
+
+def _find_status_db(data_dir: Path, department: str | None) -> Path | None:
+    """Locate a ``content_reuse.db`` under ``data_dir`` for ``status``.
+
+    When ``department`` is supplied we target that subdirectory
+    directly. Otherwise we scan ``data/<alias>/02_analyze/content/
+    content_reuse.db`` (spec 020 Clarifications Q3 권위 경로) until the
+    first hit — ``status`` is allowed to cross-cut departments per
+    cli-commands.md §1.2.
+
+    Args:
+        data_dir: Root data directory (``--data-dir``).
+        department: Department alias filter; ``None`` means search all.
+
+    Returns:
+        Path to the SQLite database, or ``None`` when nothing matches.
+    """
+    if department is not None:
+        candidate = (
+            data_dir / department / "02_analyze" / "content" / "content_reuse.db"
+        )
+        return candidate if candidate.exists() else None
+    if not data_dir.is_dir():
+        return None
+    for child in sorted(data_dir.iterdir()):
+        candidate = child / "02_analyze" / "content" / "content_reuse.db"
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _run_to_dict(run: object) -> dict[str, object]:
+    """Convert a :class:`ReuseRun` instance into a plain mapping.
+
+    ``ReuseRun`` is a pydantic v2 model, so :meth:`model_dump` returns a
+    JSON-serialisable mapping verbatim. Wrapping the call here keeps
+    the rendering helpers terse.
+
+    Args:
+        run: A :class:`tube_scout.models.reuse.ReuseRun`.
+
+    Returns:
+        Plain ``dict`` ready for :func:`json.dumps` / Rich table cells.
+    """
+    return run.model_dump()
+
+
+def _render_status_table(runs: list[object]) -> None:
+    """Render the status list as a Rich table on stdout.
+
+    Args:
+        runs: List of :class:`ReuseRun` rows most-recent-first.
+    """
+    from rich.console import Console  # noqa: PLC0415 — lazy by design
+    from rich.table import Table  # noqa: PLC0415 — lazy by design
+
+    console = Console()
+    table = Table(title="reuse_runs")
+    table.add_column("run_id")
+    table.add_column("dept")
+    table.add_column("mode")
+    table.add_column("status")
+    table.add_column("pairs", justify="right")
+    table.add_column("thresh")
+    table.add_column("started_at")
+    for run in runs:
+        data = _run_to_dict(run)
+        pairs = (
+            f"{data.get('total_pairs_completed', 0)}/"
+            f"{data.get('total_pairs_planned', 0)}"
+        )
+        thresh = (
+            f"c={data.get('cosine_threshold')}/"
+            f"fp={data.get('fp_distance_threshold')}"
+        )
+        table.add_row(
+            str(data.get("run_id", "")),
+            str(data.get("department", "")),
+            str(data.get("mode", "")),
+            str(data.get("status", "")),
+            pairs,
+            thresh,
+            str(data.get("started_at", "")),
+        )
+    console.print(table)
+
+
+def _render_status_detail(run: object) -> None:
+    """Render a single-run detail view on stdout.
+
+    Args:
+        run: The :class:`ReuseRun` to render.
+    """
+    from rich.console import Console  # noqa: PLC0415 — lazy by design
+    from rich.table import Table  # noqa: PLC0415 — lazy by design
+
+    console = Console()
+    data = _run_to_dict(run)
+    table = Table(title=f"reuse_run {data.get('run_id', '')}")
+    table.add_column("field")
+    table.add_column("value")
+    for field in (
+        "run_id",
+        "department",
+        "mode",
+        "since_ts",
+        "cosine_threshold",
+        "fp_distance_threshold",
+        "started_at",
+        "ended_at",
+        "status",
+        "reason",
+        "resumable",
+        "total_pairs_planned",
+        "total_pairs_completed",
+        "excluded_videos_count",
+        "worker_exit_code",
+    ):
+        table.add_row(field, str(data.get(field)))
+    pairs = (
+        f"{data.get('total_pairs_completed', 0)}/"
+        f"{data.get('total_pairs_planned', 0)}"
+    )
+    table.add_row("pair_progress", pairs)
+    console.print(table)
+
+
+@app.command("status")
+def status(
+    department: Annotated[
+        str | None,
+        typer.Option("--department", help="Filter by department alias."),
+    ] = None,
+    run_id: Annotated[
+        str | None,
+        typer.Option("--run-id", help="Show detail for a specific run_id."),
+    ] = None,
+    limit: Annotated[
+        int,
+        typer.Option("--limit", help="Maximum rows to show. Default 20."),
+    ] = 20,
+    format: Annotated[
+        str,
+        typer.Option(
+            "--format",
+            help="Output format: 'table' (default) or 'json'.",
+        ),
+    ] = "table",
+    data_dir: Annotated[
+        Path,
+        typer.Option(
+            "--data-dir",
+            help="Root data directory (default ./data).",
+        ),
+    ] = Path("./data"),
+) -> None:
+    """List reuse runs (cli-commands.md §1.2).
+
+    Default surface is a Rich table summarising every run in the
+    matching department(s). ``--run-id`` narrows the output to a single
+    detail view; ``--format json`` emits a parseable JSON document on
+    stdout for downstream tooling.
+
+    Exit codes:
+      * 0 — at least one row matched the filter (or zero rows matched
+            without a ``--run-id`` filter).
+      * 2 — ``--run-id`` was supplied but no row matched, or the data
+            directory does not contain a reuse SQLite file.
+    """
+    if format not in ("table", "json"):
+        raise _error(f"--format must be 'table' or 'json'; got {format!r}")
+    if limit < 0:
+        raise _error(f"--limit must be >= 0; got {limit}")
+
+    db_path = _find_status_db(data_dir, department)
+    if db_path is None:
+        raise _error(
+            f"No content_reuse.db found under {data_dir}/"
+            + (f"{department}/" if department is not None else "<any>/")
+            + "02_analyze/content/."
+        )
+
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        runs = reuse_db.list_runs(
+            conn,
+            department=department,
+            run_id=run_id,
+            limit=limit if run_id is None else 1,
+        )
+    finally:
+        conn.close()
+
+    if run_id is not None and not runs:
+        raise _error(
+            f"No reuse run found with run_id={run_id!r}."
+        )
+
+    if format == "json":
+        payload = [_run_to_dict(run) for run in runs]
+        typer.echo(json.dumps(payload, default=str))
+        return
+
+    if run_id is not None:
+        _render_status_detail(runs[0])
+    else:
+        _render_status_table(runs)
+
+
+if __name__ == "__main__":  # pragma: no cover — module-level dispatcher
+    sys.exit(app())

@@ -144,7 +144,7 @@ class TestModelLoadSkip:
         with (
             patch("faster_whisper.WhisperModel.__init__", spy_whisper_init),
             patch(
-                "tube_scout.services.unified_ingest.transcribe_audio",
+                "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
                 return_value=asr_result,
             ) as mock_transcribe,
             patch(

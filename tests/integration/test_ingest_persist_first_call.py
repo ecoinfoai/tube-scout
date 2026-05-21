@@ -113,7 +113,7 @@ class TestIngestPersistFirstCall:
 
         with (
             patch(
-                "tube_scout.services.unified_ingest.transcribe_audio",
+                "tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
                 return_value=_make_mock_asr_result(),
             ),
             patch(
@@ -159,7 +159,7 @@ class TestIngestPersistFirstCall:
         work_channel.mkdir(parents=True, exist_ok=True)
 
         with (
-            patch("tube_scout.services.unified_ingest.transcribe_audio",
+            patch("tube_scout.services.unified_ingest.transcribe_via_isolated_venv",
                   return_value=_make_mock_asr_result()),
             patch("tube_scout.services.unified_ingest.extract_chromaprint_fingerprint",
                   return_value=(b"AAAAAA==", 5.0)),

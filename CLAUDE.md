@@ -1,6 +1,6 @@
 # tube-scout Development Guidelines
 
-Auto-generated from all feature plans. Last updated: 2026-05-16
+Auto-generated from all feature plans. Last updated: 2026-05-21
 
 ## Active Technologies
 - Python 3.11 + typer, rich, google-api-python-client, google-auth-oauthlib, youtube-transcript-api, pandas, polars, plotly, jinja2, pydantic v2, nbformat, anthropic (new), openai (new), statsmodels (new — ARIMA), prophet (new), transformers + torch (new — KoBERT/KoELECTRA) (002-v2-analytics-expansion)
@@ -28,6 +28,10 @@ Auto-generated from all feature plans. Last updated: 2026-05-16
 - SQLite v4 (스키마 변경 없음 — spec 013 의 channel_metadata + video_metadata + processing_status + quality_results + comparison_results 보존), JSON atomic write (channel_meta.json, videos_meta.json, channels.json, departments.json, **신규 retry_pending.json**), 감사 CSV (`audit_writer.py` 의 stage `takeout_ingest` + 신규 stage `ingest_orchestrator` / `source_video_cleanup`). (017-takeout-unified-ingest)
 - Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`). + typer, rich, pydantic v2, polars, faster-whisper (≥1.0.0, `[asr]` optional extra), CTranslate2 4.x, ffmpeg/fpcalc (chromaprint). **신규 PyPI 의존성 0 건** — spec 013/017 의 기존 surface 안에서 완결. (018-ingest-persist-idempotent)
 - SQLite v4 (스키마 변경 없음 — `audio_fingerprint`, `processing_status`, `quality_results`, `comparison_results`, `channel_metadata`, `video_metadata` 보존), JSON atomic write (`02_analyze/transcripts/<video_id>.json` 신규 적재 경로, `retry_pending.json` 보존), 감사 CSV (`audit_writer.py` 의 stage `ingest_orchestrator` 보존 + 신규 sub-reason `already_transcribed` / `already_fingerprinted`). (018-ingest-persist-idempotent)
+- Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`) + Rust 1.75+ edition 2021 (별도 `rust/` workspace — `tube-scout-core` + `tube-scout-reuse`). Python 측 의존성 surface 변경 없음 (typer, rich, pydantic v2, polars, jinja2, plotly 그대로). 신규 Rust crates: `rusqlite`, `rayon`, `serde`/`serde_json`, `clap`, `anyhow`/`thiserror`, `ndarray` + `ndarray-linalg` (openblas-system feature), `parquet`. **신규 Python PyPI 0 건** — Constitution Technology Stack 의 "Other languages out of scope" 조항은 본 spec 에서 *분석 워크로드의 별도 OS 프로세스 격리* 목적으로 위반됨 (Complexity Tracking 에 justification 기록, Constitution amendment 후속 작업). (019-reuse-rust-worker)
+- SQLite v5 마이그레이션 — spec 013 의 v4 보존 위에 `reuse_runs`, `reuse_checkpoints` 신규 테이블 + `comparison_results` 컬럼 확장 (`run_id`, `tier1_cosine_score`, `tier1_fp_hamming`, `tier2_evidence_score`, `span_info_json`, `confidence`, `evaluated_at`). 인덱스 3 개 신규. WAL 모드 강제. spec 011 임베딩 Parquet 은 read-only 입력. HTML 리포트 + JSON 부산물 산출 디렉토리 `projects/{job-id}/reuse-department/{alias}/` 신설. (019-reuse-rust-worker)
+- Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`). Rust 1.75+ 워크스페이스(spec 019 의 `rust/crates/{tube-scout-core, tube-scout-reuse}`)는 그대로 사용하되 *수정 없음* — B-6 boundary 에서 worker binary 무수정 명시. + 기존 surface 변경 없음. typer, rich, pydantic v2, polars, faster-whisper (`[asr]`), sentence-transformers (`[embed]`), jinja2, plotly, openpyxl. **신규 PyPI 0 건** — Q4 의 가상환경 분리는 `uv sync --extra asr` / `uv sync --extra embed` 를 *별도 venv 두 개* 로 운영하는 패턴이라 의존성 surface 자체는 무변경. (020-cross-spec-integration-closure)
+- SQLite v5(spec 019 도입, `_schema_version` 권위 채택으로 v5.sql 의 마이그레이션 layer 만 조정 — 스키마 자체 구조는 무변경). JSON atomic write (`departments.json` 권위, `channels.json` 한 release 호환). Parquet (spec 011 임베딩, 권위 위치 baseline `data/<dept>/02_analyze/reuse/embeddings.parquet` 보존). (020-cross-spec-integration-closure)
 
 - Python 3.11 + typer, rich, google-api-python-client, google-auth-oauthlib, youtube-transcript-api, pandas, polars, plotly, jinja2, statsmodels/prophet (001-lecture-video-analytics)
 
@@ -54,6 +58,7 @@ not OOM 13 GB dev hosts during pytest collection.
 | All ML | `uv sync --extra ml` | both ML extras |
 | PDF reports | `uv sync --extra pdf` | + weasyprint (cairo/pango) |
 | Speech-to-text (local) | `uv sync --extra asr` | + faster-whisper (~1.5 GB int8 quantized weights via huggingface-hub) |
+| Caption embeddings | `uv sync --extra embed` | + sentence-transformers, torch (~1 GB; spec 011/019 reuse pipeline) |
 | Everything | `uv sync --all-extras` | every extra above |
 
 All heavy imports in `src/` are function-local (lazy) — calling a
@@ -69,9 +74,10 @@ cd src [ONLY COMMANDS FOR ACTIVE TECHNOLOGIES][ONLY COMMANDS FOR ACTIVE TECHNOLO
 Python 3.11: Follow standard conventions
 
 ## Recent Changes
+- **0.6.1** (2026-05-22, post-closure GPU 활용 개선): spec 020 closure 직후 실측 단계에서 발견된 5 항목 추가 fix. (a) doctor 의 옛 in-process ML probe (`_check_faster_whisper`, `_check_torch_cuda`) 제거 — 그 권유 메시지가 invariant §5 와 정면 충돌. (b) doctor 표면에 **ASR venv GPU / Embed venv GPU 기능 검사 행** 복원 — 격리 venv 안에서 subprocess 로 `torch.cuda.is_available()` + `ctranslate2.get_cuda_device_count()` 검사. (c) `pyproject.toml requires-python` 상한 명시 (`>=3.11,<3.12`) — uv 가 managed 3.14 venv 만드는 회귀 차단. (d) ASR wrapper `--input` argv optional 화 — `invoke_wrapper` 가 argv 전달 surface 가 없어 production 호출 시 100% fail 했던 버그 close. (e) `cli/collect.py` 의 dual-registry mismatch check 제거 — spec 020 F-1 단일 권위와 정합 + 옛 web.models.Department 옛 schema 의 Pydantic validation warning 제거. 후속: `unified_ingest` 의 piped-friendly per-video progress line (Rich Progress 가 `tee` 환경에서 비활성화되는 UX 문제 해소). 측정 신호: 10-video nursing 데이터셋에서 ASR + chromaprint 통합 16:30 / 15.34× realtime (RTX 3060 Laptop, int8_float16) — SC-006 PROVISIONALLY PASS (정식 Δ 측정은 T062 의 운영자 손).
+- 020-cross-spec-integration-closure (2026-05-21, closure): 5 zero-base cross-spec 결함(F-1~F-5) 정식 fix. F-1 `departments.json` 권위 + `channels.json` 1-release 호환 + legacy migration helper. F-2 `_schema_version` 권위 채택(SQLite v5). F-3 ASR/embed 격리 venv (`~/.cache/tube-scout/venvs/{asr,embed}` 서브프로세스 래퍼) + `tube-scout doctor` 의 main-venv leak probe. F-4 OAuth scope 사전 합집합 + isatty headless 가드. F-5 integration-gate.sh 0-byte 재현 + `bypass_count == 0` 게이트. Phase 1-8 code-complete (HEAD `e5ea538`), Phase 9 docs + closure board 커밋. **신규 invariant §5 main-venv ML leak** 추가 (아래 *Consistency Invariants* 참조). 신규 PyPI 0 건; venv 분리는 `uv sync --extra asr` / `--extra embed` 를 **별도 cache venv 2 개**에 적용하는 운영 패턴.
+- 019-reuse-rust-worker (2026-05-18, /speckit.plan 완료): 학과 단위 전수 nC2 재사용 탐지 + 신규 영상 incremental 대조 + Rust 분석 워커 (별도 OS 프로세스 격리). 사용자 명령 `tube-scout reuse <analyze|status|rebuild>`. Python orchestrator + Rust 워커 바이너리 (`tube-scout-worker`) 의 subprocess + SQLite WAL + stdout JSON line 경계. SQLite v4 → v5 마이그레이션 (`reuse_runs`, `reuse_checkpoints` 신규 + `comparison_results` 7 컬럼 확장). Python 측 신규 PyPI 0 건. Rust workspace `rust/crates/{tube-scout-core, tube-scout-reuse}` 신설. Constitution Technology Stack "Python 3.11 only" 조항 VIOLATION (Complexity Tracking 에 justification, 후속 amendment 예정).
 - 018-ingest-persist-idempotent: Added Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`). + typer, rich, pydantic v2, polars, faster-whisper (≥1.0.0, `[asr]` optional extra), CTranslate2 4.x, ffmpeg/fpcalc (chromaprint). **신규 PyPI 의존성 0 건** — spec 013/017 의 기존 surface 안에서 완결.
-- 017-takeout-unified-ingest (v0.6.0, 2026-05-16): collect ingest 통합 명령 (takeout → ASR → fingerprint → retry manifest → optional cleanup) 신설 + retry_pending.json 자동 매니페스트 (FR-015/FR-018) + ffprobe per-mp4 메모이즈로 적재 1061s → 1.7s (SC-001 ≤ 60s 충족) + --delete-source 두 단계 interactive prompt. SQLite v4 스키마 변경 없음. 7 파일 수정 (services/evidence_score.py, services/unified_ingest.py, services/retry_manifest.py, services/source_video_cleanup.py, services/audit_writer.py, models/content.py, cli/collect.py) + 회귀 테스트 11개 (unit/integration/contract).
-- 017-takeout-unified-ingest: Added Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`) + typer, rich, pydantic v2, polars, faster-whisper (≥1.0.0, `[asr]` optional extra), CTranslate2 4.x, ffmpeg (chromaprint 패키지에 동봉). 신규 PyPI 의존성 0 건 — 기존 `[asr]` / `[dev]` / 기본 surface 안에서 모두 처리.
 
 
 <!-- MANUAL ADDITIONS START -->
@@ -129,5 +135,29 @@ flake.nix update did not flow through to LD_LIBRARY_PATH / dlopen).
          library, did I update flake.nix in the same PR?
    - [ ] If this PR added a `cudaPackages.*` entry to `gpuLibPath`,
          did I use the `(p.lib or p)` fallback (§3)?
+   - [ ] If this PR touched ASR or embedding code paths, did I confirm
+         `tube-scout doctor` still reports `Main venv leak: PASS`
+         (per §5 below)?
+
+5. **Main `.venv` MUST NOT carry torch / faster-whisper /
+   sentence-transformers** (spec 020 F-3, audit 2026-05-21).
+   ASR and embed workloads are isolated to dedicated subprocess venvs at
+   `~/.cache/tube-scout/venvs/asr` and `~/.cache/tube-scout/venvs/embed`.
+   Installing those packages into the main project `.venv` (e.g.
+   accidental `uv sync --extra asr` on the repo root, or a CI matrix
+   that collapses extras into a single environment) **silently bypasses
+   the subprocess wrappers** and reintroduces the GPU memory contention
+   that motivated F-3.
+   - The `_check_main_venv_leak` probe in `tube-scout doctor` is the
+     authoritative check (T057 / spec 020 Phase 8). PASS = `torch`
+     absent from main `.venv`.
+   - The contract is **main `.venv` lean**, not "torch globally
+     forbidden" — the isolated cache venvs SHOULD have torch.
+   - If a leak is detected, the recovery is operator-side:
+     `rm -rf .venv && uv sync` (lean reinstall, no extras). Source
+     code must never be modified to "tolerate" a leaked main venv.
+   - This invariant DOES NOT apply to ml-sentiment / ml-forecast extras
+     when they are explicitly opted into for a developer's own venv —
+     production deployments rely on the lean default surface.
 
 <!-- MANUAL ADDITIONS END -->

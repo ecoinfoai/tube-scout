@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ko">
+<head>
+    <meta charset="utf-8">
+    <title>Reuse Department Report — {{ run_id }}</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 1200px; margin: 24px auto; padding: 0 24px; color: #222; }
+        h1 { color: #1a73e8; margin-bottom: 4px; }
+        h2 { color: #444; border-bottom: 2px solid #eee; padding-bottom: 6px; margin-top: 28px; }
+        section.meta { background: #f8f9fa; border-radius: 8px; padding: 14px 20px; margin-top: 16px; }
+        section.meta dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; font-size: 0.9em; }
+        section.meta dt { font-weight: 600; color: #555; }
+        section.meta dd { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+        table { border-collapse: collapse; width: 100%; font-size: 0.88em; }
+        th, td { border-bottom: 1px solid #eee; padding: 6px 10px; text-align: left; vertical-align: top; }
+        thead th { background: #f5f5f5; border-bottom: 2px solid #ddd; }
+        tbody tr:nth-child(even) { background: #fafafa; }
+        td.numeric, th.numeric { text-align: right; font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+        td.video-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.95em; }
+        td.video-title { color: #555; font-size: 0.95em; }
+        td.confidence { font-weight: 600; text-transform: uppercase; font-size: 0.78em; letter-spacing: 0.04em; text-align: center; border-radius: 3px; }
+        .conf-high { color: #1b7a37; background: #e6f4ea; }
+        .conf-medium { color: #b3680b; background: #fff4e0; }
+        .conf-low { color: #555; background: #eeeeee; }
+        footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid #eee; font-size: 0.8em; color: #888; }
+    </style>
+</head>
+<body>
+    <h1>학과 풀 재사용 분석 보고서</h1>
+
+    <section class="meta">
+        <h2>분석 회차 메타</h2>
+        <dl>
+            <dt>run_id</dt><dd>{{ run_id }}</dd>
+            <dt>department</dt><dd>{{ department }}</dd>
+            <dt>mode</dt><dd>{{ mode }}</dd>
+            <dt>status</dt><dd>{{ status }}</dd>
+            {% if reason %}<dt>reason</dt><dd>{{ reason }}</dd>{% endif %}
+            <dt>resumable</dt><dd>{{ resumable }}</dd>
+            <dt>cosine_threshold</dt><dd>{{ cosine_threshold }}</dd>
+            <dt>fp_distance_threshold</dt><dd>{{ fp_distance_threshold }}</dd>
+            {% if since_ts %}<dt>since_ts</dt><dd>{{ since_ts }}</dd>{% endif %}
+            <dt>started_at</dt><dd>{{ started_at }}</dd>
+            {% if ended_at %}<dt>ended_at</dt><dd>{{ ended_at }}</dd>{% endif %}
+            <dt>total_pairs_completed</dt><dd>{{ total_pairs_completed }}</dd>
+            <dt>threshold_passing_total</dt><dd>{{ pair_total }}</dd>
+            <dt>표시 건수</dt><dd>{{ pair_rows | length }}{% if top_n and top_n > 0 %} (top {{ top_n }}){% else %} (전수){% endif %}</dd>
+        </dl>
+    </section>
+
+    <section>
+        <h2>의심 쌍 상위 {{ pair_rows | length }} 건</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th class="numeric">#</th>
+                    <th>video_a_id</th>
+                    <th>video_a_title</th>
+                    <th>video_b_id</th>
+                    <th>video_b_title</th>
+                    <th>confidence</th>
+                    <th class="numeric">evidence_score</th>
+                    <th class="numeric">tier1_cosine</th>
+                    <th class="numeric">tier1_fp_hamming</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for pair in pair_rows %}
+                <tr>
+                    <td class="numeric">{{ loop.index }}</td>
+                    <td class="video-id">{{ pair.video_a_id }}</td>
+                    <td class="video-title">{{ pair.video_a_title or "(no title)" }}</td>
+                    <td class="video-id">{{ pair.video_b_id }}</td>
+                    <td class="video-title">{{ pair.video_b_title or "(no title)" }}</td>
+                    <td class="confidence conf-{{ pair.confidence or 'low' }}">{{ pair.confidence or "n/a" }}</td>
+                    <td class="numeric">{{ "%.3f" | format(pair.tier2_evidence_score) }}</td>
+                    <td class="numeric">{% if pair.tier1_cosine_score is not none %}{{ "%.3f" | format(pair.tier1_cosine_score) }}{% else %}N/A{% endif %}</td>
+                    <td class="numeric">{% if pair.tier1_fp_hamming is not none %}{{ pair.tier1_fp_hamming }}{% else %}N/A{% endif %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </section>
+
+    <footer>
+        Generated {% if generated_at %}{{ generated_at }}{% else %}{{ ended_at or started_at }}{% endif %} by <code>tube-scout reuse analyze</code>.
+    </footer>
+</body>
+</html>

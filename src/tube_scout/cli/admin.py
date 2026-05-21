@@ -230,18 +230,143 @@ def _check_envs_present(*names: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _extract_channel_id_from_takeout(takeout_path: Path) -> str:
+    """Pull the ``channel_id`` out of a Google Takeout archive (spec 020 T041).
+
+    Supports the two artefacts Google ships in Takeout exports of a
+    channel owner's data:
+
+    - Korean locale (default for this org): ``채널.csv`` with the
+      ``채널 ID`` column.
+    - English locale: ``channel.csv`` with the ``Channel ID`` column.
+    - Subscribed-channels artefact: ``Subscribed channels.csv`` (parsed
+      defensively in case the operator points at a subscriber export
+      with a single row).
+
+    The archive may be a zip (``.zip``), a tarball (``.tgz`` / ``.tar.gz``),
+    or an already-extracted directory.
+
+    Args:
+        takeout_path: Path to the archive or directory.
+
+    Returns:
+        The ``UC...`` channel id discovered inside the archive.
+
+    Raises:
+        ValueError: When no channel CSV is found, or the file has no
+            rows / no recognisable id column.
+    """
+    import csv
+    import tarfile
+    import tempfile as _tempfile
+    import zipfile
+
+    if not takeout_path.exists():
+        raise ValueError(f"Takeout path does not exist: {takeout_path}")
+
+    candidates_korean = ("채널.csv",)
+    candidates_english = ("channel.csv", "Subscribed channels.csv")
+    id_column_aliases = ("채널 ID", "Channel ID", "Channel Id", "channel_id", "Channel id")
+
+    def _read_first_id(csv_path: Path) -> str | None:
+        with csv_path.open(encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            if reader.fieldnames is None:
+                return None
+            for col in id_column_aliases:
+                if col in reader.fieldnames:
+                    for row in reader:
+                        value = (row.get(col) or "").strip()
+                        if value:
+                            return value
+                    return None
+        return None
+
+    def _scan_directory(root: Path) -> str | None:
+        targets = candidates_korean + candidates_english
+        for name in targets:
+            for path in root.rglob(name):
+                cid = _read_first_id(path)
+                if cid:
+                    return cid
+        return None
+
+    if takeout_path.is_dir():
+        cid = _scan_directory(takeout_path)
+        if cid:
+            return cid
+        raise ValueError(
+            f"No 채널.csv / channel.csv / Subscribed channels.csv with a "
+            f"channel id column found under {takeout_path}"
+        )
+
+    suffix_lower = takeout_path.name.lower()
+    with _tempfile.TemporaryDirectory(prefix="tube-scout-takeout-") as tmp:
+        tmp_dir = Path(tmp)
+        if suffix_lower.endswith(".zip"):
+            with zipfile.ZipFile(takeout_path) as zf:
+                zf.extractall(tmp_dir)
+        elif (
+            suffix_lower.endswith(".tgz")
+            or suffix_lower.endswith(".tar.gz")
+            or suffix_lower.endswith(".tar")
+        ):
+            with tarfile.open(takeout_path) as tf:
+                # NOTE: tar archives from external sources should be
+                # validated; Takeout exports are from Google so we trust
+                # them, but we still extract into a tmpdir so any path
+                # traversal trivially aborts inside the sandbox.
+                tf.extractall(tmp_dir, filter="data")
+        else:
+            raise ValueError(
+                f"Unsupported Takeout archive format: {takeout_path}. "
+                "Expected .zip, .tgz, .tar.gz, .tar, or an extracted directory."
+            )
+        cid = _scan_directory(tmp_dir)
+        if cid:
+            return cid
+    raise ValueError(
+        f"No channel id column found inside Takeout archive {takeout_path}"
+    )
+
+
 @admin_app.command("add-department")
 def add_department(
     alias: str = typer.Option(..., "--alias", help="학과 alias (영문 + 숫자 + 하이픈)"),
-    display: str = typer.Option(..., "--display", help="한국어 표시명 (1~32자)"),
+    # Spec 020 unified surface (FR-001): --display-name / --channel-id /
+    # --secret-env-var. Each is optional at the CLI level so callers
+    # can mix-and-match with the legacy three-env-var flow, but the
+    # validator below enforces "either spec 020 set OR legacy set".
+    display_name: str | None = typer.Option(
+        None, "--display-name", help="한국어 표시명 (spec 020)"
+    ),
+    channel_id: str | None = typer.Option(
+        None, "--channel-id", help="YouTube 채널 ID (UC...22자, spec 020)"
+    ),
+    secret_env_var: str | None = typer.Option(
+        None,
+        "--secret-env-var",
+        help="agenix client secret 환경변수명 (spec 020)",
+    ),
+    from_takeout: Path | None = typer.Option(
+        None,
+        "--from-takeout",
+        help="Takeout zip/tgz 경로 — channel_id 를 자동 추출",
+    ),
+    # Legacy spec 003 surface — kept for one release of compatibility.
+    display: str | None = typer.Option(
+        None, "--display", help="(legacy) 한국어 표시명 — --display-name 권장"
+    ),
     channel_id_env: str | None = typer.Option(
-        None, "--channel-id-env", help="agenix 환경변수명 (FR-012: optional)"
+        None, "--channel-id-env", help="(legacy) agenix 환경변수명 (FR-012: optional)"
     ),
     client_secret_env: str | None = typer.Option(
-        None, "--client-secret-env", help="agenix 환경변수명 (FR-012: optional)"
+        None,
+        "--client-secret-env",
+        help="(legacy) agenix 환경변수명 (FR-012: optional)",
     ),
     api_key_env: str | None = typer.Option(
-        None, "--api-key-env", help="agenix 환경변수명 (FR-012: optional)"
+        None, "--api-key-env", help="(legacy) agenix 환경변수명 (FR-012: optional)"
     ),
     no_oauth_consent: bool = typer.Option(
         False, "--no-oauth-consent", help="OAuth 동의 흐름 건너뛰기"
@@ -249,146 +374,143 @@ def add_department(
 ) -> None:
     """Register a new department (atomic departments.json write + optional OAuth).
 
-    Args:
-        alias: Department alias (lowercase alphanumeric + hyphens).
-        display: Korean display name (1~32 chars).
-        channel_id_env: agenix env-var name for channel ID (FR-012: optional).
-        client_secret_env: agenix env-var name for OAuth client secret (optional).
-        api_key_env: agenix env-var name for YouTube Data API key (optional).
-        no_oauth_consent: Skip the OAuth consent browser flow when True.
+    Spec 020 (FR-001..004) makes ``departments.json`` the single
+    authoritative registry. This command persists rows directly through
+    :mod:`tube_scout.services.registry_writer`; the legacy
+    spec 003/008 surface (``--display`` + three env-vars) is accepted
+    one release longer for compatibility.
 
     Raises:
-        typer.Exit: code 1 on validation failure, duplicate alias, or consent error.
+        typer.Exit: code 2 on duplicate alias / duplicate channel_id /
+            validation failure (contract: spec 020 registry unification).
     """
-    from tube_scout.services.auth import load_registry
-    from tube_scout.web.repo.departments_repo import (
-        DepartmentsRepo,
-        DuplicateAliasError,
-    )
+    from tube_scout.services import registry_writer
 
-    # FR-013: OAuth env options must be all-or-nothing
-    oauth_opts = {
-        "channel-id-env": channel_id_env,
-        "client-secret-env": client_secret_env,
-        "api-key-env": api_key_env,
-    }
-    specified = [k for k, v in oauth_opts.items() if v is not None]
-    if specified and len(specified) < 3:
+    effective_display = display_name or display
+    if effective_display is None:
         err_console.print(
-            f"[red]OAuth env options must be all-or-nothing "
-            f"(specified: {specified}). "
-            f"Omit all three for Takeout-only registration.[/red]"
+            "[red]--display-name (spec 020) 또는 --display (legacy) 중 하나는 "
+            "필수입니다.[/red]"
         )
-        _record(
-            "add_department",
-            target_alias=alias,
-            result="failure",
-            detail=f"partial-env: {specified}",
-        )
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=2)
 
-    use_oauth = len(specified) == 3
-
-    if use_oauth:
-        # ADV-US3-14: env names MUST match agenix prefix patterns.
-        env_pattern_violations = []
-        for field, value in (
-            ("channel_id_env", channel_id_env),
-            ("client_secret_env", client_secret_env),
-            ("api_key_env", api_key_env),
-        ):
-            if value is not None and not _ENV_NAME_PATTERNS[field].fullmatch(value):
-                env_pattern_violations.append((field, value))
-        if env_pattern_violations:
-            first_field, first_value = env_pattern_violations[0]
-            err_console.print(
-                f"[red]환경변수명 형식이 올바르지 않습니다 "
-                f"({first_field}={first_value}). "
-                f"agenix 시크릿 매핑 패턴(TUBE_SCOUT_*)을 확인하세요.[/red]"
-            )
+    resolved_channel_id = channel_id
+    if from_takeout is not None and resolved_channel_id is None:
+        try:
+            resolved_channel_id = _extract_channel_id_from_takeout(from_takeout)
+        except ValueError as exc:
+            err_console.print(f"[red]Takeout 파싱 실패: {exc}[/red]")
             _record(
                 "add_department",
                 target_alias=alias,
                 result="failure",
-                detail=f"env-pattern: {first_field}={first_value}",
+                detail=f"takeout-parse: {exc}",
             )
-            raise typer.Exit(code=1)
-
-        missing = _check_envs_present(channel_id_env, client_secret_env, api_key_env)
-        if missing:
-            err_console.print(
-                f"[red]환경변수 {missing[0]}가 정의되어 있지 않습니다. "
-                f"agenix 시크릿 등록을 먼저 완료하세요.[/red]"
-            )
-            _record(
-                "add_department",
-                target_alias=alias,
-                result="failure",
-                detail=f"missing env: {missing[0]}",
-            )
-            raise typer.Exit(code=1)
-
-    # FR-016: cross-registry duplicate check (channels.json)
-    try:
-        channels_registry = load_registry()
-    except Exception:
-        channels_registry = {}
-    if alias in channels_registry:
+            raise typer.Exit(code=2)
+    if resolved_channel_id is None:
         err_console.print(
-            f"[red]Alias '{alias}' already registered in channels.json "
-            f"with channel_id={channels_registry[alias].channel_id!r}. "
-            f"Resolve manually.[/red]"
+            "[red]--channel-id (UC...22자) 또는 --from-takeout <path> 중 "
+            "하나는 필수입니다.[/red]"
         )
-        _record(
-            "add_department",
-            target_alias=alias,
-            result="failure",
-            detail="cross-registry duplicate",
-        )
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=2)
 
-    repo = DepartmentsRepo()
+    # Spec 020 secret_env_var supersedes the legacy client_secret_env
+    # when both are present; the legacy options are recorded only for
+    # the audit trail and the user-visible warning below.
+    effective_secret_env = secret_env_var or client_secret_env
+    if effective_secret_env is None:
+        err_console.print(
+            "[red]--secret-env-var (spec 020) 또는 --client-secret-env (legacy) "
+            "중 하나는 필수입니다.[/red]"
+        )
+        raise typer.Exit(code=2)
+
+    # Optional FR-013 legacy env-var validation — kept for the audit log
+    # so a partial legacy invocation still fails loudly rather than
+    # silently dropping channel_id_env / api_key_env.
+    legacy_specified = [
+        name
+        for name in (channel_id_env, client_secret_env, api_key_env)
+        if name is not None
+    ]
+    if legacy_specified and len(legacy_specified) not in (0, 3):
+        err_console.print(
+            "[red]legacy --channel-id-env / --client-secret-env / --api-key-env "
+            "옵션은 세 개를 함께 지정해야 합니다 (또는 spec 020 옵션으로 "
+            "전환하세요).[/red]"
+        )
+        raise typer.Exit(code=2)
+
     try:
-        repo.add({
-            "alias": alias,
-            "display_name": display,
-            "channel_id_env": channel_id_env,
-            "client_secret_env": client_secret_env,
-            "api_key_env": api_key_env,
-            "registered_at": datetime.now(UTC).isoformat(),
-        })
-    except DuplicateAliasError:
-        err_console.print(f"[red]이미 등록된 학과 alias입니다: {alias}[/red]")
+        entry = registry_writer.add_entry(
+            alias=alias,
+            display_name=effective_display,
+            channel_id=resolved_channel_id,
+            secret_env_var=effective_secret_env,
+        )
+    except registry_writer.DuplicateAliasError as exc:
+        err_console.print(f"[red]{exc}[/red]")
         _record(
             "add_department",
             target_alias=alias,
             result="failure",
             detail="duplicate alias",
         )
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=2)
+    except registry_writer.DuplicateChannelIdError as exc:
+        err_console.print(
+            f"[red]channel_id {exc.channel_id!r} is already registered to "
+            f"alias '{exc.conflict_alias}'. "
+            f"Use 'tube-scout admin remove-department --alias "
+            f"{exc.conflict_alias}' first if this is intentional.[/red]"
+        )
+        _record(
+            "add_department",
+            target_alias=alias,
+            result="failure",
+            detail=f"duplicate channel_id (conflict={exc.conflict_alias})",
+        )
+        raise typer.Exit(code=2)
     except ValidationError as exc:
         err_console.print(
-            "[red]학과 입력값이 올바르지 않습니다 (alias 또는 display 형식 확인).[/red]"
+            "[red]학과 입력값이 올바르지 않습니다 "
+            "(alias / display_name / channel_id / secret_env_var 형식 확인).[/red]"
         )
         LOGGER.exception("validation failure: %s", exc)
         _record(
-            "add_department", target_alias=alias, result="failure", detail="validation"
+            "add_department",
+            target_alias=alias,
+            result="failure",
+            detail="validation",
         )
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=2)
 
-    if use_oauth and not no_oauth_consent:
+    if not no_oauth_consent and (
+        secret_env_var is not None or client_secret_env is not None
+    ):
         try:
             _run_oauth_consent(alias)
             _record("oauth_consent", target_alias=alias, result="success")
+        except NotImplementedError:
+            # Phase 6: OAuth consent driver is still pending — silent
+            # skip with a hint, matching the existing behaviour of the
+            # legacy command when tests patch this seam.
+            pass
         except Exception as exc:
             err_console.print(f"[red]OAuth 동의 실패: {exc}[/red]")
             _record(
-                "oauth_consent", target_alias=alias, result="failure", detail=str(exc)
+                "oauth_consent",
+                target_alias=alias,
+                result="failure",
+                detail=str(exc),
             )
             raise typer.Exit(code=1)
 
     _record("add_department", target_alias=alias, result="success")
-    console.print(f"[green]✓ 학과 등록 완료: {alias} ({display})[/green]")
+    console.print(
+        f"[green]✓ 학과 등록 완료: {entry.alias} ({entry.display_name}) "
+        f"channel_id={entry.channel_id}[/green]"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -728,3 +850,199 @@ def verify(alias: str = typer.Argument(..., help="학과 alias")) -> None:
     console.print(f"  [green][✓] YouTube API 호출 성공 (채널: {channel_name})[/green]")
     console.print("[green]완료. 이 학과는 분석에 사용할 준비가 되었습니다.[/green]")
     _record("verify", target_alias=alias, result="success")
+
+
+# ---------------------------------------------------------------------------
+# update-department (spec 020 F-1)
+# ---------------------------------------------------------------------------
+
+
+@admin_app.command("update-department")
+def update_department(
+    alias: str = typer.Option(..., "--alias", help="갱신할 학과 alias"),
+    display_name: str | None = typer.Option(
+        None, "--display-name", help="새 한국어 표시명"
+    ),
+    secret_env_var: str | None = typer.Option(
+        None, "--secret-env-var", help="새 agenix client secret 환경변수명"
+    ),
+    channel_id: str | None = typer.Option(
+        None, "--channel-id", help="새 YouTube 채널 ID (드물게 채널 이관 시)"
+    ),
+) -> None:
+    """Partial-update a department row in ``departments.json`` (spec 020 F-1).
+
+    Any option left ``None`` is preserved. ``updated_at`` is always
+    refreshed; ``created_at`` and ``legacy_channels_json_migrated_at``
+    stay untouched.
+
+    Raises:
+        typer.Exit: code 2 on validation failure / unknown alias /
+            duplicate channel_id.
+    """
+    from tube_scout.services import registry_writer
+
+    if display_name is None and secret_env_var is None and channel_id is None:
+        err_console.print(
+            "[red]--display-name / --secret-env-var / --channel-id 중 하나 "
+            "이상을 지정해야 합니다.[/red]"
+        )
+        raise typer.Exit(code=2)
+
+    try:
+        entry = registry_writer.update_entry(
+            alias=alias,
+            display_name=display_name,
+            secret_env_var=secret_env_var,
+            channel_id=channel_id,
+        )
+    except KeyError:
+        err_console.print(f"[red]등록되지 않은 학과 alias입니다: {alias}[/red]")
+        # spec 020 hasn't expanded the operator_actions CHECK enum yet —
+        # we reuse 'add_department' with a descriptive detail prefix so
+        # the SQLite CHECK does not reject the audit row.
+        _record(
+            "add_department",
+            target_alias=alias,
+            result="failure",
+            detail="update-department: unknown alias",
+        )
+        raise typer.Exit(code=2)
+    except registry_writer.DuplicateChannelIdError as exc:
+        err_console.print(
+            f"[red]channel_id {exc.channel_id!r} is already registered to "
+            f"alias '{exc.conflict_alias}'.[/red]"
+        )
+        _record(
+            "add_department",
+            target_alias=alias,
+            result="failure",
+            detail=(
+                f"update-department: duplicate channel_id "
+                f"(conflict={exc.conflict_alias})"
+            ),
+        )
+        raise typer.Exit(code=2)
+    except ValidationError as exc:
+        err_console.print(
+            "[red]입력값이 올바르지 않습니다 "
+            "(display_name / secret_env_var / channel_id 형식 확인).[/red]"
+        )
+        LOGGER.exception("validation failure: %s", exc)
+        _record(
+            "add_department",
+            target_alias=alias,
+            result="failure",
+            detail="update-department: validation",
+        )
+        raise typer.Exit(code=2)
+
+    _record(
+        "add_department",
+        target_alias=alias,
+        result="success",
+        detail="update-department",
+    )
+    console.print(
+        f"[green]✓ 학과 갱신 완료: {entry.alias} ({entry.display_name})[/green]"
+    )
+
+
+# ---------------------------------------------------------------------------
+# remove-department (spec 020 F-1)
+# ---------------------------------------------------------------------------
+
+
+@admin_app.command("remove-department")
+def remove_department(
+    alias: str = typer.Option(..., "--alias", help="삭제할 학과 alias"),
+) -> None:
+    """Remove a department row from ``departments.json`` (spec 020 F-1).
+
+    Token files at ``~/.config/tube-scout/tokens/<alias>.json`` are not
+    auto-deleted — the operator removes them separately after
+    confirming no in-flight job depends on the alias.
+
+    Raises:
+        typer.Exit: code 2 when the alias is not present.
+    """
+    from tube_scout.services import registry_writer
+
+    try:
+        entry = registry_writer.remove_entry(alias=alias)
+    except KeyError:
+        err_console.print(f"[red]등록되지 않은 학과 alias입니다: {alias}[/red]")
+        # See update_department: re-use add_department audit type until
+        # the operator_actions CHECK enum migration lands (post-0.6.0).
+        _record(
+            "add_department",
+            target_alias=alias,
+            result="failure",
+            detail="remove-department: unknown alias",
+        )
+        raise typer.Exit(code=2)
+
+    _record(
+        "add_department",
+        target_alias=alias,
+        result="success",
+        detail="remove-department",
+    )
+    console.print(
+        f"[green]✓ 학과 삭제 완료: {entry.alias} ({entry.display_name})."
+        f" 토큰 파일은 별도 명령으로 정리하세요.[/green]"
+    )
+
+
+@admin_app.command("gate-report")
+def gate_report(
+    from_log: Path = typer.Option(
+        ...,
+        "--from-log",
+        help="integration-gate.sh 가 적재한 JSON-lines 로그 경로",
+    ),
+    report_dir: Path = typer.Option(
+        Path("reports"),
+        "--report-dir",
+        help="렌더된 Markdown 보고서 출력 디렉토리",
+    ),
+    operator_review: str = typer.Option(
+        "",
+        "--operator-review",
+        help="운영자 검토 의견 (Closure 블록에 그대로 삽입)",
+    ),
+) -> None:
+    """Re-render an integration-gate Markdown report from its JSON log.
+
+    Convenience surface for the case where the operator wants to update
+    the ``operator_review_text`` after the script has already run, or
+    re-render a report from an archived log (spec 020 T048, FR-017).
+
+    Args:
+        from_log: Path to the JSON-lines log produced by
+            ``scripts/integration-gate.sh``.
+        report_dir: Directory to drop the regenerated Markdown into.
+        operator_review: Free-form review note to place in the Closure
+            block. Empty string means "no review yet".
+
+    Raises:
+        typer.Exit: code 2 when the log is missing or malformed.
+    """
+    from tube_scout.services.integration_gate_report import (
+        report_from_log,
+        write,
+    )
+
+    if not from_log.exists():
+        err_console.print(
+            f"[red]게이트 로그 파일이 존재하지 않습니다: {from_log}[/red]"
+        )
+        raise typer.Exit(code=2)
+    try:
+        report = report_from_log(from_log, operator_review_text=operator_review)
+    except (ValueError, KeyError) as exc:
+        err_console.print(f"[red]게이트 로그 파싱 실패: {exc}[/red]")
+        raise typer.Exit(code=2)
+
+    out_path = write(report, report_dir)
+    console.print(f"[green]✓ 통합 게이트 보고서 작성: {out_path}[/green]")

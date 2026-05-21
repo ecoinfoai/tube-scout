@@ -1,7 +1,8 @@
-"""Fingerprint service for caption text hashing and embedding generation.
+"""Fingerprint service for caption text SHA-256 hashing.
 
-Generates SHA-256 hashes from full caption text and optionally creates
-semantic embeddings using sentence-transformers for similarity comparison.
+Generates SHA-256 hashes from full caption text. Semantic embeddings for
+similarity comparison live in ``services.reuse_embed`` and are produced
+by the ``tube-scout content embed`` command, not by this module.
 """
 
 import hashlib

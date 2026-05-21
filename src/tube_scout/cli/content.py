@@ -280,6 +280,103 @@ def content_fingerprint_command(
     )
 
 
+@content_app.command(name="embed")
+def content_embed_command(
+    department: str = typer.Option(
+        ...,
+        "--department",
+        help="Department alias (subdirectory under data/).",
+    ),
+    data_dir: str = typer.Option(
+        "./data",
+        "--data-dir",
+        help="Root data directory (default: ./data).",
+    ),
+    model: str | None = typer.Option(
+        None,
+        "--model",
+        help="HuggingFace sentence-transformers model (default: spec 020 pin).",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Re-encode even if embeddings.parquet already covers all transcripts.",
+    ),
+) -> None:
+    """Build caption embeddings parquet for one department's transcripts.
+
+    Reads ``<data-dir>/<department>/02_analyze/transcripts/*.json`` and
+    writes ``<data-dir>/<department>/02_analyze/reuse/embeddings.parquet``
+    with schema ``(video_id: Utf8, embedding: List<Float64>)`` — the
+    contract consumed by ``services.nc2_matcher`` and the spec 019 Rust
+    reuse worker.
+
+    Args:
+        department: Department alias under the data root.
+        data_dir: Root data directory.
+        model: Override the default HuggingFace model identifier.
+        force: Re-encode and overwrite even when the existing parquet
+            already covers every input transcript.
+    """
+    # spec 020 F-3 / R-2: route the sentence-transformers payload through
+    # the isolated `[embed]` venv so the main process never imports torch.
+    # `reuse_embed.DEFAULT_MODEL` is read here (no heavy import — module
+    # body is stdlib only) so the CLI advertises the resolved model name.
+    import json as _json
+
+    from tube_scout.services import isolated_venv, reuse_embed
+
+    model_name = model or reuse_embed.DEFAULT_MODEL
+    data_root = Path(data_dir)
+    dept_dir = data_root / department
+    transcripts_dir = dept_dir / "02_analyze" / "transcripts"
+    output_path = dept_dir / "02_analyze" / "reuse" / "embeddings.parquet"
+
+    if not transcripts_dir.is_dir():
+        console.print(
+            f"[red]No transcripts directory at {transcripts_dir}[/red] — "
+            f"run `tube-scout collect ingest --channel {department}` first."
+        )
+        raise typer.Exit(code=2)
+
+    console.print(
+        f"[bold]Embedding {department!r} transcripts → {output_path}[/bold]\n"
+        f"  model: {model_name}"
+    )
+
+    embed_venv = isolated_venv.ensure_embed_venv()
+    stdin_json = _json.dumps({
+        "transcripts_dir": str(transcripts_dir),
+        "output_path": str(output_path),
+        "model_name": model_name,
+        "force": force,
+    })
+    try:
+        report = isolated_venv.invoke_wrapper(
+            venv_path=embed_venv,
+            module="tube_scout.services.embed_subprocess_wrapper",
+            stdin_json=stdin_json,
+            timeout=isolated_venv.DEFAULT_EMBED_TIMEOUT_SECONDS,
+        )
+    except (ValueError, FileNotFoundError) as e:
+        console.print(f"[red]Embedding build failed: {e}[/red]")
+        raise typer.Exit(code=2) from e
+    except (RuntimeError, TimeoutError) as e:
+        console.print(f"[red]Embedding wrapper system fault: {e}[/red]")
+        raise typer.Exit(code=2) from e
+
+    if report["skipped"]:
+        console.print(
+            f"[yellow]Skipped — existing parquet already covers all "
+            f"{report['total']} transcripts. Pass --force to regenerate.[/yellow]"
+        )
+    else:
+        console.print(
+            f"[green]Wrote {report['encoded']}/{report['total']} embeddings "
+            f"to {output_path}[/green]"
+        )
+
+
 @content_app.command(name="compare")
 def content_compare_command(
     channel: str = typer.Option(

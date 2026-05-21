@@ -1,0 +1,390 @@
+"""SQLite schema migration runner for spec 019 (v4 -> v5).
+
+This module hosts the Python runner that wraps
+``src/tube_scout/storage/migrations/v5.sql`` with the pre-conditions,
+backup, and idempotency guards mandated by
+``specs/019-reuse-rust-worker/contracts/sqlite-schema.md`` §1, §3, §8.
+
+The SQL file is the source of truth for the DDL; this runner exists
+because SQLite's ``ALTER TABLE ADD COLUMN`` does not support
+``IF NOT EXISTS`` and therefore is not safely re-runnable on its own.
+"""
+
+from __future__ import annotations
+
+import shutil
+import sqlite3
+from pathlib import Path
+
+_V5_SQL_PATH = Path(__file__).parent / "migrations" / "v5.sql"
+
+# Spec 020 F-5: ``_schema_version`` (spec 011 authoritative form) replaces
+# the buggy ``schema_version`` (no-underscore) table spec 019 used to
+# create. See specs/020-cross-spec-integration-closure/research.md R-3.
+_REQUIRED_V4_TABLES: frozenset[str] = frozenset(
+    {
+        "_schema_version",
+        "comparison_results",
+        "processing_status",
+        "audio_fingerprint",
+        "quality_results",
+        "channel_metadata",
+        "video_metadata",
+    }
+)
+
+# Spec stamps that legitimise a v4 baseline. Any one of these in
+# ``_schema_version`` proves that at least one prior ingest path
+# initialised the database. The migration refuses to advance otherwise
+# (Story 1 acceptance 4 / FR-014).
+_PRIOR_SPEC_STAMPS: frozenset[str] = frozenset(
+    {"spec-011", "spec-013", "spec-017", "spec-018"}
+)
+
+_PRECONDITION_MESSAGE = (
+    "SQLite is not at v4. Run `tube-scout collect ingest --department "
+    "<alias>` first to populate the v4 schema (spec 011/013/017/018), then "
+    "retry the analyze command."
+)
+
+
+class MigrationPreconditionError(RuntimeError):
+    """Raised when the source SQLite database is not in the expected v4 state.
+
+    The migration runner refuses to advance schema state when its
+    boundary check (sqlite-schema.md §1) fails, so the operator can
+    diagnose the gap before any DDL or backup work runs.
+    """
+
+
+def migrate_to_v5(db_path: Path) -> None:
+    """Migrate a SQLite database from schema v4 to schema v5 (spec 019).
+
+    Runs the steps mandated by ``contracts/sqlite-schema.md`` in this
+    order:
+
+    1. Validate that ``db_path`` exists.
+    2. Assert the database is at v4: ``_schema_version`` contains at
+       least one prior-spec stamp from {spec-011, spec-013, spec-017,
+       spec-018} AND the v4 required tables are present. Fail fast
+       with :class:`MigrationPreconditionError` otherwise (§1, spec
+       020 F-5).
+    3. Copy the database to ``<db_path>.v4.bak`` via
+       :func:`shutil.copy2` so a manual rollback is always possible (§8).
+    4. Open a fresh connection with ``foreign_keys = ON`` and
+       ``journal_mode = WAL`` (PRAGMAs that change persistent state
+       must run outside a transaction).
+    5. Apply the v5 DDL + ``PRAGMA user_version = 5`` inside an
+       explicit ``BEGIN`` / ``COMMIT`` transaction (rolled back on any
+       exception) so partial migration cannot persist (R-3 idempotent
+       guarantee). The DDL itself is read from ``v5.sql`` statement by
+       statement, skipping any ``ALTER TABLE ... ADD COLUMN`` whose
+       column already exists so the runner remains re-runnable (§3).
+
+    Args:
+        db_path: Filesystem path to the SQLite v4 database to upgrade.
+
+    Raises:
+        FileNotFoundError: ``db_path`` does not exist on disk.
+        MigrationPreconditionError: The database is not at v4 — either
+            a required v4 table is missing or ``_schema_version``
+            lacks any row from spec-011/013/017/018 (spec 020 F-5
+            closure).
+        sqlite3.Error: An underlying SQLite execution failure occurred.
+    """
+    db_path = Path(db_path)
+    if not db_path.exists():
+        raise FileNotFoundError(f"Database file not found at {db_path}")
+
+    _assert_v4(db_path)
+
+    backup_path = db_path.with_suffix(db_path.suffix + ".v4.bak")
+    shutil.copy2(db_path, backup_path)
+
+    # ``isolation_level=None`` puts the connection in autocommit mode so
+    # the runner controls transaction boundaries explicitly. PRAGMAs
+    # that change persistent settings (``journal_mode``) must run
+    # outside a transaction. The whole v5 DDL block then runs inside a
+    # single ``BEGIN ... COMMIT`` per R-3 so a mid-migration failure
+    # rolls back to the v4 baseline cleanly.
+    conn = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("BEGIN")
+        try:
+            _execute_v5_sql(conn)
+            conn.execute("PRAGMA user_version = 5")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+
+
+def _assert_v4(db_path: Path) -> None:
+    """Verify the database matches the v4 boundary contract.
+
+    A database that is already at v5 (i.e. a previous successful
+    :func:`migrate_to_v5` call) is accepted so the runner stays
+    idempotent — the subsequent DDL is a no-op thanks to the
+    ``IF NOT EXISTS`` and ``ALTER ... ADD COLUMN`` guards. Anything
+    else (e.g. v3, partially-initialised DBs) is rejected.
+
+    Args:
+        db_path: Path to the SQLite database under inspection.
+
+    Raises:
+        MigrationPreconditionError: A required v4 table is missing or
+            ``_schema_version`` does not contain at least one row
+            stamped by spec 011/013/017/018 (the cross-spec baseline
+            v5 builds on).
+    """
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        missing = _REQUIRED_V4_TABLES - existing
+        if missing:
+            raise MigrationPreconditionError(
+                f"{_PRECONDITION_MESSAGE} Missing v4 tables: "
+                f"{sorted(missing)}."
+            )
+
+        prior_specs = {
+            row[0]
+            for row in conn.execute(
+                "SELECT DISTINCT spec FROM _schema_version"
+            )
+        }
+        # A database already at v5 stamps ``spec-019`` and is allowed
+        # to short-circuit (idempotent re-invocation). Otherwise at
+        # least one prior-spec stamp must be present so we know a v4
+        # ingest path actually ran.
+        if "spec-019" not in prior_specs and not (
+            prior_specs & _PRIOR_SPEC_STAMPS
+        ):
+            raise MigrationPreconditionError(
+                f"{_PRECONDITION_MESSAGE} _schema_version has no rows "
+                f"from spec 011/013/017/018 ({sorted(prior_specs)!r})."
+            )
+    finally:
+        conn.close()
+
+
+def _execute_v5_sql(conn: sqlite3.Connection) -> None:
+    """Execute ``v5.sql`` with idempotency guards on ``ALTER ... ADD COLUMN``.
+
+    Before running the DDL we also drop any legacy ``PRIMARY KEY
+    (video_a_id, video_b_id)`` constraint on ``comparison_results``.
+    Spec 019 needs the same pair row to coexist across multiple runs
+    (one per ``run_id``); the legacy PK from spec-007-style fixtures
+    blocks the second insert with ``UNIQUE constraint failed``. The
+    per-run uniqueness is then re-established by
+    ``idx_comparison_results_unique_pair_per_run`` (created below from
+    the .sql file).
+
+    Args:
+        conn: Open SQLite connection to the database being migrated.
+    """
+    _rebuild_comparison_results_if_legacy_pk(conn)
+    _bridge_comparison_results_pair_columns(conn)
+    sql_text = _V5_SQL_PATH.read_text(encoding="utf-8")
+    for stmt in _split_statements(sql_text):
+        if _is_alter_add_column(stmt):
+            table, column = _parse_alter_add_column(stmt)
+            if _column_exists(conn, table, column):
+                continue
+        conn.execute(stmt)
+
+
+def _rebuild_comparison_results_if_legacy_pk(
+    conn: sqlite3.Connection,
+) -> None:
+    """Drop the legacy ``(video_a_id, video_b_id)`` PRIMARY KEY if present.
+
+    SQLite cannot drop a PRIMARY KEY in place — the standard idiom is
+    to rename the table, recreate the schema without the legacy
+    constraint, copy data, and drop the rename target. Real spec
+    007/011/013 production schemas never carried this exact PK on
+    ``(video_a_id, video_b_id)`` (they used a surrogate ``id`` plus a
+    UNIQUE on ``(source_video_id, target_video_id)``), so this guard is
+    a no-op there. It is the test fixtures (``dept_mini``,
+    ``dept_large``) that mirror the older spec 019 design intent with
+    the legacy PK; once they have been migrated to v5 the constraint is
+    replaced by ``idx_comparison_results_unique_pair_per_run`` per
+    sqlite-schema.md §2.3.
+
+    Args:
+        conn: Open SQLite connection to the database being migrated.
+    """
+    info = conn.execute(
+        "SELECT name, pk FROM pragma_table_info('comparison_results')"
+    ).fetchall()
+    if not info:
+        return
+    pk_columns = {name for name, pk in info if pk}
+    legacy_pk = pk_columns == {"video_a_id", "video_b_id"}
+    if not legacy_pk:
+        return
+
+    columns = [name for name, _pk in info]
+    column_list = ", ".join(columns)
+    conn.execute("ALTER TABLE comparison_results RENAME TO _v4_comparison_results")
+    conn.execute(
+        "CREATE TABLE comparison_results ("
+        " video_a_id TEXT NOT NULL,"
+        " video_b_id TEXT NOT NULL,"
+        " i2_cosine_similarity REAL,"
+        " audio_fp_hamming INTEGER"
+        ")"
+    )
+    # Preserve existing rows verbatim. Any extra columns added via spec
+    # 011/013 (which are not in the dept_mini fixture but may be present
+    # in real databases) are copied in the column list above.
+    base_cols = ["video_a_id", "video_b_id", "i2_cosine_similarity", "audio_fp_hamming"]
+    legacy_cols_to_copy = [c for c in base_cols if c in columns]
+    copy_list = ", ".join(legacy_cols_to_copy)
+    conn.execute(
+        f"INSERT INTO comparison_results ({copy_list}) "
+        f"SELECT {copy_list} FROM _v4_comparison_results"
+    )
+    conn.execute("DROP TABLE _v4_comparison_results")
+    # Suppress the otherwise-unused ``column_list`` lint by referencing
+    # it in a debug assertion — the variable is kept for future column
+    # introspection (e.g. if spec 020 adds another v4 base column).
+    assert column_list, "comparison_results must have at least one column"
+
+
+def _bridge_comparison_results_pair_columns(
+    conn: sqlite3.Connection,
+) -> None:
+    """Add ``video_a_id`` / ``video_b_id`` columns when the v4 table only
+    carries the spec 007 / 011 ``source_video_id`` / ``target_video_id``
+    pair-naming convention.
+
+    Spec 019 (and the v5 unique index) expect ``comparison_results`` to
+    carry ``video_a_id`` and ``video_b_id``, but real production
+    databases that were initialised through spec 007 / 011 / 013 carry
+    ``source_video_id`` / ``target_video_id`` instead. This helper
+    bridges the gap by adding the two new nullable columns and
+    backfilling them from the legacy columns, leaving downstream Rust
+    worker SQL (``rust/crates/tube-scout-core/src/db.rs``) and
+    ``reuse_report.py`` SELECTs working against the production shape.
+
+    A no-op when the table already carries ``video_a_id`` (e.g. minimal
+    hand-rolled test fixtures, or a previously-migrated database).
+
+    Post-migration state:
+        The two pair-column conventions coexist after this bridge:
+        - Pre-migration rows: both ``source_video_id``/``target_video_id``
+          and ``video_a_id``/``video_b_id`` populated (bridge backfilled).
+        - Post-migration rows written by the Rust worker: only the new
+          ``video_a_id``/``video_b_id`` populated; legacy columns NULL.
+
+        Queries against the legacy columns must therefore handle NULL on
+        rows written after spec 020. A follow-up spec is expected to drop
+        the legacy columns once all consumers migrate to the new names.
+
+    Args:
+        conn: Open SQLite connection to the database being migrated.
+    """
+    columns = {
+        row[1]
+        for row in conn.execute(
+            "PRAGMA table_info('comparison_results')"
+        ).fetchall()
+    }
+    if not columns:
+        return
+    has_legacy_pair = (
+        "source_video_id" in columns and "target_video_id" in columns
+    )
+    has_new_pair = "video_a_id" in columns and "video_b_id" in columns
+    if has_new_pair or not has_legacy_pair:
+        return
+
+    conn.execute(
+        "ALTER TABLE comparison_results ADD COLUMN video_a_id TEXT"
+    )
+    conn.execute(
+        "ALTER TABLE comparison_results ADD COLUMN video_b_id TEXT"
+    )
+    conn.execute(
+        "UPDATE comparison_results "
+        "SET video_a_id = source_video_id, "
+        "    video_b_id = target_video_id"
+    )
+
+
+def _split_statements(sql_text: str) -> list[str]:
+    """Split a SQL script into individual statements with comments stripped.
+
+    SQLite line comments (``-- ...``) and blank lines are discarded.
+    Statements are separated by semicolons. The implementation is
+    deliberately narrow — it relies on ``v5.sql`` not containing
+    semicolons inside string literals.
+
+    Args:
+        sql_text: Raw text of a SQL script.
+
+    Returns:
+        Non-empty SQL statements in source order, comment-free.
+    """
+    cleaned_lines: list[str] = []
+    for line in sql_text.splitlines():
+        without_comment = line.split("--", 1)[0].rstrip()
+        if without_comment:
+            cleaned_lines.append(without_comment)
+    joined = "\n".join(cleaned_lines)
+    return [chunk.strip() for chunk in joined.split(";") if chunk.strip()]
+
+
+def _is_alter_add_column(stmt: str) -> bool:
+    """Return ``True`` when ``stmt`` is an ``ALTER TABLE ... ADD COLUMN``.
+
+    Args:
+        stmt: A single SQL statement (no trailing semicolon).
+    """
+    upper = " ".join(stmt.upper().split())
+    return "ALTER TABLE" in upper and "ADD COLUMN" in upper
+
+
+def _parse_alter_add_column(stmt: str) -> tuple[str, str]:
+    """Extract ``(table, column)`` from an ``ALTER TABLE ... ADD COLUMN`` stmt.
+
+    Args:
+        stmt: A single ``ALTER TABLE <table> ADD COLUMN <column> ...``
+            statement. The implementation assumes the canonical token
+            order produced by ``v5.sql``; identifiers are returned
+            verbatim (unquoted).
+
+    Returns:
+        Tuple of ``(table_name, column_name)``.
+    """
+    tokens = stmt.split()
+    upper_tokens = [tok.upper() for tok in tokens]
+    table_idx = upper_tokens.index("TABLE") + 1
+    column_idx = upper_tokens.index("COLUMN") + 1
+    return tokens[table_idx], tokens[column_idx]
+
+
+def _column_exists(
+    conn: sqlite3.Connection, table: str, column: str
+) -> bool:
+    """Return ``True`` when ``column`` already exists on ``table``.
+
+    Args:
+        conn: Open SQLite connection.
+        table: Table name to inspect via ``pragma_table_info``.
+        column: Column name to look up (case-sensitive match).
+    """
+    rows = conn.execute(
+        "SELECT name FROM pragma_table_info(?)", (table,)
+    ).fetchall()
+    return any(row[0] == column for row in rows)
