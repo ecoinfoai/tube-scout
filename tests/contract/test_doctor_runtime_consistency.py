@@ -19,10 +19,8 @@ from __future__ import annotations
 import re
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
-
 
 # ---------------------------------------------------------------------------
 # Check functions exist
@@ -41,7 +39,7 @@ def test_check_isolated_venvs_function_exists() -> None:
 
 def test_check_main_venv_leak_function_exists() -> None:
     """`_check_main_venv_leak` returns a single _CheckResult."""
-    from tube_scout.cli.doctor import _CheckResult, _check_main_venv_leak
+    from tube_scout.cli.doctor import _check_main_venv_leak, _CheckResult
 
     r = _check_main_venv_leak()
     assert isinstance(r, _CheckResult)
