@@ -295,6 +295,172 @@ def _probe_isolated_venv_version(
     )
 
 
+def _probe_asr_venv_gpu() -> _CheckResult:
+    """Probe functional CUDA visibility from inside the ASR isolated venv.
+
+    Spec 020 follow-up: ``ASR venv`` row only proves that
+    ``ctranslate2`` / ``faster-whisper`` import successfully. This probe
+    additionally confirms that the GPU is reachable by the same
+    interpreter that will actually run ASR. Runs a one-line python in
+    ``~/.cache/tube-scout/venvs/asr/bin/python`` to avoid leaking
+    heavy ML imports into the main venv (spec 020 F-3).
+
+    Returns:
+        ``_CheckResult`` with label ``"ASR venv GPU"``. PASS when
+        ``ctranslate2.get_cuda_device_count() > 0``; WARN when 0
+        (CPU-only fallback); FAIL on import error, timeout, or
+        unparseable stdout.
+    """
+    from pathlib import Path  # noqa: PLC0415
+
+    from tube_scout.services import isolated_venv  # noqa: PLC0415
+
+    label = "ASR venv GPU"
+    vp = Path(str(isolated_venv.ASR_VENV_PATH))
+    if not vp.exists():
+        return _CheckResult(
+            label,
+            _FAIL,
+            f"absent — run `tube-scout doctor --sync-isolated-venvs` ({vp})",
+        )
+    python_bin = vp / "bin" / "python"
+
+    probe_src = (
+        "import ctranslate2;"
+        "dc = ctranslate2.get_cuda_device_count();"
+        "cts = ctranslate2.get_supported_compute_types('cuda') if dc > 0 else [];"
+        "print(dc, *cts)"
+    )
+    try:
+        result = subprocess.run(
+            [str(python_bin), "-c", probe_src],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        return _CheckResult(label, _WARN, "probe timeout", f"venv={vp}")
+    except OSError as exc:
+        return _CheckResult(label, _FAIL, f"probe failed: {exc}", f"venv={vp}")
+
+    if result.returncode != 0:
+        err = result.stderr.strip()
+        stderr_tail = err.splitlines()[-1] if err else "?"
+        return _CheckResult(
+            label,
+            _FAIL,
+            f"ctranslate2 import error: {stderr_tail[:200]}",
+            result.stderr.strip()[:500],
+        )
+
+    stdout = result.stdout.strip()
+    parts = stdout.split()
+    if not parts:
+        return _CheckResult(label, _WARN, "probe output unparseable", stdout[:200])
+    try:
+        device_count = int(parts[0])
+    except ValueError:
+        return _CheckResult(label, _WARN, "probe output unparseable", stdout[:200])
+
+    compute_types = parts[1:]
+    if device_count == 0:
+        return _CheckResult(
+            label,
+            _WARN,
+            "no CUDA device visible from asr venv (CPU-only fallback)",
+        )
+    ct_summary = ", ".join(compute_types[:4]) if compute_types else "?"
+    return _CheckResult(
+        label,
+        _PASS,
+        f"CUDA device count = {device_count}, compute_types: {ct_summary}",
+    )
+
+
+def _probe_embed_venv_gpu() -> _CheckResult:
+    """Probe functional CUDA visibility from inside the embed isolated venv.
+
+    Spec 020 follow-up: ``Embed venv`` row only proves the
+    ``sentence-transformers`` import. This probe additionally confirms
+    that ``torch.cuda.is_available()`` returns ``True`` for the same
+    interpreter, with a real device name. Runs a one-line python in
+    ``~/.cache/tube-scout/venvs/embed/bin/python`` so the main process
+    never imports torch (spec 020 F-3).
+
+    Returns:
+        ``_CheckResult`` with label ``"Embed venv GPU"``. PASS when
+        ``torch.cuda.is_available()`` and ``device_count > 0``; WARN
+        when CUDA is not available; FAIL on import error, timeout, or
+        unparseable stdout.
+    """
+    from pathlib import Path  # noqa: PLC0415
+
+    from tube_scout.services import isolated_venv  # noqa: PLC0415
+
+    label = "Embed venv GPU"
+    vp = Path(str(isolated_venv.EMBED_VENV_PATH))
+    if not vp.exists():
+        return _CheckResult(
+            label,
+            _FAIL,
+            f"absent — run `tube-scout doctor --sync-isolated-venvs` ({vp})",
+        )
+    python_bin = vp / "bin" / "python"
+
+    probe_src = (
+        "import torch;"
+        "avail = torch.cuda.is_available();"
+        "dc = torch.cuda.device_count();"
+        "name = torch.cuda.get_device_name(0) if avail else '';"
+        "print(avail, dc, name)"
+    )
+    try:
+        result = subprocess.run(
+            [str(python_bin), "-c", probe_src],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        return _CheckResult(label, _WARN, "probe timeout", f"venv={vp}")
+    except OSError as exc:
+        return _CheckResult(label, _FAIL, f"probe failed: {exc}", f"venv={vp}")
+
+    if result.returncode != 0:
+        err = result.stderr.strip()
+        stderr_tail = err.splitlines()[-1] if err else "?"
+        return _CheckResult(
+            label,
+            _FAIL,
+            f"torch import error: {stderr_tail[:200]}",
+            result.stderr.strip()[:500],
+        )
+
+    stdout = result.stdout.strip()
+    parts = stdout.split(maxsplit=2)
+    if len(parts) < 2:
+        return _CheckResult(label, _WARN, "probe output unparseable", stdout[:200])
+    avail_token = parts[0]
+    try:
+        device_count = int(parts[1])
+    except ValueError:
+        return _CheckResult(label, _WARN, "probe output unparseable", stdout[:200])
+    device_name = parts[2].strip() if len(parts) >= 3 else ""
+
+    if avail_token != "True" or device_count == 0:
+        return _CheckResult(
+            label,
+            _WARN,
+            "no CUDA device visible from embed venv (CPU-only fallback)",
+        )
+    suffix = f", {device_name}" if device_name else ""
+    return _CheckResult(
+        label,
+        _PASS,
+        f"{device_count} device{suffix}",
+    )
+
+
 def _check_isolated_venvs() -> list[_CheckResult]:
     """Return the ASR + Embed venv probe rows for the spec 020 report."""
     from tube_scout.services import isolated_venv  # noqa: PLC0415
@@ -306,12 +472,14 @@ def _check_isolated_venvs() -> list[_CheckResult]:
             package_label="faster-whisper",
             extra="asr",
         ),
+        _probe_asr_venv_gpu(),
         _probe_isolated_venv_version(
             isolated_venv.EMBED_VENV_PATH,
             import_target="sentence_transformers",
             package_label="sentence-transformers",
             extra="embed",
         ),
+        _probe_embed_venv_gpu(),
     ]
 
 

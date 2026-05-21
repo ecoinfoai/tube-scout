@@ -28,13 +28,20 @@ import pytest
 
 
 def test_check_isolated_venvs_function_exists() -> None:
-    """`_check_isolated_venvs` returns a list of _CheckResult rows."""
+    """`_check_isolated_venvs` returns a list of _CheckResult rows.
+
+    Spec 020 follow-up adds two functional GPU rows interleaved with
+    the venv-existence rows, so the list now holds 4 entries:
+    ``ASR venv`` / ``ASR venv GPU`` / ``Embed venv`` / ``Embed venv GPU``.
+    """
     from tube_scout.cli.doctor import _check_isolated_venvs
 
     results = _check_isolated_venvs()
     assert isinstance(results, list)
-    # ASR venv row + Embed venv row = 2 rows
-    assert len(results) == 2
+    labels = [r.label for r in results]
+    assert labels == [
+        "ASR venv", "ASR venv GPU", "Embed venv", "Embed venv GPU"
+    ], labels
 
 
 def test_check_main_venv_leak_function_exists() -> None:
@@ -80,15 +87,15 @@ def test_check_isolated_venvs_asr_ok_when_venv_resolves(
     monkeypatch.setattr(doctor_mod, "subprocess", _FakeSubprocess(fake_run))
 
     results = doctor_mod._check_isolated_venvs()
-    asr_row, embed_row = results
-    assert asr_row.label == "ASR venv"
+    rows = {r.label: r for r in results}
+    asr_row = rows["ASR venv"]
+    embed_row = rows["Embed venv"]
     assert asr_row.status == _PASS, asr_row
     # Detail line must follow the contract format
     assert "faster-whisper" in asr_row.detail
     assert "1.0.3" in asr_row.detail
     assert str(asr_venv) in asr_row.detail
 
-    assert embed_row.label == "Embed venv"
     assert embed_row.status == _PASS, embed_row
     assert "sentence-transformers" in embed_row.detail
     assert "2.7.0" in embed_row.detail
@@ -112,7 +119,9 @@ def test_check_isolated_venvs_fail_when_venv_missing(
     )
 
     results = doctor_mod._check_isolated_venvs()
-    asr_row, embed_row = results
+    rows = {r.label: r for r in results}
+    asr_row = rows["ASR venv"]
+    embed_row = rows["Embed venv"]
     assert asr_row.status == _FAIL
     assert "uv sync" in asr_row.detail
     assert "--extra asr" in asr_row.detail
@@ -270,7 +279,9 @@ def test_asr_detail_matches_contract_regex(
 
     monkeypatch.setattr(doctor_mod, "subprocess", _FakeSubprocess(fake_run))
 
-    asr_row, embed_row = doctor_mod._check_isolated_venvs()
+    rows = {r.label: r for r in doctor_mod._check_isolated_venvs()}
+    asr_row = rows["ASR venv"]
+    embed_row = rows["Embed venv"]
     assert _ASR_DETAIL_RE.match(asr_row.detail), asr_row.detail
     assert _EMBED_DETAIL_RE.match(embed_row.detail), embed_row.detail
 
@@ -288,6 +299,43 @@ def test_leak_pass_detail_matches_contract_regex(
 
     r = doctor_mod._check_main_venv_leak()
     assert _LEAK_DETAIL_RE.match(r.detail), r.detail
+
+
+# ---------------------------------------------------------------------------
+# Spec 020 follow-up: GPU readiness rows ordering.
+#
+# The functional GPU probes for the isolated venvs MUST render between
+# the venv-existence row and the next section:
+#
+#     ASR venv         …
+#     ASR venv GPU     …   <-- new
+#     Embed venv       …
+#     Embed venv GPU   …   <-- new
+#     Main venv leak   …
+# ---------------------------------------------------------------------------
+
+
+def test_run_checks_includes_gpu_rows_in_correct_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_run_checks` must emit the two GPU rows immediately after their
+    corresponding venv-existence rows and before `Main venv leak`."""
+    from tube_scout.cli import doctor as doctor_mod
+
+    labels = [r.label for r in doctor_mod._run_checks(verbose=False)]
+    # Required labels are all present
+    for required in ("ASR venv", "ASR venv GPU", "Embed venv", "Embed venv GPU", "Main venv leak"):
+        assert required in labels, f"missing row: {required!r} in {labels}"
+
+    idx = {label: labels.index(label) for label in (
+        "ASR venv", "ASR venv GPU", "Embed venv", "Embed venv GPU", "Main venv leak"
+    )}
+    # ASR venv GPU immediately follows ASR venv
+    assert idx["ASR venv GPU"] == idx["ASR venv"] + 1, idx
+    # Embed venv GPU immediately follows Embed venv
+    assert idx["Embed venv GPU"] == idx["Embed venv"] + 1, idx
+    # Main venv leak is after both GPU rows
+    assert idx["Main venv leak"] > idx["Embed venv GPU"], idx
 
 
 # ---------------------------------------------------------------------------
