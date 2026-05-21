@@ -104,15 +104,25 @@ def _transcribe(
 
 
 def _parse_argv(argv: list[str]) -> argparse.Namespace:
-    """Parse wrapper argv. ``--input <video_id>`` is required."""
+    """Parse wrapper argv. ``--input <video_id>`` is optional.
+
+    The authoritative source of ``video_id`` is the stdin JSON payload
+    (per research.md R-2). The argv flag is preserved as an optional
+    echo for manual invocations like
+    ``python -m tube_scout.services.asr_subprocess_wrapper --input vid42``.
+    """
     parser = argparse.ArgumentParser(
         prog="tube_scout.services.asr_subprocess_wrapper",
         description="Isolated-venv ASR wrapper (spec 020 F-3).",
     )
     parser.add_argument(
         "--input",
-        required=True,
-        help="Video id this transcription belongs to (echoed in stdout JSON).",
+        required=False,
+        default=None,
+        help=(
+            "Optional video id echo. Falls back to ``video_id`` field of "
+            "the stdin JSON payload when omitted."
+        ),
     )
     return parser.parse_args(argv)
 
@@ -199,7 +209,7 @@ def main(
         stderr.write(f"ASR transcription failed: {exc}\n")
         return 2
 
-    result["video_id"] = ns.input
+    result["video_id"] = ns.input or payload.get("video_id")
     stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
     return 0
 
