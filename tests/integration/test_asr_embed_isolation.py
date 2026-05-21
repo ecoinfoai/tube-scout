@@ -139,6 +139,138 @@ def test_asr_wrapper_main_returns_one_on_invalid_stdin() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "beam_size,vad_filter,device_index",
+    [
+        (5, True, 0),
+        (10, False, 1),
+        (1, True, 7),
+    ],
+)
+def test_asr_wrapper_forwards_tuning_knobs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    beam_size: int,
+    vad_filter: bool,
+    device_index: int,
+) -> None:
+    """beam_size, vad_filter, and device_index must reach `transcribe_audio`.
+
+    Audit follow-up to T053-T055: the cutover initially dropped these
+    three knobs at the wrapper boundary (Issue 1 + Issue 2). This case
+    pins the round-trip: payload field -> `_transcribe` kwarg ->
+    `transcribe_audio` kwarg + ``CUDA_VISIBLE_DEVICES`` env pinning.
+    """
+    from tube_scout.services import asr_subprocess_wrapper
+
+    wav_path = tmp_path / "fake.wav"
+    wav_path.write_bytes(b"\x00\x00")
+
+    captured: dict[str, object] = {}
+
+    def spy_transcribe(**kwargs: object) -> dict[str, object]:
+        captured.update(kwargs)
+        return {
+            "segments": [],
+            "language_detected": "ko",
+            "duration": 0.0,
+            "asr_quality_flags": {},
+            "caption_source_detail": "asr:test",
+        }
+
+    stdin_obj = {
+        "video_id": "abc",
+        "audio_path": str(wav_path),
+        "language": "ko",
+        "model": "large-v3",
+        "device": "cuda",
+        "device_index": device_index,
+        "compute_type": "int8",
+        "beam_size": beam_size,
+        "vad_filter": vad_filter,
+    }
+    stdin = io.StringIO(json.dumps(stdin_obj))
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+
+    # Clear so we can assert the wrapper set it. Test scope only —
+    # production runs the wrapper in its own subprocess.
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+    with patch.object(asr_subprocess_wrapper, "_transcribe", side_effect=spy_transcribe):
+        exit_code = asr_subprocess_wrapper.main(
+            argv=["--input", "abc"],
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+    assert exit_code == 0, stderr.getvalue()
+    assert captured.get("beam_size") == beam_size, (
+        f"beam_size silently dropped: got {captured.get('beam_size')!r}"
+    )
+    assert captured.get("vad_filter") == vad_filter, (
+        f"vad_filter silently dropped: got {captured.get('vad_filter')!r}"
+    )
+    assert captured.get("device_index") == device_index, (
+        f"device_index silently dropped: got {captured.get('device_index')!r}"
+    )
+    # The wrapper must pin CUDA_VISIBLE_DEVICES before the lazy
+    # faster_whisper import so CTranslate2 sees the right device set.
+    import os as _os
+
+    assert _os.environ.get("CUDA_VISIBLE_DEVICES") == str(device_index), (
+        "wrapper must set CUDA_VISIBLE_DEVICES from the device_index payload"
+    )
+
+
+def test_transcribe_via_isolated_venv_forwards_tuning_knobs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`transcribe_via_isolated_venv` includes the new fields in stdin_json."""
+    from tube_scout.services import asr as asr_service
+    from tube_scout.services import isolated_venv
+
+    wav_path = tmp_path / "fake.wav"
+    wav_path.write_bytes(b"\x00\x00")
+
+    captured: dict[str, object] = {}
+
+    def fake_invoke_wrapper(**kwargs: object) -> dict[str, object]:
+        captured.update(kwargs)
+        return {
+            "segments": [],
+            "language_detected": "ko",
+            "duration": 0.0,
+            "asr_quality_flags": {},
+            "caption_source_detail": "asr:test",
+        }
+
+    monkeypatch.setattr(
+        isolated_venv, "ensure_asr_venv", lambda **_kw: tmp_path / "asr_venv"
+    )
+    monkeypatch.setattr(isolated_venv, "invoke_wrapper", fake_invoke_wrapper)
+
+    asr_service.transcribe_via_isolated_venv(
+        wav_path,
+        model_size="large-v3",
+        compute_type="int8",
+        device="cuda",
+        device_index=3,
+        language="ko",
+        beam_size=8,
+        vad_filter=False,
+    )
+
+    stdin_json = captured["stdin_json"]
+    assert isinstance(stdin_json, str)
+    payload = json.loads(stdin_json)
+    assert payload["beam_size"] == 8
+    assert payload["vad_filter"] is False
+    assert payload["device_index"] == 3
+
+
 def test_asr_wrapper_main_returns_two_on_runtime_error(tmp_path: Path) -> None:
     """transcribe_audio raises → exit code 2 (system fault)."""
     from tube_scout.services import asr_subprocess_wrapper

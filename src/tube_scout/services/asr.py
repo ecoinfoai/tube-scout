@@ -529,8 +529,10 @@ def transcribe_via_isolated_venv(
     model_size: ModelSize = "large-v3",
     compute_type: ComputeType = "int8_float16",
     device: Device = "cuda",
-    device_index: int = 0,  # noqa: ARG001  (forwarded for API parity)
+    device_index: int = 0,
     language: str = "ko",
+    beam_size: int = 5,
+    vad_filter: bool = True,
 ) -> TranscribeResult:
     """Transcribe a WAV via the isolated ASR venv subprocess.
 
@@ -548,11 +550,15 @@ def transcribe_via_isolated_venv(
         model_size: Whisper model size.
         compute_type: Quantization type.
         device: ``"cuda"`` or ``"cpu"``.
-        device_index: GPU device index. Forwarded for API parity with
-            :func:`transcribe_audio` even though the wrapper currently
-            ignores it — the wrapper inherits ``CUDA_VISIBLE_DEVICES``
-            from the parent shell.
+        device_index: GPU device index. Forwarded via the stdin JSON
+            payload AND used to set ``CUDA_VISIBLE_DEVICES`` inside
+            the wrapper before the lazy ``faster_whisper`` import, so
+            the value actually selects the device.
         language: Forced transcription language.
+        beam_size: Beam search width forwarded to
+            :func:`transcribe_audio`.
+        vad_filter: Enable silero-VAD filtering (FR-017 default
+            ``True``).
 
     Returns:
         Same shape as :func:`transcribe_audio`.
@@ -578,7 +584,10 @@ def transcribe_via_isolated_venv(
         "language": language,
         "model": str(model_size),
         "device": str(device),
+        "device_index": int(device_index),
         "compute_type": str(compute_type),
+        "beam_size": int(beam_size),
+        "vad_filter": bool(vad_filter),
     })
     result = isolated_venv.invoke_wrapper(
         venv_path=asr_venv,

@@ -746,6 +746,8 @@ def _collect_transcripts_asr(  # noqa: C901
                 device=resolved_device,
                 device_index=device_index,
                 language=language,
+                beam_size=beam_size,
+                vad_filter=vad_filter,
             )
         except Exception as exc:
             console.print(f"[yellow]asr fail[/yellow] {video_id}: {exc}")
