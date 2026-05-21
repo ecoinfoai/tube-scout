@@ -1,6 +1,6 @@
 # tube-scout Development Guidelines
 
-Auto-generated from all feature plans. Last updated: 2026-05-20
+Auto-generated from all feature plans. Last updated: 2026-05-21
 
 ## Active Technologies
 - Python 3.11 + typer, rich, google-api-python-client, google-auth-oauthlib, youtube-transcript-api, pandas, polars, plotly, jinja2, pydantic v2, nbformat, anthropic (new), openai (new), statsmodels (new — ARIMA), prophet (new), transformers + torch (new — KoBERT/KoELECTRA) (002-v2-analytics-expansion)
@@ -74,7 +74,7 @@ cd src [ONLY COMMANDS FOR ACTIVE TECHNOLOGIES][ONLY COMMANDS FOR ACTIVE TECHNOLO
 Python 3.11: Follow standard conventions
 
 ## Recent Changes
-- 020-cross-spec-integration-closure: Added Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`). Rust 1.75+ 워크스페이스(spec 019 의 `rust/crates/{tube-scout-core, tube-scout-reuse}`)는 그대로 사용하되 *수정 없음* — B-6 boundary 에서 worker binary 무수정 명시. + 기존 surface 변경 없음. typer, rich, pydantic v2, polars, faster-whisper (`[asr]`), sentence-transformers (`[embed]`), jinja2, plotly, openpyxl. **신규 PyPI 0 건** — Q4 의 가상환경 분리는 `uv sync --extra asr` / `uv sync --extra embed` 를 *별도 venv 두 개* 로 운영하는 패턴이라 의존성 surface 자체는 무변경.
+- 020-cross-spec-integration-closure (2026-05-21, closure): 5 zero-base cross-spec 결함(F-1~F-5) 정식 fix. F-1 `departments.json` 권위 + `channels.json` 1-release 호환 + legacy migration helper. F-2 `_schema_version` 권위 채택(SQLite v5). F-3 ASR/embed 격리 venv (`~/.cache/tube-scout/venvs/{asr,embed}` 서브프로세스 래퍼) + `tube-scout doctor` 의 main-venv leak probe. F-4 OAuth scope 사전 합집합 + isatty headless 가드. F-5 integration-gate.sh 0-byte 재현 + `bypass_count == 0` 게이트. Phase 1-8 code-complete (HEAD `e5ea538`), Phase 9 docs + closure board 커밋. **신규 invariant §5 main-venv ML leak** 추가 (아래 *Consistency Invariants* 참조). 신규 PyPI 0 건; venv 분리는 `uv sync --extra asr` / `--extra embed` 를 **별도 cache venv 2 개**에 적용하는 운영 패턴.
 - 019-reuse-rust-worker (2026-05-18, /speckit.plan 완료): 학과 단위 전수 nC2 재사용 탐지 + 신규 영상 incremental 대조 + Rust 분석 워커 (별도 OS 프로세스 격리). 사용자 명령 `tube-scout reuse <analyze|status|rebuild>`. Python orchestrator + Rust 워커 바이너리 (`tube-scout-worker`) 의 subprocess + SQLite WAL + stdout JSON line 경계. SQLite v4 → v5 마이그레이션 (`reuse_runs`, `reuse_checkpoints` 신규 + `comparison_results` 7 컬럼 확장). Python 측 신규 PyPI 0 건. Rust workspace `rust/crates/{tube-scout-core, tube-scout-reuse}` 신설. Constitution Technology Stack "Python 3.11 only" 조항 VIOLATION (Complexity Tracking 에 justification, 후속 amendment 예정).
 - 018-ingest-persist-idempotent: Added Python 3.11 (pinned via `flake.nix` devShell + `pyproject.toml`). + typer, rich, pydantic v2, polars, faster-whisper (≥1.0.0, `[asr]` optional extra), CTranslate2 4.x, ffmpeg/fpcalc (chromaprint). **신규 PyPI 의존성 0 건** — spec 013/017 의 기존 surface 안에서 완결.
 
@@ -134,5 +134,29 @@ flake.nix update did not flow through to LD_LIBRARY_PATH / dlopen).
          library, did I update flake.nix in the same PR?
    - [ ] If this PR added a `cudaPackages.*` entry to `gpuLibPath`,
          did I use the `(p.lib or p)` fallback (§3)?
+   - [ ] If this PR touched ASR or embedding code paths, did I confirm
+         `tube-scout doctor` still reports `Main venv leak: PASS`
+         (per §5 below)?
+
+5. **Main `.venv` MUST NOT carry torch / faster-whisper /
+   sentence-transformers** (spec 020 F-3, audit 2026-05-21).
+   ASR and embed workloads are isolated to dedicated subprocess venvs at
+   `~/.cache/tube-scout/venvs/asr` and `~/.cache/tube-scout/venvs/embed`.
+   Installing those packages into the main project `.venv` (e.g.
+   accidental `uv sync --extra asr` on the repo root, or a CI matrix
+   that collapses extras into a single environment) **silently bypasses
+   the subprocess wrappers** and reintroduces the GPU memory contention
+   that motivated F-3.
+   - The `_check_main_venv_leak` probe in `tube-scout doctor` is the
+     authoritative check (T057 / spec 020 Phase 8). PASS = `torch`
+     absent from main `.venv`.
+   - The contract is **main `.venv` lean**, not "torch globally
+     forbidden" — the isolated cache venvs SHOULD have torch.
+   - If a leak is detected, the recovery is operator-side:
+     `rm -rf .venv && uv sync` (lean reinstall, no extras). Source
+     code must never be modified to "tolerate" a leaked main venv.
+   - This invariant DOES NOT apply to ml-sentiment / ml-forecast extras
+     when they are explicitly opted into for a developer's own venv —
+     production deployments rely on the lean default surface.
 
 <!-- MANUAL ADDITIONS END -->
