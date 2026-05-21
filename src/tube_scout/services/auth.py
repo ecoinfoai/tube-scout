@@ -546,25 +546,60 @@ def authenticate_channel(alias: str) -> Credentials:
 
 
 def register_channel(alias: str) -> ChannelRegistration:
-    """Register a new channel via OAuth flow.
+    """Obtain an OAuth token for an already-registered channel alias.
 
-    Opens a browser for OAuth login, auto-detects the channel ID via
-    channels.list(mine=True), saves the token, and updates the registry.
+    Spec 020 FR-003: ``tube-scout auth --channel <alias>`` MUST NOT
+    mutate ``departments.json``. The registry is the operator's
+    responsibility — ``tube-scout admin add-department`` is the only
+    surface that writes rows. This function therefore requires the
+    alias to be pre-registered, drives the OAuth flow, persists the
+    refreshed token to ``~/.config/tube-scout/tokens/<alias>.json``
+    (0600 atomic), and returns a :class:`ChannelRegistration` view
+    synthesised from the registry row + the freshly obtained token.
+
+    The OAuth-returned ``channel_id`` is compared against the
+    registered value; a mismatch deletes the just-written token file
+    and raises so an operator who authenticated with the wrong Google
+    account does not end up with a token bound to the wrong channel.
 
     Args:
-        alias: Department alias (e.g., "nursing"). ASCII alphanumeric,
-            hyphens, underscores only.
+        alias: Department alias previously registered via
+            ``tube-scout admin add-department --alias <alias> ...``.
 
     Returns:
-        ChannelRegistration for the newly registered channel.
+        :class:`ChannelRegistration` view of the registered row.
 
     Raises:
-        FileNotFoundError: If client secret file is not found.
+        UserFacingError: When ``alias`` is not pre-registered, or the
+            OAuth flow returns a channel_id that does not match the
+            registered one.
+        FileNotFoundError: If the client secret file is not found.
         ValueError: If no channel is found on the authenticated account.
+        InteractiveAuthRequired: If stdin is not a TTY.
     """
+    from tube_scout.cli.errors import UserFacingError  # noqa: PLC0415
+
     _validate_alias(alias)
     tokens_path = _tokens_dir()
     tokens_path.mkdir(parents=True, exist_ok=True)
+
+    # Spec 020 FR-003 precondition: alias must already live in
+    # departments.json. The operator pre-registers via the admin
+    # command; this OAuth surface only refreshes tokens.
+    registry = load_registry(tokens_path)
+    if alias not in registry:
+        raise UserFacingError(
+            message=(
+                f"Alias '{alias}' is not registered. Run "
+                f"'tube-scout admin add-department --alias {alias} "
+                "--display-name '<name>' --channel-id UC... "
+                "--secret-env-var <ENV_VAR>' first, then re-run this "
+                "command to obtain the OAuth token."
+            ),
+            next_command=(
+                f"tube-scout admin add-department --alias {alias} ..."
+            ),
+        )
 
     # idea6 NFR-IDEA6-003 §"Headless guard" (B7): refuse the
     # interactive OAuth flow when stdin is not a TTY (systemd / CI).
@@ -590,28 +625,42 @@ def register_channel(alias: str) -> ChannelRegistration:
     # Take first channel (multi-channel selection is for interactive use)
     channel = items[0]
     channel_id = channel["id"]
-    channel_name = channel["snippet"]["title"]
 
-    # Save token file
+    # Save token file (atomic, 0600).
     token_file = tokens_path / f"{alias}.json"
     _secure_write(token_file, creds.to_json())
 
-    # Update registry
-    now = datetime.now(UTC).isoformat()
-    reg = ChannelRegistration(
+    # Spec 020 FR-003 channel-id guard: the OAuth-returned channel must
+    # match the row registered via add-department. A mismatch usually
+    # means the operator authenticated with the wrong Google account;
+    # we delete the just-written token so it cannot be silently reused.
+    registered_entry = registry[alias]
+    if channel_id != registered_entry.channel_id:
+        token_file.unlink(missing_ok=True)
+        raise UserFacingError(
+            message=(
+                f"OAuth channel_id mismatch for alias '{alias}': "
+                f"registered={registered_entry.channel_id!r} but the "
+                f"authenticated account owns channel_id={channel_id!r}. "
+                "Re-run auth with the correct Google account, or update "
+                "the registered channel_id via "
+                f"'tube-scout admin update-department --alias {alias} "
+                f"--channel-id {channel_id}'."
+            ),
+            next_command=f"tube-scout auth --channel {alias}",
+        )
+
+    # Synthesize a ChannelRegistration view from the registry row + the
+    # now-fresh token. We deliberately do NOT write back to the registry
+    # (FR-003): the registry already holds the canonical row.
+    return ChannelRegistration(
         alias=alias,
-        channel_id=channel_id,
-        channel_name=channel_name,
-        registered_at=now,
-        last_used_at=now,
+        channel_id=registered_entry.channel_id,
+        channel_name=registered_entry.channel_name,
+        registered_at=registered_entry.registered_at,
+        last_used_at=datetime.now(UTC).isoformat(),
         token_path=str(token_file),
     )
-
-    registry = load_registry(tokens_path)
-    registry[alias] = reg
-    save_registry(tokens_path, registry)
-
-    return reg
 
 
 def revoke_channel(alias: str) -> None:

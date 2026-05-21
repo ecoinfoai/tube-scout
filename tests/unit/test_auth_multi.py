@@ -266,8 +266,46 @@ class TestAuthenticateChannel:
             authenticate_channel("nonexistent")
 
 
+def _seed_department(
+    config_dir: Path, *, alias: str, channel_id: str, display_name: str
+) -> Path:
+    """Seed ``departments.json`` with one row so spec 020 FR-003 preconditions pass.
+
+    Spec 020 makes the OAuth surface read-only with respect to the
+    registry — the alias must already exist before ``register_channel``
+    is invoked. The previous fixture wrote ``channels.json`` which the
+    legacy flow then re-wrote; the spec 020 flow asks the operator to
+    run ``admin add-department`` first instead.
+    """
+    now = datetime.now(UTC).isoformat()
+    payload = {
+        "departments": [
+            {
+                "alias": alias,
+                "display_name": display_name,
+                "channel_id": channel_id,
+                "secret_env_var": (
+                    f"TUBE_SCOUT_{alias.upper().replace('-', '_')}_CLIENT_SECRET"
+                ),
+                "created_at": now,
+                "updated_at": now,
+                "legacy_channels_json_migrated_at": None,
+            }
+        ]
+    }
+    dept_file = config_dir / "departments.json"
+    dept_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return dept_file
+
+
 class TestRegisterChannel:
-    """Tests for register_channel function."""
+    """Tests for register_channel function (spec 020 FR-003 adapted).
+
+    Spec 020 makes ``departments.json`` the operator-managed authority;
+    ``register_channel`` no longer creates registry rows. Each test
+    pre-seeds the alias and asserts the on-disk registry stays
+    byte-identical after the OAuth handshake.
+    """
 
     @pytest.fixture(autouse=True)
     def _force_tty(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -277,8 +315,18 @@ class TestRegisterChannel:
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
 
     @pytest.mark.usefixtures("_mock_tokens_dir")
-    def test_register_saves_token_and_registry(self, tokens_dir: Path) -> None:
+    def test_register_saves_token_and_does_not_touch_registry(
+        self, tokens_dir: Path, config_dir: Path
+    ) -> None:
         from tube_scout.services.auth import SCOPES
+
+        registry_file = _seed_department(
+            config_dir,
+            alias="newdept",
+            channel_id="UCnewchannelid1234567890",
+            display_name="Seeded Dept",
+        )
+        before_bytes = registry_file.read_bytes()
 
         mock_creds = MagicMock()
         mock_creds.to_json.return_value = '{"token": "fake"}'
@@ -319,15 +367,32 @@ class TestRegisterChannel:
 
         assert reg.alias == "newdept"
         assert reg.channel_id == "UCnewchannelid1234567890"
-        assert reg.channel_name == "New Dept Channel"
-        assert (tokens_dir / "newdept.json").exists()
-
-        registry = load_registry(tokens_dir)
-        assert "newdept" in registry
+        # Token file exists at 0600.
+        token_file = tokens_dir / "newdept.json"
+        assert token_file.exists()
+        # Registry on-disk byte-identical (spec 020 FR-003).
+        assert registry_file.read_bytes() == before_bytes
 
     @pytest.mark.usefixtures("_mock_tokens_dir")
-    def test_register_no_channel_found_raises(self, tokens_dir: Path) -> None:
+    def test_register_unregistered_alias_raises(self, tokens_dir: Path) -> None:
+        """Spec 020 FR-003 precondition: alias must already be registered."""
+        from tube_scout.cli.errors import UserFacingError
+
+        with pytest.raises(UserFacingError, match="not registered"):
+            register_channel("missing")
+
+    @pytest.mark.usefixtures("_mock_tokens_dir")
+    def test_register_no_channel_found_raises(
+        self, tokens_dir: Path, config_dir: Path
+    ) -> None:
         from tube_scout.services.auth import SCOPES
+
+        _seed_department(
+            config_dir,
+            alias="emptydept",
+            channel_id="UCemptyseededidxxxxxxxxx",
+            display_name="Empty Dept",
+        )
 
         mock_creds = MagicMock()
         mock_creds.scopes = list(SCOPES)
@@ -357,8 +422,18 @@ class TestRegisterChannel:
                 register_channel("emptydept")
 
     @pytest.mark.usefixtures("_mock_tokens_dir")
-    def test_register_auto_detects_channel_id(self, tokens_dir: Path) -> None:
+    def test_register_returns_registered_channel_id(
+        self, tokens_dir: Path, config_dir: Path
+    ) -> None:
+        """Returned ChannelRegistration reflects the registry row, not OAuth."""
         from tube_scout.services.auth import SCOPES
+
+        _seed_department(
+            config_dir,
+            alias="autodept",
+            channel_id="UCautodetectedchan123abc",
+            display_name="Auto Detected Channel",
+        )
 
         mock_creds = MagicMock()
         mock_creds.to_json.return_value = '{"token": "fake"}'

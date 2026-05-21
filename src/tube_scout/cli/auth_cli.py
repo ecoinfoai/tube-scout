@@ -234,22 +234,27 @@ def _revoke_channel(alias: str) -> None:
 def _register_channel_device_flow(
     alias: str, *, _browser_fallback: bool = False
 ) -> None:
-    """Register a channel using RFC 8628 device-code flow.
+    """Obtain an OAuth token for a pre-registered alias via device-code flow.
+
+    Spec 020 FR-003: this surface MUST NOT mutate ``departments.json``.
+    The alias has to be pre-registered via
+    ``tube-scout admin add-department``; this function only performs the
+    RFC 8628 device-code OAuth handshake and writes the resulting token
+    to ``~/.config/tube-scout/tokens/<alias>.json`` (0600 atomic). On a
+    channel_id mismatch the just-written token file is removed.
 
     When the OAuth client type does not support device authorization
     (HTTP 401 invalid_client), falls back to browser-redirect flow once.
     The ``_browser_fallback`` guard prevents recursive re-entry.
 
     Args:
-        alias: Department alias for the channel.
+        alias: Department alias previously registered via add-department.
         _browser_fallback: Internal guard — True when already in fallback path.
     """
     import json  # noqa: PLC0415
-    from datetime import UTC, datetime  # noqa: PLC0415
 
     from googleapiclient.discovery import build as build_api  # noqa: PLC0415
 
-    from tube_scout.models.config import ChannelRegistration  # noqa: PLC0415
     from tube_scout.services.auth import (  # noqa: PLC0415
         SCOPES,
         _authorized_http,
@@ -258,11 +263,30 @@ def _register_channel_device_flow(
         _tokens_dir,
         _validate_alias,
         load_registry,
-        save_registry,
     )
     from tube_scout.services.auth_device_flow import DeviceFlow  # noqa: PLC0415
 
     _validate_alias(alias)
+
+    tokens_path = _tokens_dir()
+    tokens_path.mkdir(parents=True, exist_ok=True)
+
+    # Spec 020 FR-003 precondition: alias must already live in
+    # departments.json. Reject BEFORE running the OAuth round-trip so
+    # we never end up with a token file whose alias has no registry row.
+    registry = load_registry(tokens_path)
+    if alias not in registry:
+        console.print(
+            "[red]"
+            f"Alias '{alias}' is not registered. Run "
+            f"'tube-scout admin add-department --alias {alias} "
+            "--display-name '<name>' --channel-id UC... "
+            "--secret-env-var <ENV_VAR>' first, then re-run this "
+            "command to obtain the OAuth token."
+            "[/red]"
+        )
+        raise typer.Exit(code=2)
+    registered_entry = registry[alias]
 
     try:
         secret_path = _default_client_secret_path()
@@ -274,8 +298,6 @@ def _register_channel_device_flow(
         console.print(f"[red]Could not load client secret: {e}[/red]")
         raise typer.Exit(code=1)
 
-    tokens_path = _tokens_dir()
-    tokens_path.mkdir(parents=True, exist_ok=True)
     token_file = tokens_path / f"{alias}.json"
 
     flow = DeviceFlow(client_id=client_id, client_secret=client_secret, alias=alias)
@@ -335,19 +357,24 @@ def _register_channel_device_flow(
     channel_id = channel["id"]
     channel_name = channel["snippet"]["title"]
 
-    now = datetime.now(UTC).isoformat()
-    reg = ChannelRegistration(
-        alias=alias,
-        channel_id=channel_id,
-        channel_name=channel_name,
-        registered_at=now,
-        last_used_at=now,
-        token_path=str(token_file),
-    )
-
-    registry = load_registry(tokens_path)
-    registry[alias] = reg
-    save_registry(tokens_path, registry)
+    # Spec 020 FR-003 channel-id guard: the OAuth-returned channel must
+    # match the row registered via add-department. A mismatch usually
+    # means the operator authenticated with the wrong Google account;
+    # we delete the just-written token so it cannot be silently reused.
+    if channel_id != registered_entry.channel_id:
+        token_file.unlink(missing_ok=True)
+        console.print(
+            "[red]"
+            f"OAuth channel_id mismatch for alias '{alias}': "
+            f"registered={registered_entry.channel_id!r} but the "
+            f"authenticated account owns channel_id={channel_id!r}. "
+            "Re-run auth with the correct Google account, or update "
+            "the registered channel_id via "
+            f"'tube-scout admin update-department --alias {alias} "
+            f"--channel-id {channel_id}'."
+            "[/red]"
+        )
+        raise typer.Exit(code=2)
 
     console.print(
         f"[green]Channel '{alias}' registered via device-code flow "

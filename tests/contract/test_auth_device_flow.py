@@ -332,14 +332,47 @@ class TestDeviceFlowInvalidClient:
             )
 
     def test_register_channel_device_flow_falls_back_to_browser_once(
-        self, tmp_path
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """When device flow raises ClientTypeNotSupportedForDeviceFlow, fall back to
-        browser-redirect exactly once (recursion guard prevents infinite fallback)."""
+        browser-redirect exactly once (recursion guard prevents infinite fallback).
+
+        Spec 020 FR-003: ``_register_channel_device_flow`` requires the
+        alias to be pre-registered in ``departments.json``. Pin
+        ``TUBE_SCOUT_CONFIG_DIR`` to an isolated tmp dir and seed the
+        ``nursing`` row so the precondition check passes; the fallback
+        path is what the test is actually exercising.
+        """
+        import json as _json  # noqa: PLC0415
+        from datetime import UTC  # noqa: PLC0415
+        from datetime import datetime as _datetime
         from unittest.mock import patch  # noqa: PLC0415
 
         from tube_scout.cli.errors import (
             ClientTypeNotSupportedForDeviceFlow,  # noqa: PLC0415
+        )
+
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        monkeypatch.setenv("TUBE_SCOUT_CONFIG_DIR", str(config_dir))
+        now = _datetime.now(UTC).isoformat()
+        (config_dir / "departments.json").write_text(
+            _json.dumps(
+                {
+                    "departments": [
+                        {
+                            "alias": "nursing",
+                            "display_name": "Test",
+                            "channel_id": "UCxxxxxxxxxxxxxxxxxxxxxx",
+                            "secret_env_var": "TUBE_SCOUT_NURSING_CLIENT_SECRET",
+                            "created_at": now,
+                            "updated_at": now,
+                            "legacy_channels_json_migrated_at": None,
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
         )
 
         secret_file = tmp_path / "secret.json"
