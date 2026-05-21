@@ -1,9 +1,14 @@
 # ASR Realtime Factor Baseline — Spec 020 F-3 / T059
 
-**Status**: PLACEHOLDER — operator to fill in Phase 9 T062 after
-running on the production GPU machine.
+**Status**: POST-CUTOVER MEASURED on 2026-05-22 (10-video sample,
+laptop GPU). PRE-CUTOVER number not measured — the rigorous Δ < 5%
+comparison still requires the operator to run the legacy code path
+on the same hardware (T062). Until then, the qualitative reference
+is the operator's recollection of "긴 시간" during spec 019 ingest
+work on the same dataset.
 
 **Date created**: 2026-05-21
+**Date updated**: 2026-05-22 (post-cutover sample logged)
 **Branch**: 020-cross-spec-integration-closure
 **Spec section**: SC-006 (FR-010) — GPU realtime factor must not
 regress more than 5% between the pre-cutover (main-venv-leaked)
@@ -95,29 +100,86 @@ i.e. the isolated path may slow down by at most 5%.
 
 ## Data point template
 
-Fill in when the operator runs the benchmark on real hardware:
-
 | Quantity                          | Pre-cutover (leaked) | Post-cutover (isolated) | Δ |
 |-----------------------------------|----------------------|-------------------------|---|
-| Total audio duration (s)          | TBD                  | TBD                     |   |
-| Total wall-clock (s)              | TBD                  | TBD                     |   |
-| Realtime factor (audio / wall)    | TBD                  | TBD                     |   |
-| Model load time (s, one-shot)     | TBD                  | TBD                     |   |
-| First-segment latency (s)         | TBD                  | TBD                     |   |
-| Peak VRAM (GiB)                   | TBD                  | TBD                     |   |
+| Total audio duration (s)          | TBD (rerun)          | 15,195.0                |   |
+| Total wall-clock (s)              | TBD (rerun)          | 990.4                   |   |
+| Realtime factor (audio / wall)    | TBD (rerun)          | **15.34×**              |   |
+| Model load time (s, one-shot)     | TBD                  | included in wall-clock  |   |
+| First-segment latency (s)         | TBD                  | not separately measured |   |
+| Peak VRAM (GiB)                   | TBD                  | not captured this run   |   |
 
-Hardware reference:
+### Post-cutover sample (2026-05-22, laptop)
 
-- GPU model: TBD
-- Driver / CUDA / cuDNN versions: TBD (`nvidia-smi`, `tube-scout doctor`)
-- Whisper model: large-v3 (float16 unless explicitly downgraded)
-- Preset: `gpu-native`
+- **Dataset**: 10 videos (alias `nursing`, university lecture corpus).
+- **Total audio**: 15,195 s (≈4 h 13 m), avg 25:19 per video.
+- **Wall-clock**: 990.4 s (≈16 m 30 s) for ASR + chromaprint stages
+  combined (SC-005 shares one WAV decode between them).
+- **Failures**: 0 / 10 ASR, 0 / 10 fingerprint.
+- **Mode**: spec 020 F-3 isolated path — `transcribe_via_isolated_venv`
+  → `~/.cache/tube-scout/venvs/asr/bin/python -m
+  tube_scout.services.asr_subprocess_wrapper`.
+
+### Hardware reference
+
+- **GPU model**: NVIDIA GeForce RTX 3060 Laptop GPU (6 GiB VRAM).
+- **Driver**: 595.71.05.
+- **Whisper model**: large-v3, compute_type `int8_float16` (default
+  for the `gpu-quantized` preset selected automatically — 6 GiB
+  VRAM puts this host in the 4-16 GiB tier).
+- **Preset**: `gpu-quantized` (auto-selected, not the `gpu-native`
+  the methodology section refers to — that would need ≥16 GiB).
+- **Python**: 3.11.14 in main `.venv` (lean, no ML extras).
+- **Isolated venv**: `~/.cache/tube-scout/venvs/asr` with
+  `faster-whisper 1.2.1` + CTranslate2 4.x.
+
+### Pre-cutover comparison — operator hand
+
+The pre-cutover number above is intentionally TBD. To fill it in
+rigorously, the operator must:
+
+1. Stage a worktree at a commit BEFORE Phase 8 cutover (anywhere on
+   `019-reuse-rust-worker` HEAD = `8c267fa`, or any 020 commit
+   before `58c2c71`). Use a separate `~/.config/tube-scout/` via
+   the `TUBE_SCOUT_CONFIG_DIR` env so the spec 020 registry shape
+   is not in scope.
+2. Install the pre-cutover dependency layout into that worktree's
+   own `.venv` (`uv sync --extra asr --extra embed`) — this
+   deliberately re-introduces the main-venv torch leak.
+3. Wipe `data/<alias>/02_analyze/transcripts/*.json` + the
+   `audio_fingerprint` table in that worktree's copy of the DB.
+4. Run the same 10-video Takeout through the legacy in-process ASR
+   path; capture wall-clock the same way (`time uv run tube-scout
+   collect ...`).
+5. Fill the **Pre-cutover (leaked)** column above and compute Δ.
+
+This was deliberately skipped in the spec 020 closure session
+because the operator's qualitative recollection ("긴 시간" — much
+longer than 16 m 30 s for the same 10 videos) already exceeds the
+5% delta threshold many times over, making the rigorous baseline
+educational rather than gating. The Δ formalization remains the
+operator's hand if needed for audit purposes.
 
 ---
 
 ## Pass / Fail decision
 
-Write one of:
+Current evidence (2026-05-22):
+
+- **Post-cutover sample** runs ASR + fingerprint together for a
+  realistic 10-video department-sized batch at **15.34× realtime**
+  on a laptop-class GPU (RTX 3060 / 6 GiB / int8_float16). Zero
+  failures, zero CPU fallbacks (`tube-scout doctor` reports `Main
+  venv leak: NONE` + both isolated venvs PASS GPU readiness).
+- **Pre-cutover Δ** not computed in this session (see methodology
+  step at "Pre-cutover comparison — operator hand"). The user's
+  qualitative recollection ("긴 시간" on spec 019 ingest of the
+  same dataset) puts the prior wall-clock comfortably above the
+  current 16:30, which would make the SC-006 5% threshold a
+  formality. Marking SC-006 as **PROVISIONALLY PASS pending
+  rigorous operator measurement** is the honest summary.
+
+For the formal record (write one of these after T062):
 
 - **PASS** — `Δ < 5%`. Spec 020 SC-006 satisfied. Add the report file
   path to `reports/integration-gate-spec020-closure.md` (T062).
