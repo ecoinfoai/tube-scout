@@ -371,15 +371,18 @@ class TestRemoveDepartment:
 
 
 class TestAuthLeavesRegistryUntouched:
-    def test_token_refresh_does_not_mutate_departments_json(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from tube_scout.services import auth as auth_mod
-        from tube_scout.services import (
-            registry_writer as writer_mod,  # type: ignore[import-not-found]
-        )
+    """Scenario 7 (T039): ``tube-scout auth --channel <alias>`` MUST NOT
+    mutate ``departments.json``. Both OAuth surfaces are exercised end-to-end
+    with the network calls mocked — the browser-redirect flow that lives in
+    :func:`services.auth.register_channel` and the device-code flow inline
+    inside :func:`cli.auth_cli._register_channel_device_flow`.
+    """
 
-        _invoke(
+    _CHANNEL_ID = "UCabcdefghijklmnopqrstuv"
+
+    def _seed_nursing(self) -> bytes:
+        """Pre-register ``nursing`` via admin add-department and return bytes."""
+        result = _invoke(
             "admin",
             "add-department",
             "--alias",
@@ -387,35 +390,358 @@ class TestAuthLeavesRegistryUntouched:
             "--display-name",
             "간호학과",
             "--channel-id",
-            "UCabcdefghijklmnopqrstuv",
+            self._CHANNEL_ID,
             "--secret-env-var",
             "TUBE_SCOUT_NURSING_CLIENT_SECRET",
             env_extra=_required_env(),
         )
-        before_bytes = _registry_path().read_bytes()
+        assert result.exit_code == 0, result.stdout + (result.stderr or "")
+        return _registry_path().read_bytes()
 
-        # Spy on the registry writer; ensure no write call occurs during
-        # any code path that the auth flow exercises.
-        write_calls: list = []
-        original = writer_mod.write_registry
+    def _install_writer_spies(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[list, list]:
+        """Spy on every code path that could persist registry state.
 
-        def _spy(*args: object, **kw: object) -> object:
-            write_calls.append((args, kw))
-            return original(*args, **kw)
+        Returns (writer_calls, save_registry_calls).
+        """
+        from tube_scout.services import auth as auth_mod
+        from tube_scout.services import (
+            registry_writer as writer_mod,  # type: ignore[import-not-found]
+        )
 
-        monkeypatch.setattr(writer_mod, "write_registry", _spy)
+        writer_calls: list = []
+        save_calls: list = []
+        original_write = writer_mod.write_registry
+        original_save = auth_mod.save_registry
 
-        # Simulate a token-refresh entry point. `register_channel` would
-        # normally drive the OAuth flow; for the contract test we just
-        # exercise the registry-touching surface of the refresh path.
-        # The contract says: NO write to departments.json on auth flow.
-        try:
-            auth_mod.load_registry()  # public read-only access is allowed
-        except Exception:
-            pass
+        def _spy_write(*args: object, **kw: object) -> object:
+            writer_calls.append((args, kw))
+            return original_write(*args, **kw)
 
-        assert write_calls == []
+        def _spy_save(*args: object, **kw: object) -> object:
+            save_calls.append((args, kw))
+            return original_save(*args, **kw)
+
+        monkeypatch.setattr(writer_mod, "write_registry", _spy_write)
+        monkeypatch.setattr(auth_mod, "save_registry", _spy_save)
+        return writer_calls, save_calls
+
+    def _channels_list_response(self, channel_id: str) -> dict:
+        return {
+            "items": [
+                {
+                    "id": channel_id,
+                    "snippet": {"title": "간호학과 Channel"},
+                }
+            ]
+        }
+
+    def test_load_registry_alone_does_not_write(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Sanity: public read-only ``load_registry`` performs no writes."""
+        from tube_scout.services import auth as auth_mod
+
+        before_bytes = self._seed_nursing()
+        writer_calls, save_calls = self._install_writer_spies(monkeypatch)
+
+        auth_mod.load_registry()
+
+        assert writer_calls == []
+        assert save_calls == []
         assert _registry_path().read_bytes() == before_bytes
+
+    def test_browser_register_channel_does_not_mutate_registry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``services.auth.register_channel`` must not touch departments.json."""
+        from unittest.mock import MagicMock, patch
+
+        from tube_scout.services import auth as auth_mod
+        from tube_scout.services.auth import SCOPES
+
+        before_bytes = self._seed_nursing()
+        writer_calls, save_calls = self._install_writer_spies(monkeypatch)
+
+        # NFR-IDEA6-003: pretend stdin is a TTY so the headless guard
+        # does not short-circuit the OAuth flow.
+        import sys
+
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+        mock_creds = MagicMock()
+        mock_creds.to_json.return_value = '{"token": "fake"}'
+        mock_creds.scopes = list(SCOPES)
+        mock_creds.granted_scopes = list(SCOPES)
+
+        mock_flow = MagicMock()
+        mock_flow.run_local_server.return_value = mock_creds
+
+        with (
+            patch(
+                "tube_scout.services.auth.InstalledAppFlow.from_client_secrets_file",
+                return_value=mock_flow,
+            ),
+            patch(
+                "tube_scout.services.auth._default_client_secret_path",
+                return_value=Path("/fake/client_secret.json"),
+            ),
+            patch(
+                "tube_scout.services.auth.build",
+            ) as mock_build,
+        ):
+            mock_service = MagicMock()
+            mock_build.return_value = mock_service
+            ch_list = mock_service.channels.return_value.list
+            ch_list.return_value.execute.return_value = (
+                self._channels_list_response(self._CHANNEL_ID)
+            )
+
+            auth_mod.register_channel("nursing")
+
+        # Contract: zero writes to the registry; token file is the only
+        # persistence side-effect.
+        assert writer_calls == [], (
+            f"register_channel wrote to registry: {writer_calls}"
+        )
+        assert save_calls == [], (
+            f"register_channel called save_registry: {save_calls}"
+        )
+        assert _registry_path().read_bytes() == before_bytes, (
+            "departments.json must be byte-identical after register_channel"
+        )
+
+        # Token file IS expected to exist with 0600 permissions.
+        token_file = Path(os.environ["TUBE_SCOUT_TOKENS_DIR"]) / "nursing.json"
+        assert token_file.exists()
+        assert oct(token_file.stat().st_mode & 0o777) == oct(0o600)
+
+    def test_browser_register_channel_rejects_unregistered_alias(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``register_channel`` MUST refuse aliases not pre-registered."""
+        from tube_scout.cli.errors import UserFacingError
+        from tube_scout.services import auth as auth_mod
+
+        # No seed: registry is empty.
+        writer_calls, save_calls = self._install_writer_spies(monkeypatch)
+
+        with pytest.raises((UserFacingError, KeyError)) as exc_info:
+            auth_mod.register_channel("nursing")
+
+        message = str(exc_info.value).lower()
+        assert "not registered" in message or "admin add-department" in message
+        # And zero writes from the rejection path.
+        assert writer_calls == []
+        assert save_calls == []
+
+    def test_browser_register_channel_rejects_channel_id_mismatch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Mismatched OAuth channel_id triggers a clear error + token cleanup."""
+        from unittest.mock import MagicMock, patch
+
+        from tube_scout.services import auth as auth_mod
+        from tube_scout.services.auth import SCOPES
+
+        before_bytes = self._seed_nursing()
+        writer_calls, save_calls = self._install_writer_spies(monkeypatch)
+
+        import sys
+
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+        mock_creds = MagicMock()
+        mock_creds.to_json.return_value = '{"token": "fake"}'
+        mock_creds.scopes = list(SCOPES)
+        mock_creds.granted_scopes = list(SCOPES)
+
+        mock_flow = MagicMock()
+        mock_flow.run_local_server.return_value = mock_creds
+
+        wrong_channel_id = "UCwrongchannel1234567890"
+
+        with (
+            patch(
+                "tube_scout.services.auth.InstalledAppFlow.from_client_secrets_file",
+                return_value=mock_flow,
+            ),
+            patch(
+                "tube_scout.services.auth._default_client_secret_path",
+                return_value=Path("/fake/client_secret.json"),
+            ),
+            patch(
+                "tube_scout.services.auth.build",
+            ) as mock_build,
+        ):
+            mock_service = MagicMock()
+            mock_build.return_value = mock_service
+            ch_list = mock_service.channels.return_value.list
+            ch_list.return_value.execute.return_value = (
+                self._channels_list_response(wrong_channel_id)
+            )
+
+            with pytest.raises(Exception) as exc_info:
+                auth_mod.register_channel("nursing")
+
+        message = str(exc_info.value).lower()
+        assert "channel" in message and (
+            "mismatch" in message or "does not match" in message
+        )
+        # The just-written token file must be cleaned up so the operator
+        # does not end up with a bound-to-wrong-channel token on disk.
+        token_file = Path(os.environ["TUBE_SCOUT_TOKENS_DIR"]) / "nursing.json"
+        assert not token_file.exists(), (
+            "mismatched-channel token must be cleaned up"
+        )
+        # Registry untouched even on failure.
+        assert writer_calls == []
+        assert save_calls == []
+        assert _registry_path().read_bytes() == before_bytes
+
+    def test_device_flow_register_does_not_mutate_registry(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """``cli.auth_cli._register_channel_device_flow`` must not write."""
+        from unittest.mock import MagicMock, patch
+
+        before_bytes = self._seed_nursing()
+        writer_calls, save_calls = self._install_writer_spies(monkeypatch)
+
+        # Plant a fake client_secret.json on disk so the inline JSON
+        # parse inside _register_channel_device_flow succeeds.
+        fake_secret = tmp_path / "client_secret.json"
+        fake_secret.write_text(
+            json.dumps(
+                {
+                    "installed": {
+                        "client_id": "fake.apps.googleusercontent.com",
+                        "client_secret": "fake-secret",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        token_dict = {
+            "access_token": "ya29.fake",
+            "refresh_token": "1//fake_refresh",
+            "scope": " ".join(
+                [
+                    "https://www.googleapis.com/auth/youtube.force-ssl",
+                    "https://www.googleapis.com/auth/yt-analytics.readonly",
+                ]
+            ),
+        }
+
+        mock_yt_service = MagicMock()
+        ch_list = mock_yt_service.channels.return_value.list
+        ch_list.return_value.execute.return_value = (
+            self._channels_list_response(self._CHANNEL_ID)
+        )
+
+        with (
+            patch(
+                "tube_scout.services.auth._default_client_secret_path",
+                return_value=fake_secret,
+            ),
+            patch(
+                "tube_scout.services.auth_device_flow.DeviceFlow.run",
+                return_value=token_dict,
+            ),
+            patch(
+                "tube_scout.cli.auth_cli.build_api",
+                return_value=mock_yt_service,
+                create=True,
+            ),
+            patch(
+                "googleapiclient.discovery.build",
+                return_value=mock_yt_service,
+            ),
+        ):
+            from tube_scout.cli.auth_cli import _register_channel_device_flow
+
+            _register_channel_device_flow("nursing")
+
+        assert writer_calls == [], (
+            f"device-flow path wrote to registry: {writer_calls}"
+        )
+        assert save_calls == [], (
+            f"device-flow path called save_registry: {save_calls}"
+        )
+        assert _registry_path().read_bytes() == before_bytes
+        # Token file persisted at 0600.
+        token_file = Path(os.environ["TUBE_SCOUT_TOKENS_DIR"]) / "nursing.json"
+        assert token_file.exists()
+        assert oct(token_file.stat().st_mode & 0o777) == oct(0o600)
+
+    def test_device_flow_rejects_unregistered_alias(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Device flow MUST also refuse aliases not pre-registered.
+
+        We plant a usable client_secret.json so the failure point is the
+        alias precondition check (not the secret loader). The DeviceFlow
+        is patched so we'd otherwise succeed — proving the rejection
+        comes from the registry-precondition guard, not a stray failure.
+        """
+        from unittest.mock import patch
+
+        from tube_scout.cli.auth_cli import _register_channel_device_flow
+
+        # No seed: registry is empty.
+        writer_calls, save_calls = self._install_writer_spies(monkeypatch)
+
+        fake_secret = tmp_path / "client_secret.json"
+        fake_secret.write_text(
+            json.dumps(
+                {
+                    "installed": {
+                        "client_id": "fake.apps.googleusercontent.com",
+                        "client_secret": "fake-secret",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Patch DeviceFlow.run so a successful OAuth would otherwise have
+        # written everywhere — the test then asserts the precondition guard
+        # short-circuits BEFORE that side-effect can happen.
+        device_flow_called: list = []
+
+        def _flow_run(*_a: object, **_kw: object) -> dict:
+            device_flow_called.append(True)
+            return {
+                "access_token": "ya29.fake",
+                "refresh_token": "1//fake",
+                "scope": "",
+            }
+
+        import typer as _typer
+
+        with (
+            patch(
+                "tube_scout.services.auth._default_client_secret_path",
+                return_value=fake_secret,
+            ),
+            patch(
+                "tube_scout.services.auth_device_flow.DeviceFlow.run",
+                side_effect=_flow_run,
+            ),
+            pytest.raises((_typer.Exit, Exception)) as exc_info,
+        ):
+            _register_channel_device_flow("nursing")
+
+        if isinstance(exc_info.value, _typer.Exit):
+            assert exc_info.value.exit_code != 0
+        # The guard must short-circuit BEFORE the OAuth flow runs.
+        assert device_flow_called == [], (
+            "precondition check must reject the alias BEFORE running OAuth"
+        )
+        assert writer_calls == []
+        assert save_calls == []
 
 
 # ---------------------------------------------------------------------------
