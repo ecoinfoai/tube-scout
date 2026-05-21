@@ -3,6 +3,21 @@
 E-2.a/D-1.b/ADV-28/C-4/ADV-9/10/ADV-31: checks Python interpreter, Nix devShell,
 faster-whisper import, LD_LIBRARY_PATH CUDA presence, external binaries,
 GPU visibility, and sqlite3 version baseline.
+
+Spec 020 F-3 / T057 extends the report with three runtime-consistency
+lines (per ``contracts/asr_embed_isolation.contract.md`` lines 51–58):
+
+- ``ASR venv``    — existence + ``faster-whisper`` version probe inside
+                    ``~/.cache/tube-scout/venvs/asr``.
+- ``Embed venv``  — same for ``sentence-transformers`` inside the embed
+                    isolated venv.
+- ``Main venv leak`` — ``import torch`` MUST fail in the lean main
+                       ``.venv`` (NONE = good, FAIL = run ``uv sync``
+                       without ML extras).
+
+``--sync-isolated-venvs`` re-runs ``isolated_venv.ensure_*`` with
+``force_resync=True`` before the report so operators can heal a
+broken or missing isolated venv in one command.
 """
 
 from __future__ import annotations
@@ -10,6 +25,7 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 from typing import NamedTuple
 
@@ -237,6 +253,139 @@ def _check_sqlite_version() -> _CheckResult:
     )
 
 
+def _probe_isolated_venv_version(
+    venv_path: object, import_target: str, package_label: str, extra: str
+) -> _CheckResult:
+    """Probe one isolated venv: dir exists + library import returns version.
+
+    Args:
+        venv_path: Path-like to the isolated venv directory.
+        import_target: Python module name to import inside the venv
+            (e.g. ``"faster_whisper"``).
+        package_label: Human-readable name written in the OK detail
+            (e.g. ``"faster-whisper"``).
+        extra: pyproject extra group that needs to be installed
+            (e.g. ``"asr"`` → ``uv sync --extra asr``).
+
+    Returns:
+        A ``_CheckResult`` whose ``label`` is the spec 020 row name
+        (``"ASR venv"`` / ``"Embed venv"``), with ``status`` set to
+        ``_PASS`` on a successful version probe and ``_FAIL`` when
+        either the venv directory is absent or the import fails.
+    """
+    label = "ASR venv" if extra == "asr" else "Embed venv"
+    from pathlib import Path  # noqa: PLC0415  (defer to runtime so tests can patch)
+
+    vp = Path(str(venv_path))
+    if not vp.exists():
+        return _CheckResult(
+            label,
+            _FAIL,
+            f"absent at {vp} — run `uv sync --extra {extra}` (force-resync "
+            f"via `tube-scout doctor --sync-isolated-venvs`)",
+        )
+    # bin/python existence is implied by a successful subprocess return.
+    # OSError on missing interpreter is captured in the except branch
+    # below — collapsing the pre-check avoids a redundant filesystem
+    # round-trip and lets monkeypatched fake_run shortcut for tests.
+    python_bin = vp / "bin" / "python"
+
+    try:
+        result = subprocess.run(
+            [
+                str(python_bin),
+                "-c",
+                f"import {import_target}; print({import_target}.__version__)",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return _CheckResult(
+            label,
+            _FAIL,
+            f"probe failed: {exc}",
+            f"venv={vp}",
+        )
+
+    if result.returncode != 0:
+        return _CheckResult(
+            label,
+            _FAIL,
+            f"{import_target} import failed inside {vp} — run "
+            f"`uv sync --extra {extra}`",
+            result.stderr.strip()[:300],
+        )
+
+    version = result.stdout.strip().splitlines()[0] if result.stdout.strip() else "?"
+    return _CheckResult(
+        label,
+        _PASS,
+        f"{vp}, {package_label} {version}",
+    )
+
+
+def _check_isolated_venvs() -> list[_CheckResult]:
+    """Return the ASR + Embed venv probe rows for the spec 020 report."""
+    from tube_scout.services import isolated_venv  # noqa: PLC0415
+
+    return [
+        _probe_isolated_venv_version(
+            isolated_venv.ASR_VENV_PATH,
+            import_target="faster_whisper",
+            package_label="faster-whisper",
+            extra="asr",
+        ),
+        _probe_isolated_venv_version(
+            isolated_venv.EMBED_VENV_PATH,
+            import_target="sentence_transformers",
+            package_label="sentence-transformers",
+            extra="embed",
+        ),
+    ]
+
+
+def _check_main_venv_leak() -> _CheckResult:
+    """Verify the main ``.venv`` cannot import torch.
+
+    Spec 020 F-3 invariant: the main interpreter (``sys.executable``)
+    must NOT be able to ``import torch``. A successful import means
+    the ``[asr]`` or ``[ml-sentiment]`` extra leaked into the lean
+    venv — operator must run ``uv sync`` (no extras) to rebuild.
+    """
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", "import torch"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return _CheckResult(
+            "Main venv leak",
+            _FAIL,
+            f"probe failed: {exc}",
+            f"interpreter={sys.executable}",
+        )
+
+    if result.returncode != 0:
+        # Non-zero = import failed = no leak = GOOD.
+        return _CheckResult(
+            "Main venv leak",
+            _PASS,
+            f"NONE (torch absent in {sys.executable})",
+        )
+    return _CheckResult(
+        "Main venv leak",
+        _FAIL,
+        (
+            f"LEAK detected — torch importable from {sys.executable}. "
+            "Run `uv sync` (no extras) to rebuild the lean main venv."
+        ),
+    )
+
+
 def _run_checks(*, verbose: bool) -> list[_CheckResult]:
     return [
         _check_python(),
@@ -249,6 +398,8 @@ def _run_checks(*, verbose: bool) -> list[_CheckResult]:
         _check_nvidia_smi(verbose=verbose),
         _check_torch_cuda(),
         _check_sqlite_version(),
+        *_check_isolated_venvs(),
+        _check_main_venv_leak(),
     ]
 
 
@@ -261,12 +412,28 @@ def doctor_command(
         "--exit-code",
         help="Exit 1 if any check is FAIL (default: always exit 0).",
     ),
+    sync_isolated_venvs: bool = typer.Option(
+        False,
+        "--sync-isolated-venvs",
+        help=(
+            "Force-resync the ASR + embed isolated venvs "
+            "(~/.cache/tube-scout/venvs/) before running the checks. "
+            "Use after a [asr]/[embed] extra change in pyproject.toml."
+        ),
+    ),
 ) -> None:
     """Print environment diagnostics for tube-scout runtime dependencies.
 
     Checks Python interpreter, Nix devShell, faster-whisper, LD_LIBRARY_PATH CUDA,
-    external binaries (fpcalc/ffmpeg/sqlite3/nvidia-smi), torch CUDA, sqlite3 version.
+    external binaries (fpcalc/ffmpeg/sqlite3/nvidia-smi), torch CUDA, sqlite3 version,
+    ASR/embed isolated venvs, and the main venv torch leak (spec 020 F-3).
     """
+    if sync_isolated_venvs:
+        from tube_scout.services import isolated_venv  # noqa: PLC0415
+
+        isolated_venv.ensure_asr_venv(force_resync=True)
+        isolated_venv.ensure_embed_venv(force_resync=True)
+
     results = _run_checks(verbose=verbose)
 
     table = Table(title="tube-scout doctor", show_header=True, header_style="bold")
