@@ -16,8 +16,7 @@
 #
 # Usage:
 #   ./scripts/integration-gate.sh --department <alias> \
-#       [--report-dir reports/] [--no-cleanup] \
-#       [--operator-review "<text>"]
+#       [--report-dir reports/] [--operator-review "<text>"]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,13 +24,12 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 DEPARTMENT=""
 REPORT_DIR="${REPO_ROOT}/reports"
-NO_CLEANUP=0
 OPERATOR_REVIEW=""
 
 usage() {
     cat <<'USAGE' >&2
 usage: integration-gate.sh --department <alias> [--report-dir <dir>]
-                           [--no-cleanup] [--operator-review "<text>"]
+                           [--operator-review "<text>"]
 
 Runs the spec 020 zero-base gate (quickstart.md §0 STEP 1-6) for a
 single department alias and writes a reproducibility report under
@@ -48,10 +46,6 @@ while [[ $# -gt 0 ]]; do
         --report-dir)
             REPORT_DIR="${2:?--report-dir requires a path}"
             shift 2
-            ;;
-        --no-cleanup)
-            NO_CLEANUP=1
-            shift
             ;;
         --operator-review)
             OPERATOR_REVIEW="${2:-}"
@@ -91,14 +85,19 @@ precheck_token=false
 precheck_takeout=false
 
 if [[ -f "${DEPARTMENTS_FILE}" ]]; then
-    # Confirm the alias is in fact registered (R-5 a).
-    if python3 -c "
+    # Confirm the alias is in fact registered (R-5 a). Values are passed
+    # via argv (not interpolated into source) so an alias / path that
+    # contains a quote can never break Python parsing or inject code.
+    if python3 - "${DEPARTMENTS_FILE}" "${DEPARTMENT}" <<'PY' 2>/dev/null
 import json, sys
-data = json.loads(open('${DEPARTMENTS_FILE}', encoding='utf-8').read())
-rows = data['departments'] if isinstance(data, dict) and 'departments' in data else data
-aliases = [r['alias'] for r in rows] if isinstance(rows, list) else list(rows.keys())
-sys.exit(0 if '${DEPARTMENT}' in aliases else 1)
-" 2>/dev/null; then
+departments_file, alias = sys.argv[1], sys.argv[2]
+with open(departments_file, encoding="utf-8") as fh:
+    data = json.load(fh)
+rows = data["departments"] if isinstance(data, dict) and "departments" in data else data
+aliases = [r["alias"] for r in rows] if isinstance(rows, list) else list(rows.keys())
+sys.exit(0 if alias in aliases else 1)
+PY
+    then
         precheck_registry=true
     fi
 fi
