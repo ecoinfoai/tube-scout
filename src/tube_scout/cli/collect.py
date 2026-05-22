@@ -210,10 +210,15 @@ def collect_videos_command(
         "--force-refresh",
         help="Ignore checkpoint, re-collect all.",
     ),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Channel alias (uses multi-channel token).",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
 ) -> None:
     """Collect video metadata from YouTube Data API.
@@ -223,7 +228,8 @@ def collect_videos_command(
         project_dir: Projects root directory path.
         project: Existing project path or 'latest'.
         force_refresh: Whether to ignore existing checkpoints.
-        channel: Optional channel alias for multi-channel auth.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
     """
     from tube_scout.cli.errors import UserFacingError, render_error
     from tube_scout.services.auth import (
@@ -232,8 +238,17 @@ def collect_videos_command(
         resolve_channel_alias,
     )
 
+    # Spec 021 — resolve --department/--channel pair. Alias is optional
+    # for this command (None falls through to single-alias auto-select).
+    if department is not None or channel is not None:
+        requested_alias: str | None = resolve_alias(
+            department=department, channel=channel
+        )
+    else:
+        requested_alias = None
+
     try:
-        alias = resolve_channel_alias(channel, load_registry())
+        alias = resolve_channel_alias(requested_alias, load_registry())
     except UserFacingError as e:
         render_error(e)
         raise typer.Exit(code=1)
@@ -397,10 +412,15 @@ def collect_retention_command(
         "--video-id",
         help="Specific video ID to collect retention for.",
     ),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Channel alias (uses multi-channel token).",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
 ) -> None:
     """Collect audience retention data from YouTube Analytics API.
@@ -410,7 +430,8 @@ def collect_retention_command(
         project_dir: Projects root directory path.
         project: Existing project path or 'latest'.
         video_id: Optional specific video ID.
-        channel: Channel alias for alias-keyed token routing.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
     """
     import polars as pl
 
@@ -421,9 +442,18 @@ def collect_retention_command(
         resolve_channel_alias,
     )
 
+    # Spec 021 — resolve --department/--channel pair. Alias is optional
+    # (auto-selects from single-alias registry when None).
+    if department is not None or channel is not None:
+        requested_alias: str | None = resolve_alias(
+            department=department, channel=channel
+        )
+    else:
+        requested_alias = None
+
     try:
-        if channel is not None:
-            alias = channel
+        if requested_alias is not None:
+            alias = requested_alias
         else:
             registry = load_registry()
             alias = resolve_channel_alias(None, registry)
@@ -522,10 +552,15 @@ def collect_comments_command(
         "--include-replies",
         help="Also collect replies for each comment thread.",
     ),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Channel alias (registered via 'tube-scout auth --department ...').",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
 ) -> None:
     """Collect comments for videos from YouTube Data API.
@@ -536,7 +571,8 @@ def collect_comments_command(
         project: Existing project path or 'latest'.
         video_id: Optional specific video ID.
         include_replies: Whether to collect reply threads.
-        channel: Channel alias to authenticate (auto-selects when one alias).
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
     """
     from tube_scout.cli.errors import UserFacingError, render_error
     from tube_scout.services.auth import (
@@ -545,8 +581,17 @@ def collect_comments_command(
         resolve_channel_alias,
     )
 
+    # Spec 021 — resolve --department/--channel pair. Alias is optional
+    # (auto-selects from single-alias registry when None).
+    if department is not None or channel is not None:
+        requested_alias: str | None = resolve_alias(
+            department=department, channel=channel
+        )
+    else:
+        requested_alias = None
+
     try:
-        alias = resolve_channel_alias(channel, load_registry())
+        alias = resolve_channel_alias(requested_alias, load_registry())
     except UserFacingError as e:
         render_error(e)
         raise typer.Exit(code=1)
@@ -1279,10 +1324,15 @@ def collect_analytics_command(
         "--incremental/--full",
         help="Incremental (default) or full re-collection.",
     ),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Channel alias (uses multi-channel token).",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
 ) -> None:
     """Collect YouTube Analytics report data.
@@ -1295,7 +1345,8 @@ def collect_analytics_command(
         report_type: Specific report type to collect.
         video_id: Optional specific video ID.
         incremental: Whether to use incremental sync.
-        channel: Optional channel alias for multi-channel auth.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
     """
     # INTEGRATION: orchestrator preflight — alias resolution then auth routing
     import polars as pl
@@ -1308,6 +1359,15 @@ def collect_analytics_command(
     )
     from tube_scout.storage.parquet_store import write_parquet
 
+    # Spec 021 — resolve --department/--channel pair. Alias is optional
+    # (auto-selects from single-alias registry when None).
+    if department is not None or channel is not None:
+        requested_alias: str | None = resolve_alias(
+            department=department, channel=channel
+        )
+    else:
+        requested_alias = None
+
     data_path = Path(data_dir)
     config = _load_config(data_path)
     mgr = resolve_project(
@@ -1316,7 +1376,7 @@ def collect_analytics_command(
 
     try:
         registry = load_registry()
-        alias = resolve_channel_alias(channel, registry)
+        alias = resolve_channel_alias(requested_alias, registry)
         client = build_analytics_client(alias)
         service = YouTubeAnalyticsService(client=client)
     except UserFacingError as e:
@@ -1469,10 +1529,15 @@ def collect_all_command(
         "--force-refresh",
         help="Ignore checkpoints.",
     ),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Channel alias (uses multi-channel token).",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
 ) -> None:
     """Run all collection steps in sequence.
@@ -1482,11 +1547,21 @@ def collect_all_command(
         project_dir: Projects root directory path.
         project: Existing project path or 'latest'.
         force_refresh: Whether to ignore existing checkpoints.
-        channel: Optional channel alias for multi-channel auth.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
     """
     import time as _time
 
     from tube_scout.models.config import StageResult
+
+    # Spec 021 — resolve --department/--channel pair. Alias is optional
+    # (sub-commands auto-select from single-alias registry when None).
+    if department is not None or channel is not None:
+        alias: str | None = resolve_alias(
+            department=department, channel=channel
+        )
+    else:
+        alias = None
 
     mgr = resolve_project(project_dir, project, producer=is_producer("collect.all"))
     proj_path = str(mgr.project_dir)
@@ -1518,8 +1593,10 @@ def collect_all_command(
             "project": proj_path,
         }
         # Spec 009 FR-006/FR-007 invariant: every stage receives the same
-        # resolved alias. Stage-specific extras follow.
-        kwargs["channel"] = channel
+        # resolved alias. Spec 021 — propagate canonical --department to
+        # sub-stages so they do not re-emit a deprecation warning.
+        kwargs["department"] = alias
+        kwargs["channel"] = None
         if stage_name == "videos":
             kwargs["force_refresh"] = force_refresh
         elif stage_name == "comments":
@@ -1647,10 +1724,15 @@ def collect_bulk_command(
         "--project",
         help="Existing project path or 'latest'.",
     ),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Channel alias (registered via 'tube-scout auth --department ...').",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
 ) -> None:
     """Create or check bulk reporting jobs via YouTube Reporting API.
@@ -1661,7 +1743,8 @@ def collect_bulk_command(
         data_dir: User data directory path.
         project_dir: Projects root directory path.
         project: Existing project path or 'latest'.
-        channel: Channel alias to authenticate (auto-selects when one alias).
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
     """
     from tube_scout.cli.errors import UserFacingError, render_error
     from tube_scout.services.auth import (
@@ -1670,8 +1753,17 @@ def collect_bulk_command(
         resolve_channel_alias,
     )
 
+    # Spec 021 — resolve --department/--channel pair. Alias is optional
+    # (auto-selects from single-alias registry when None).
+    if department is not None or channel is not None:
+        requested_alias: str | None = resolve_alias(
+            department=department, channel=channel
+        )
+    else:
+        requested_alias = None
+
     try:
-        alias = resolve_channel_alias(channel, load_registry())
+        alias = resolve_channel_alias(requested_alias, load_registry())
     except UserFacingError as e:
         render_error(e)
         raise typer.Exit(code=1)

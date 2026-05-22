@@ -83,7 +83,8 @@ class TestCollectVideosThenTranscripts:
                     project_dir=str(project_dir),
                     project=None,
                     force_refresh=False,
-                    channel="nursing",
+                    department="nursing",  # type: ignore[call-arg]
+                    channel=None,  # type: ignore[call-arg]
                 )
             except (SystemExit, Exception) as e:
                 code = getattr(e, "code", 0)
@@ -195,7 +196,8 @@ class TestCollectVideosThenTranscripts:
                     project_dir=str(project_dir),
                     project=None,
                     force_refresh=False,
-                    channel="nursing",
+                    department="nursing",  # type: ignore[call-arg]
+                    channel=None,  # type: ignore[call-arg]
                 )
             except (SystemExit, Exception):
                 pass

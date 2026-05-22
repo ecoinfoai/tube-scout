@@ -34,15 +34,16 @@ class TestCollectAllChannel:
             project_dir="./projects",
             project=None,
             force_refresh=False,
-            channel="간호학과",
+            department="간호학과",  # type: ignore[call-arg]
+            channel=None,  # type: ignore[call-arg]
         )
 
-        # Videos should be called with channel param
+        # Spec 021 — canonical --department propagates to sub-stages so
+        # they do not re-emit a deprecation warning.
         mock_videos.assert_called_once()
         call_kwargs = mock_videos.call_args
-        assert call_kwargs.kwargs.get("channel") == "간호학과" or (
-            len(call_kwargs.args) > 0 and "간호학과" in str(call_kwargs)
-        )
+        assert call_kwargs.kwargs.get("department") == "간호학과"
+        assert call_kwargs.kwargs.get("channel") is None
 
     @patch("tube_scout.cli.collect.collect_analytics_command")
     @patch("tube_scout.cli.collect.collect_retention_command")
@@ -71,7 +72,8 @@ class TestCollectAllChannel:
             project_dir="./projects",
             project=None,
             force_refresh=False,
-            channel=None,
+            department=None,  # type: ignore[call-arg]
+            channel=None,  # type: ignore[call-arg]
         )
 
         mock_videos.assert_called_once()
@@ -112,7 +114,8 @@ class TestCollectAllErrorHandling:
             project_dir="./projects",
             project=None,
             force_refresh=False,
-            channel=None,
+            department=None,  # type: ignore[call-arg]
+            channel=None,  # type: ignore[call-arg]
         )
 
         # Subsequent stages should NOT be called
@@ -147,7 +150,8 @@ class TestCollectAllErrorHandling:
             project_dir="./projects",
             project=None,
             force_refresh=False,
-            channel=None,
+            department=None,  # type: ignore[call-arg]
+            channel=None,  # type: ignore[call-arg]
         )
 
         # Videos ran, comments failed, but transcripts+ should still run

@@ -96,7 +96,8 @@ class TestCollectVideosCommitLatest:
                     project_dir=str(project_dir),
                     project=None,
                     force_refresh=False,
-                    channel="nursing",
+                    department="nursing",  # type: ignore[call-arg]
+                    channel=None,  # type: ignore[call-arg]
                 )
             except SystemExit:
                 pass  # allow non-zero exits, we just check commit_latest
@@ -148,7 +149,8 @@ class TestCollectVideosCommitLatest:
                     project_dir=str(project_dir),
                     project=None,
                     force_refresh=False,
-                    channel="nursing",
+                    department="nursing",  # type: ignore[call-arg]
+                    channel=None,  # type: ignore[call-arg]
                 )
 
         assert len(commit_latest_calls) == 0, (

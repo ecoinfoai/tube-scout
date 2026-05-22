@@ -1283,7 +1283,16 @@ def professor_map(
     display_name: str = typer.Option(
         ..., "--display-name", help="Human-readable name."
     ),
-    channel: str = typer.Option(..., "--channel", help="Channel alias."),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
+        "--channel",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
+    ),
     author: str = typer.Option(
         ..., "--author", help="Author marker or __channel_owner__."
     ),
@@ -1295,18 +1304,20 @@ def professor_map(
         project: Project directory.
         professor_id: Professor identifier.
         display_name: Human-readable name.
-        channel: Channel alias.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         author: Author marker.
         note: Optional notes.
     """
     from tube_scout.services.professor_resolver import map_professor
 
+    alias = resolve_alias(department=department, channel=channel)
     db_path = _ensure_v2_schema(project)
     try:
         mapping = map_professor(
             professor_id=professor_id,
             display_name=display_name,
-            channel_alias=channel,
+            channel_alias=alias,
             author_marker=author,
             db_path=db_path,
             registered_by="cli",
@@ -1375,7 +1386,16 @@ def professor_unmap(
     professor_id: str = typer.Option(
         ..., "--professor-id", help="Professor identifier."
     ),
-    channel: str = typer.Option(..., "--channel", help="Channel alias to remove."),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias to remove (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
+        "--channel",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
+    ),
     author: str = typer.Option(..., "--author", help="Author marker of the row."),
 ) -> None:
     """Remove a professor pool membership row.
@@ -1383,27 +1403,29 @@ def professor_unmap(
     Args:
         project: Project directory.
         professor_id: Professor identifier.
-        channel: Channel alias.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         author: Author marker.
     """
     from tube_scout.services.professor_resolver import unmap_professor
 
+    alias = resolve_alias(department=department, channel=channel)
     db_path = _ensure_v2_schema(project)
     removed = unmap_professor(
         professor_id=professor_id,
-        channel_alias=channel,
+        channel_alias=alias,
         author_marker=author,
         db_path=db_path,
     )
     if removed:
         console.print(
-            f"[green]Unmapped professor '{professor_id}' from channel '{channel}' "
+            f"[green]Unmapped professor '{professor_id}' from channel '{alias}' "
             f"(author: {author}).[/green]"
         )
     else:
         console.print(
             f"[yellow]No membership row found for professor '{professor_id}' "
-            f"on channel '{channel}' (author: {author}).[/yellow]"
+            f"on channel '{alias}' (author: {author}).[/yellow]"
         )
 
 

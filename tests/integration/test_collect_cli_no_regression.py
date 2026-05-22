@@ -66,11 +66,16 @@ def test_command_keeps_data_dir_and_project_dir_options(cmd: Any) -> None:
 
 
 def test_collect_all_signature_preserved() -> None:
-    """``collect_all_command`` keeps its 5-Option public signature.
+    """``collect_all_command`` keeps its public signature.
 
     Spec 002 + 004 callers (``tube-scout collect all --channel ... --force-refresh``)
     rely on these exact names + defaults. After T035-bis refactor the
     helper extraction MUST NOT remove or rename any of them.
+
+    Spec 021 (User Story 1) adds a canonical ``--department`` option
+    alongside the deprecated ``--channel`` alias; ``channel`` keeps
+    its name and ``None`` default for the 0.6.x backward-compat window
+    (removal scheduled for 0.7.0).
     """
     sig = inspect.signature(collect_all_command)
     assert list(sig.parameters) == [
@@ -78,11 +83,16 @@ def test_collect_all_signature_preserved() -> None:
         "project_dir",
         "project",
         "force_refresh",
+        "department",
         "channel",
     ]
     force_refresh = _option_info(collect_all_command, "force_refresh")
     assert force_refresh.default is False
     assert "--force-refresh" in (force_refresh.param_decls or ())
+
+    department = _option_info(collect_all_command, "department")
+    assert department.default is None
+    assert "--department" in (department.param_decls or ())
 
     channel = _option_info(collect_all_command, "channel")
     assert channel.default is None
