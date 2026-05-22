@@ -16,7 +16,8 @@
 #
 # Usage:
 #   ./scripts/integration-gate.sh --department <alias> \
-#       [--report-dir reports/] [--operator-review "<text>"]
+#       [--takeout-dir <path>] [--report-dir reports/] \
+#       [--operator-review "<text>"]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,15 +26,20 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DEPARTMENT=""
 REPORT_DIR="${REPO_ROOT}/reports"
 OPERATOR_REVIEW=""
+TAKEOUT_DIR=""
 
 usage() {
     cat <<'USAGE' >&2
-usage: integration-gate.sh --department <alias> [--report-dir <dir>]
-                           [--operator-review "<text>"]
+usage: integration-gate.sh --department <alias> [--takeout-dir <path>]
+                           [--report-dir <dir>] [--operator-review "<text>"]
 
 Runs the spec 020 zero-base gate (quickstart.md §0 STEP 1-6) for a
 single department alias and writes a reproducibility report under
 --report-dir (default: <repo>/reports).
+
+--takeout-dir is the decompressed Google Takeout root directory that
+STEP 2 passes to `tube-scout collect ingest`. Defaults to
+takeouts/<alias>/ if omitted.
 USAGE
 }
 
@@ -41,6 +47,10 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --department)
             DEPARTMENT="${2:?--department requires an alias}"
+            shift 2
+            ;;
+        --takeout-dir)
+            TAKEOUT_DIR="${2:?--takeout-dir requires a path}"
             shift 2
             ;;
         --report-dir)
@@ -68,6 +78,13 @@ if [[ -z "${DEPARTMENT}" ]]; then
     usage
     exit 2
 fi
+
+# Default the decompressed takeout root from the alias if the operator
+# did not pass --takeout-dir explicitly. The production CLI
+# (`tube-scout collect ingest`) takes the decompressed root, not the
+# archive — operators decompress takeouts/<alias>.zip|tgz to
+# takeouts/<alias>/ before running the gate.
+TAKEOUT_DIR="${TAKEOUT_DIR:-takeouts/${DEPARTMENT}/}"
 
 mkdir -p "${REPORT_DIR}"
 
@@ -198,8 +215,14 @@ PY
 run_step 1 "tube-scout doctor" tube-scout doctor
 
 # STEP 2 — Takeout ingest (quickstart.md §0 STEP 2)
-run_step 2 "tube-scout collect ingest --department ${DEPARTMENT}" \
-    tube-scout collect ingest --department "${DEPARTMENT}"
+#
+# Production CLI requires --channel <alias> (department alias) and
+# --takeout-dir <path> (decompressed Google Takeout root). spec 020
+# carry-over #9 closed here — script + quickstart now byte-identical
+# against the actual `tube-scout collect ingest` surface. spec 021
+# will re-rename --channel to --department under a deprecation alias.
+run_step 2 "tube-scout collect ingest --channel ${DEPARTMENT} --takeout-dir ${TAKEOUT_DIR}" \
+    tube-scout collect ingest --channel "${DEPARTMENT}" --takeout-dir "${TAKEOUT_DIR}"
 
 # STEP 3 — caption embeddings (quickstart.md §0 STEP 3)
 run_step 3 "tube-scout content embed --department ${DEPARTMENT}" \
