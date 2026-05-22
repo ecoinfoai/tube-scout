@@ -525,7 +525,7 @@ def collect_comments_command(
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Channel alias (registered via 'tube-scout auth --channel ...').",
+        help="Channel alias (registered via 'tube-scout auth --department ...').",
     ),
 ) -> None:
     """Collect comments for videos from YouTube Data API.
@@ -1006,7 +1006,7 @@ def collect_transcripts_command(
         except KeyError:
             console.print(
                 f"[red]Error: Channel alias '{alias}' is not registered. "
-                "Run `tube-scout auth --channel <alias>` to register.[/red]"
+                "Run `tube-scout auth --department <alias>` to register.[/red]"
             )
             raise typer.Exit(code=5)
 
@@ -1650,7 +1650,7 @@ def collect_bulk_command(
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Channel alias (registered via 'tube-scout auth --channel ...').",
+        help="Channel alias (registered via 'tube-scout auth --department ...').",
     ),
 ) -> None:
     """Create or check bulk reporting jobs via YouTube Reporting API.
@@ -1899,7 +1899,7 @@ def _collect_fingerprint_local(
     from tube_scout.storage.content_db import insert_audio_fingerprint
 
     if not channel:
-        console.print("[red]--channel is required for --source local.[/red]")
+        console.print("[red]--department is required for --source local.[/red]")
         raise typer.Exit(code=2)
 
     if input_kind not in ("mp4", "wav_16k", "wav_22k"):

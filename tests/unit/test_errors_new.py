@@ -95,7 +95,7 @@ class TestMultipleAliasesNoSelection:
 
     def test_next_command_contains_channel_flag(self) -> None:
         exc = MultipleAliasesNoSelection(aliases=["nursing", "dental"])
-        assert "--channel" in exc.next_command
+        assert "--department" in exc.next_command
 
     def test_next_command_corrected_for_first_alias(self) -> None:
         exc = MultipleAliasesNoSelection(aliases=["nursing", "dental"])
@@ -119,7 +119,7 @@ class TestNoAliasRegistered:
     def test_next_command_suggests_auth(self) -> None:
         exc = NoAliasRegistered()
         assert "auth" in exc.next_command
-        assert "--channel" in exc.next_command
+        assert "--department" in exc.next_command
 
     def test_no_secret_in_message(self) -> None:
         exc = NoAliasRegistered()
@@ -204,7 +204,7 @@ class TestProducerCommandRequiresChannel:
 
     def test_next_command_contains_channel_flag(self) -> None:
         exc = ProducerCommandRequiresChannel(command="collect videos")
-        assert "--channel" in exc.next_command
+        assert "--department" in exc.next_command
 
     def test_no_secret_in_message(self) -> None:
         exc = ProducerCommandRequiresChannel(command="collect videos")

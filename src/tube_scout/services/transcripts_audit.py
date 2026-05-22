@@ -10,7 +10,7 @@ Classification rules — research.md R5 distillation:
 
 - ``private_no_captions_api``: video is private/unlisted AND Captions API
   client is missing or returned no segments. Hint: register the channel
-  via ``tube-scout auth --channel <alias>`` and re-run.
+  via ``tube-scout auth --department <alias>`` and re-run.
 - ``transcripts_disabled``: uploader disabled transcripts. Hint: contact
   uploader; no programmatic fix.
 - ``no_caption_track``: public video but neither manual nor ASR caption
@@ -85,7 +85,7 @@ def classify_miss(
         return (
             "private_no_captions_api",
             "Video is non-public; register channel via 'tube-scout auth"
-            " --channel <alias>' and re-run with that alias.",
+            " --department <alias>' and re-run with that alias.",
         )
 
     if "NoTranscriptFound" in primary_name and not fallback_error:

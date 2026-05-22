@@ -57,7 +57,7 @@ class BrowserRedirectTimeout(UserFacingError):
                 f"Browser-redirect OAuth for '{alias}' timed out."
                 " No partial token has been written."
             ),
-            next_command=f"tube-scout auth --channel {alias}",
+            next_command=f"tube-scout auth --department {alias}",
         )
 
 

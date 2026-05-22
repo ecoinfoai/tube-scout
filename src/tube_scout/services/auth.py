@@ -52,7 +52,7 @@ def _validate_alias(alias: str) -> None:
                 "Aliases must be 1–32 ASCII characters: letters, digits, "
                 "hyphens, underscores; must not start with a hyphen."
             ),
-            next_command="tube-scout auth --channel <safe-alias>",
+            next_command="tube-scout auth --department <safe-alias>",
         )
 
 
@@ -72,7 +72,7 @@ class ScopeReauthRequired(Exception):
             + ", ".join(missing)
         )
         self.next_command = (
-            f"tube-scout auth --revoke {alias} && tube-scout auth --channel {alias}"
+            f"tube-scout auth --revoke {alias} && tube-scout auth --department {alias}"
         )
         super().__init__(self.message)
 
@@ -88,7 +88,7 @@ class InteractiveAuthRequired(Exception):
     def __init__(self, alias: str = "default") -> None:
         self.alias = alias
         self.message = f"OAuth flow requires a TTY for channel '{alias}'."
-        self.next_command = f"ssh to host and run tube-scout auth --channel {alias}"
+        self.next_command = f"ssh to host and run tube-scout auth --department {alias}"
         super().__init__(self.message)
 
 
@@ -516,7 +516,7 @@ def authenticate_channel(alias: str) -> Credentials:
     if alias not in registry:
         raise KeyError(
             f"Channel '{alias}' is not registered. "
-            f"Run 'tube-scout auth --channel {alias}' first."
+            f"Run 'tube-scout auth --department {alias}' first."
         )
 
     reg = registry[alias]
@@ -540,7 +540,7 @@ def authenticate_channel(alias: str) -> Credentials:
 
     raise ValueError(
         f"Token for '{alias}' cannot be refreshed. "
-        "Please re-authenticate with 'tube-scout auth --channel "
+        "Please re-authenticate with 'tube-scout auth --department "
         f"{alias}'."
     )
 
@@ -548,7 +548,7 @@ def authenticate_channel(alias: str) -> Credentials:
 def register_channel(alias: str) -> ChannelRegistration:
     """Obtain an OAuth token for an already-registered channel alias.
 
-    Spec 020 FR-003: ``tube-scout auth --channel <alias>`` MUST NOT
+    Spec 020 FR-003: ``tube-scout auth --department <alias>`` MUST NOT
     mutate ``departments.json``. The registry is the operator's
     responsibility — ``tube-scout admin add-department`` is the only
     surface that writes rows. This function therefore requires the
@@ -644,7 +644,7 @@ def register_channel(alias: str) -> ChannelRegistration:
                 f"'tube-scout admin update-department --alias {alias} "
                 f"--channel-id {channel_id}'."
             ),
-            next_command=f"tube-scout auth --channel {alias}",
+            next_command=f"tube-scout auth --department {alias}",
         )
 
     # Save token file (atomic, 0600) — last side effect, only after
@@ -710,7 +710,7 @@ def resolve_channel_alias(
     - explicit=None, registry has 2+ aliases → raise MultipleAliasesNoSelection
 
     Args:
-        explicit: The alias passed via --channel, or None if omitted.
+        explicit: The alias passed via --department, or None if omitted.
         registry: Mapping of alias → ChannelRegistration (from load_registry).
 
     Returns:
@@ -734,7 +734,7 @@ def resolve_channel_alias(
                     f"Channel alias '{explicit}' is not registered."
                     f" Registered: {', '.join(registry) or '(none)'}."
                 ),
-                next_command=f"tube-scout auth --channel {explicit}",
+                next_command=f"tube-scout auth --department {explicit}",
             )
         return explicit
 

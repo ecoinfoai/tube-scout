@@ -48,7 +48,7 @@ class TestResolveChannelAliasExplicit:
         registry = {"nursing": _make_reg("nursing")}
         with pytest.raises(UserFacingError) as exc_info:
             resolve_channel_alias("unknown", registry)
-        assert "--channel" in exc_info.value.next_command
+        assert "--department" in exc_info.value.next_command
 
 
 class TestResolveChannelAliasZero:
@@ -64,7 +64,7 @@ class TestResolveChannelAliasZero:
         with pytest.raises(NoAliasRegistered) as exc_info:
             resolve_channel_alias(None, {})
         assert "auth" in exc_info.value.next_command
-        assert "--channel" in exc_info.value.next_command
+        assert "--department" in exc_info.value.next_command
 
 
 class TestResolveChannelAliasOneAlias:
@@ -114,7 +114,7 @@ class TestResolveChannelAliasMultiAlias:
         }
         with pytest.raises(MultipleAliasesNoSelection) as exc_info:
             resolve_channel_alias(None, registry)
-        assert "--channel" in exc_info.value.next_command
+        assert "--department" in exc_info.value.next_command
 
     def test_three_aliases_all_listed_in_message(self) -> None:
         registry = {

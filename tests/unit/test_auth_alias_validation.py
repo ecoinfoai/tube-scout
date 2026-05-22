@@ -89,7 +89,7 @@ class TestErrorContents:
         with pytest.raises(UserFacingError) as exc_info:
             _validate_alias("../evil")
         assert "auth" in exc_info.value.next_command
-        assert "--channel" in exc_info.value.next_command
+        assert "--department" in exc_info.value.next_command
 
     def test_no_secret_in_message(self) -> None:
         with pytest.raises(UserFacingError) as exc_info:

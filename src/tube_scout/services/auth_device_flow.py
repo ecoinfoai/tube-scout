@@ -1,7 +1,7 @@
 """OAuth 2.0 Device Authorization Grant (RFC 8628) for headless auth.
 
 Spec 009 FR-011 / FR-013. The device flow is the default for
-``tube-scout auth --channel <alias>``: it does not require a TCP
+``tube-scout auth --department <alias>``: it does not require a TCP
 listener and works in multi-account browser environments.
 
 Endpoints (Google):
@@ -74,7 +74,7 @@ class DeviceFlow:
                     "Could not reach Google device-code endpoint"
                     f" ({exc.__class__.__name__})."
                 ),
-                next_command=f"tube-scout auth --channel {self.alias}",
+                next_command=f"tube-scout auth --department {self.alias}",
             ) from exc
 
         if resp.status_code == 401:
@@ -90,7 +90,7 @@ class DeviceFlow:
                     f"Google device-code endpoint returned HTTP {resp.status_code}: "
                     f"{resp.text[:200]}"
                 ),
-                next_command=f"tube-scout auth --channel {self.alias}",
+                next_command=f"tube-scout auth --department {self.alias}",
             )
         payload: dict[str, Any] = resp.json()
         return payload
@@ -147,7 +147,7 @@ class DeviceFlow:
                         f"Network error while polling Google token endpoint "
                         f"({exc.__class__.__name__})."
                     ),
-                    next_command=f"tube-scout auth --channel {self.alias}",
+                    next_command=f"tube-scout auth --department {self.alias}",
                 ) from exc
 
             if resp.status_code == 200:
@@ -162,7 +162,7 @@ class DeviceFlow:
                         f"Google token endpoint returned non-JSON content "
                         f"(HTTP {resp.status_code}): {resp.text[:200]!r}."
                     ),
-                    next_command=f"tube-scout auth --channel {self.alias}",
+                    next_command=f"tube-scout auth --department {self.alias}",
                 ) from exc
             error = payload.get("error", "")
             if error == "authorization_pending":
@@ -179,7 +179,7 @@ class DeviceFlow:
                         f"Unexpected response from Google token endpoint: "
                         f"HTTP {resp.status_code} {payload}"
                     ),
-                    next_command=f"tube-scout auth --channel {self.alias}",
+                    next_command=f"tube-scout auth --department {self.alias}",
                 )
 
             if time.monotonic() >= deadline:
@@ -222,7 +222,7 @@ class DeviceFlow:
                             f"Google device-code response missing required field "
                             f"'{required}': {device_resp}."
                         ),
-                        next_command=f"tube-scout auth --channel {self.alias}",
+                        next_command=f"tube-scout auth --department {self.alias}",
                     )
             on_code(
                 device_resp["user_code"],

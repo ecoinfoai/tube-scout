@@ -50,7 +50,7 @@ def test_verify_scopes_raises_with_alias_and_next_command() -> None:
     assert err.alias == "nursing"
     assert any("force-ssl" in s for s in err.missing)
     assert "tube-scout auth --revoke nursing" in err.next_command
-    assert "tube-scout auth --channel nursing" in err.next_command
+    assert "tube-scout auth --department nursing" in err.next_command
 
 
 def test_headless_guard_blocks_authenticate(

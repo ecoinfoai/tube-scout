@@ -30,7 +30,7 @@ class TestClassifyMiss:
             {"video_id": "v1", "privacy_status": "private"},
         )
         assert cls == "private_no_captions_api"
-        assert "auth --channel" in hint
+        assert "auth --department" in hint
 
     def test_unlisted_treated_as_private(self) -> None:
         cls, _ = classify_miss(

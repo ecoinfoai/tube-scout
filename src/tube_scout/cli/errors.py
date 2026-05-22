@@ -46,7 +46,7 @@ class LegacyTokenChannelMismatch(UserFacingError):
                 f"Legacy token at '{token_path}' carries channel_id '{channel_id}'"
                 " which is not registered as any alias. The file has been deleted."
             ),
-            next_command="tube-scout auth --channel <name>",
+            next_command="tube-scout auth --department <name>",
         )
 
 
@@ -64,12 +64,12 @@ class LegacyTokenCorrupt(UserFacingError):
                 f"Legacy token at '{token_path}' is corrupt and cannot be migrated"
                 f" ({reason}). The file has been deleted."
             ),
-            next_command="tube-scout auth --channel <name>",
+            next_command="tube-scout auth --department <name>",
         )
 
 
 class MultipleAliasesNoSelection(UserFacingError):
-    """Multiple aliases registered but no --channel flag provided.
+    """Multiple aliases registered but no --department flag provided.
 
     Args:
         aliases: List of currently registered alias names.
@@ -81,9 +81,9 @@ class MultipleAliasesNoSelection(UserFacingError):
         super().__init__(
             message=(
                 f"Multiple channel aliases registered ({alias_list})."
-                " Specify one with --channel."
+                " Specify one with --department."
             ),
-            next_command=f"tube-scout collect <subcommand> --channel {first}",
+            next_command=f"tube-scout collect <subcommand> --department {first}",
         )
 
 
@@ -93,7 +93,7 @@ class NoAliasRegistered(UserFacingError):
     def __init__(self) -> None:
         super().__init__(
             message="No channel aliases are registered.",
-            next_command="tube-scout auth --channel <name>",
+            next_command="tube-scout auth --department <name>",
         )
 
 
@@ -117,7 +117,7 @@ class ClientTypeNotSupportedForDeviceFlow(UserFacingError):
                 " client in Google Cloud Console. Falling back to"
                 " browser-redirect flow."
             ),
-            next_command=f"tube-scout auth --channel {alias} --browser-redirect",
+            next_command=f"tube-scout auth --department {alias} --browser-redirect",
         )
 
 
@@ -134,7 +134,7 @@ class DeviceCodeTimeout(UserFacingError):
                 f"Device-code authorization for '{alias}' timed out."
                 " No partial token has been written."
             ),
-            next_command=f"tube-scout auth --channel {alias}",
+            next_command=f"tube-scout auth --department {alias}",
         )
 
 
@@ -148,7 +148,7 @@ class DeviceCodeAccessDenied(UserFacingError):
     def __init__(self, *, alias: str) -> None:
         super().__init__(
             message=f"Device-code authorization for '{alias}' was denied.",
-            next_command=f"tube-scout auth --channel {alias}",
+            next_command=f"tube-scout auth --department {alias}",
         )
 
 
@@ -161,7 +161,7 @@ class LatestProjectMissing(UserFacingError):
                 "No 'latest' project found. Run 'collect videos' first"
                 " to create a project."
             ),
-            next_command="tube-scout collect videos --channel <alias>",
+            next_command="tube-scout collect videos --department <alias>",
         )
 
 
@@ -175,7 +175,7 @@ class ProducerCommandRequiresChannel(UserFacingError):
     def __init__(self, *, command: str) -> None:
         super().__init__(
             message=f"'{command}' requires a channel alias.",
-            next_command=f"tube-scout {command} --channel <alias>",
+            next_command=f"tube-scout {command} --department <alias>",
         )
 
 

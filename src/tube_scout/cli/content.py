@@ -108,7 +108,7 @@ def _resolve_channel_id(channel: str) -> str:
     if channel not in registry:
         console.print(
             f"[red]Channel '{channel}' not registered. "
-            f"Run 'tube-scout auth --channel {channel}' first.[/red]"
+            f"Run 'tube-scout auth --department {channel}' first.[/red]"
         )
         raise typer.Exit(code=1)
     return registry[channel].channel_id
@@ -343,7 +343,7 @@ def content_embed_command(
     if not transcripts_dir.is_dir():
         console.print(
             f"[red]No transcripts directory at {transcripts_dir}[/red] — "
-            f"run `tube-scout collect ingest --channel {department}` first."
+            f"run `tube-scout collect ingest --department {department}` first."
         )
         raise typer.Exit(code=2)
 
