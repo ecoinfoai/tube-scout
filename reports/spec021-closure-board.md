@@ -134,12 +134,32 @@ operator follow-up.
 | 5 | spec 020 carry-over 41 RED (registry-shape + worker_pool/ASR 영역) | **(B)** spec 022 또는 별도 test-adapter sweep | 본 spec 의 surface 와 disjoint. 본 spec 의 31 GREEN 전환분 외에 *추가 conversion* 은 storage-side wave 가 필요. spec 020 Phase 9 closure board §1 의 동일 recommendation 과 정합. |
 | 6 | pre-existing 4 E501 ruff errors (`admin.py:272`, `registry_legacy_migration.py:78/173`, `registry_writer.py:270`) | **(B)** spec 022 polish | spec 020 carry-over. 본 spec §3.3 Surgical Changes 에 의해 손대지 않음. 1-commit `style:` patch 후보. |
 | 7 | 운영자 real-data byte-identity smoke (`tube-scout collect ingest --channel nursing ...` vs `--department nursing ...`) | **(C)** 운영자 | SC-002 (byte-identity) 의 *production data* 검증. 본 spec 의 contract test 가 *isolated mock-runtime* byte-identity 를 보장하지만 실 GPU + 실 Takeout 데이터의 1:1 비교는 운영자 손이 필요. |
+| 8 | 자동 게이트 (FR-008) surface 확장: 현재 `scripts/*.sh` + `specs/*/quickstart.md` 만 검증. `docs/quickstart.md` + `README.md` + `docs/tutorial.md` 의 *실행 가능 명령 라인* surface 도 자동 게이트에 추가 필요 | **(B)** spec 022 | 본 spec 의 SC-006 추가 검증 단계에서 발견 — `docs/quickstart.md` 의 12 라인 `--channel <alias>` 가 게이트 catch 외라 stale 상태로 머지될 뻔함 (closure 직전 정성 sweep 으로 catch 후 patch commit). 자동 게이트 surface 확장이 영구 보장 수단. |
+| 9 | `docs/quickstart.md` L150 의 `content professor map --channel-alias nursing --author-marker "홍길동"` 자리 (`--channel-alias` / `--author-marker` 는 현 CLI 의 옵션 이름이 아니고 `--display-name` 필수 옵션이 docs 에서 누락) | **(B)** spec 022 | spec 021 이전부터의 docs error. `content professor map` 명령의 실제 옵션은 `--professor-id` / `--display-name` (required) / `--department` / `--channel` (deprecated) / `--author`. spec 021 의 rename surface 가 아닌 일반 docs sync 작업이므로 별도 polish wave 후보. |
+| 10 | `src/tube_scout/cli/collect.py` / `process.py` 등 8 자리의 `help="Work root for channel data directories."` / `help="Process all videos in video_metadata for this channel."` 등 noun "channel" 잔존 | **(B)** spec 022 또는 별도 polish | FR-012 의 *self-reference* 범위는 옵션 이름 / CLI 호출 예시이며 일반 noun 은 surface 외 — 본 spec 의 명시적 Out of Scope. 운영자 mental model 의 일관성 정비 차원에서 spec 022 polish 후보. T022 audit 가 의도적으로 noun 은 손대지 않은 것과 부합. |
 
-**Result**: 0× (A), 6× (B), 1× (C). Phase 6 polish 는 mechanical
-verification + small edits + 본 문서 산출. 본 spec 안에서 추가
-implementation 필요 없음.
+**Result**: 0× (A), 9× (B), 1× (C). Phase 6 polish 는 mechanical
+verification + small edits + 본 문서 산출. 추가 SC sweep (SC-001 ~ SC-007
++ doctor) 중 SC-006 단계에서 발견된 `docs/quickstart.md` 12 라인
+`--channel <alias>` 잔존은 spec 021 surface 내 mechanical patch 로 즉시
+close (별도 `docs(quickstart):` commit) — *carry-over 7-10* 의 9 / 10 항목은
+spec 022 polish wave 후보로 분류.
 
-## 5. Closure Signals
+## 5. Additional SC Sweep (Phase 6 post-commit verification)
+
+Phase 6 polish commit (`86cddc4`) 후 closure 신뢰도 보강을 위해 추가
+정성 sweep 을 1 회 진행. 결과 — 1 fixable gap (SC-006) catch + 즉시
+patch commit, 나머지는 spec 022 carry-over 분류.
+
+| # | Criterion | 결과 | 비고 |
+|---|---|---|---|
+| SC-001 | `tube-scout --help` tree 옵션 매트릭스 (32 명령 sweep) | **PASS** | 모든 alias-receiving 명령이 `--department` 노출 + 25 명령이 `--channel` deprecation alias + `(deprecated, removed in 0.7.0)` 마커 표시. `content embed` / `reuse {analyze,rebuild,status}` 는 spec 019/020 부터 `--department` 채택 (옛 `--channel` 받은 적 없어 alias 추가 surface 외). `transcript export` 는 `--video-id` 기반 alias 받는 surface 아님. |
+| SC-005 | `grep -rn "\bchannel\b" src/ docs/ scripts/ specs/` 검수 (1191 hits) | **PASS** | 옵션 이름 alias 의미 잔존 0 (자동 게이트 영구 보장). 86 hits = `channel_id` YouTube ID layer (FR-011 보존). 87 hits = `--channel` deprecation alias body (FR-002 보존). 2 hits = `channels.json` legacy (spec 020 약속). 나머지는 noun "channel" / docstring / 함수 내부 local var (FR-012 self-reference 범위 외). |
+| SC-006 | `docs/` 명령별 옵션 대응표 cheat sheet 0 건 + 권장 명령 surface 정합 | **PASS (patched)** | cheat sheet 0 건 확인. *추가 발견*: `docs/quickstart.md` 12 라인이 `--channel <alias>` 를 권장 명령으로 표기 (자동 게이트 surface 외) — 즉시 patch commit. |
+| SC-007 | `docs/migration-channel-to-department.md` FR-010 5 항목 검증 | **PASS** | (a) 옛↔새 대응표 7 행 / (b) suppress 안내 (env var + `--quiet`) / (c) 0.7.0 제거 일정 / (d) `--channel-id` 와 `--department` 의미 차이 단락 / (e) 외부 자동화 5 체크리스트. Bonus: 한국어 요약 동봉. |
+| doctor | `tube-scout doctor` 핵심 항목 (spec 020 invariant 보존) | **PASS** | **Main venv leak: PASS** (torch absent in main `.venv` — invariant §5 보존). ASR venv GPU: PASS (CUDA device count = 1). Embed venv GPU: PASS (RTX 3060). `TUBE_SCOUT_CHANNEL_ID_<ALIAS>` row label 에 FR-006 표준 문구 byte-identical 포함. FAIL 3 + WARN 3 은 Nix shell 외부 실행 + env var 미설정으로 expected. |
+
+## 6. Closure Signals
 
 - ✅ pytest Δ = +104 PASS / −31 FAIL / 0 new RED
 - ✅ shell regression 6/6 PASS (Companion Work invariant 보존)
@@ -152,5 +172,8 @@ implementation 필요 없음.
 - ✅ `_deprecation.resolve_alias` 헬퍼 + 글로벌 `--quiet` + env var
   suppress 3 경로 모두 contract-tested
 - ✅ FR-006 표준 문구 5 surface 에서 literal substring grep PASS
+- ✅ Additional SC sweep PASS (SC-001 / SC-005 / SC-006 patched /
+  SC-007 / doctor)
+- ✅ Main venv leak PASS (invariant §5 보존)
 
 **Closure**: spec 021 code-complete. 0.6.2 release 진입 가능.

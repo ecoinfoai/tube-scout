@@ -142,7 +142,7 @@ The shortest meaningful run (one Takeout archive, one professor):
 # Ingest the archive: parse CSVs, run ASR, extract fingerprints
 tube-scout collect ingest \
   --takeout-dir /path/to/Takeout-export \
-  --channel nursing
+  --department nursing
 
 # Register a faculty pool
 tube-scout content professor map \
@@ -166,19 +166,19 @@ Full walkthrough: [Use case 1 →](use-cases/01-duplication-detection.md)
 
 ```bash
 # Pull metadata + comments + retention (retention needs OAuth)
-tube-scout collect videos    --channel nursing
-tube-scout collect comments  --channel nursing
-tube-scout collect retention --channel nursing
+tube-scout collect videos    --department nursing
+tube-scout collect comments  --department nursing
+tube-scout collect retention --department nursing
 
 # Analyses
-tube-scout analyze retention  --channel nursing
-tube-scout analyze sentiment  --channel nursing
-tube-scout analyze transcript --channel nursing
-tube-scout analyze eqs        --channel nursing
+tube-scout analyze retention  --department nursing
+tube-scout analyze sentiment  --department nursing
+tube-scout analyze transcript --department nursing
+tube-scout analyze eqs        --department nursing
 
 # Reports
 tube-scout report video   --video-id VIDEO_ID
-tube-scout report channel --channel nursing --professor "Jane Smith"
+tube-scout report channel --department nursing --professor "Jane Smith"
 ```
 
 Full walkthrough: [Use case 2 →](use-cases/02-cqi-support.md)
@@ -190,11 +190,11 @@ Full walkthrough: [Use case 2 →](use-cases/02-cqi-support.md)
 ```bash
 # Fetch transcripts for a list of video IDs (API first, ASR fallback)
 tube-scout collect transcripts \
-  --channel nursing \
+  --department nursing \
   --video-ids-file ./input/video_ids.txt
 
 # Normalize (NFC, zero-width strip, filler removal, timestamp re-anchor)
-tube-scout process normalize-transcripts --channel nursing
+tube-scout process normalize-transcripts --department nursing
 
 # Export for a downstream RAG / KB pipeline
 tube-scout transcript export-bulk \
@@ -211,8 +211,8 @@ Full walkthrough: [Use case 3 →](use-cases/03-caption-extraction.md)
 
 | Need | Command |
 |---|---|
-| Re-run a failed ingest stage only | `tube-scout collect ingest --resume --channel <alias>` |
+| Re-run a failed ingest stage only | `tube-scout collect ingest --resume --department <alias>` |
 | Inspect the audit trail | `_workspace/audit/` (per-stage CSV) |
 | Find broken DB symlinks | `tube-scout doctor` (FAIL row names the path) |
 | Roll back a CUDA install regression | `nix develop .#gpu` in a fresh shell + `tube-scout doctor` |
-| Validate `policy.yaml` for content scan | `tube-scout content policy validate --channel <alias>` |
+| Validate `policy.yaml` for content scan | `tube-scout content policy validate --department <alias>` |
