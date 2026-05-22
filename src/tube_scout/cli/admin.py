@@ -36,6 +36,8 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
+from tube_scout.cli._deprecation import resolve_alias
+
 LOGGER = logging.getLogger("tube_scout.cli.admin")
 
 admin_app = typer.Typer(help="운영자 전용 명령")
@@ -332,7 +334,17 @@ def _extract_channel_id_from_takeout(takeout_path: Path) -> str:
 
 @admin_app.command("add-department")
 def add_department(
-    alias: str = typer.Option(..., "--alias", help="학과 alias (영문 + 숫자 + 하이픈)"),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        "--alias",
+        help="학과 alias (영문 + 숫자 + 하이픈). --alias 는 legacy 호환 이름.",
+    ),
+    channel: str | None = typer.Option(
+        None,
+        "--channel",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
+    ),
     # Spec 020 unified surface (FR-001): --display-name / --channel-id /
     # --secret-env-var. Each is optional at the CLI level so callers
     # can mix-and-match with the legacy three-env-var flow, but the
@@ -385,6 +397,8 @@ def add_department(
             validation failure (contract: spec 020 registry unification).
     """
     from tube_scout.services import registry_writer
+
+    alias = resolve_alias(department=department, channel=channel)
 
     effective_display = display_name or display
     if effective_display is None:
@@ -683,10 +697,27 @@ def _write_status_log_line(rows: list[dict[str, Any]]) -> None:
 
 @admin_app.command("status")
 def status(
-    alias: str | None = typer.Option(None, "--alias", help="특정 학과만 조회"),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        "--alias",
+        help="특정 학과만 조회 (학과 alias). --alias 는 legacy 호환 이름.",
+    ),
+    channel: str | None = typer.Option(
+        None,
+        "--channel",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
+    ),
     json_output: bool = typer.Option(False, "--json", help="JSON 출력"),
 ) -> None:
     """Summarize OAuth token state, in-progress jobs, and recent operator actions."""
+    # Spec 021 — resolve --department/--channel pair. status accepts an
+    # optional filter (None = all departments), so we only consult the
+    # helper when at least one of the two was provided.
+    if department is not None or channel is not None:
+        alias: str | None = resolve_alias(department=department, channel=channel)
+    else:
+        alias = None
     rows = _build_status_rows(alias)
     _write_status_log_line(rows)
 
@@ -736,12 +767,22 @@ def status(
 
 @admin_app.command("refresh")
 def refresh(
-    alias: str = typer.Argument(..., help="학과 alias"),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
+        "--channel",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
+    ),
     force: bool = typer.Option(False, "--force", help="만료 임박 여부 무시"),
 ) -> None:
     """OAuth 토큰을 강제 갱신한다."""
     from tube_scout.web.repo.departments_repo import DepartmentsRepo
 
+    alias = resolve_alias(department=department, channel=channel)
     dept = DepartmentsRepo().find_by_alias(alias)
     if dept is None:
         err_console.print(f"[red]등록되지 않은 학과 alias입니다: {alias}[/red]")
@@ -783,10 +824,22 @@ def refresh(
 
 
 @admin_app.command("verify")
-def verify(alias: str = typer.Argument(..., help="학과 alias")) -> None:
+def verify(
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
+        "--channel",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
+    ),
+) -> None:
     """6단계 health check (env 3종 + 토큰 + access token + API 호출)."""
     from tube_scout.web.repo.departments_repo import DepartmentsRepo
 
+    alias = resolve_alias(department=department, channel=channel)
     dept = DepartmentsRepo().find_by_alias(alias)
     if dept is None:
         err_console.print(f"[red]등록되지 않은 학과 alias입니다: {alias}[/red]")
@@ -859,7 +912,17 @@ def verify(alias: str = typer.Argument(..., help="학과 alias")) -> None:
 
 @admin_app.command("update-department")
 def update_department(
-    alias: str = typer.Option(..., "--alias", help="갱신할 학과 alias"),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        "--alias",
+        help="갱신할 학과 alias. --alias 는 legacy 호환 이름.",
+    ),
+    channel: str | None = typer.Option(
+        None,
+        "--channel",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
+    ),
     display_name: str | None = typer.Option(
         None, "--display-name", help="새 한국어 표시명"
     ),
@@ -881,6 +944,8 @@ def update_department(
             duplicate channel_id.
     """
     from tube_scout.services import registry_writer
+
+    alias = resolve_alias(department=department, channel=channel)
 
     if display_name is None and secret_env_var is None and channel_id is None:
         err_console.print(
@@ -955,7 +1020,17 @@ def update_department(
 
 @admin_app.command("remove-department")
 def remove_department(
-    alias: str = typer.Option(..., "--alias", help="삭제할 학과 alias"),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        "--alias",
+        help="삭제할 학과 alias. --alias 는 legacy 호환 이름.",
+    ),
+    channel: str | None = typer.Option(
+        None,
+        "--channel",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
+    ),
 ) -> None:
     """Remove a department row from ``departments.json`` (spec 020 F-1).
 
@@ -967,6 +1042,8 @@ def remove_department(
         typer.Exit: code 2 when the alias is not present.
     """
     from tube_scout.services import registry_writer
+
+    alias = resolve_alias(department=department, channel=channel)
 
     try:
         entry = registry_writer.remove_entry(alias=alias)

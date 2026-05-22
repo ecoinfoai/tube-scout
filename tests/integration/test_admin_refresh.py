@@ -60,7 +60,7 @@ def _invoke(args: list[str]):
 
 
 def test_refresh_unknown_alias_rejected(cli_env: Path) -> None:
-    result = _invoke(["admin", "refresh", "unknown-alias"])
+    result = _invoke(["admin", "refresh", "--department", "unknown-alias"])
     assert result.exit_code == 1
     assert "등록되지 않은" in result.output or "찾을 수 없습니다" in result.output
 
@@ -80,7 +80,7 @@ def test_refresh_skips_valid_token_without_force(
         "tube_scout.cli.admin._refresh_token", fake_refresh, raising=False
     )
 
-    result = _invoke(["admin", "refresh", "physiology"])
+    result = _invoke(["admin", "refresh", "--department", "physiology"])
     assert result.exit_code == 0
     assert not refresh_called
 
@@ -100,7 +100,9 @@ def test_refresh_force_renews_anyway(
         "tube_scout.cli.admin._refresh_token", fake_refresh, raising=False
     )
 
-    result = _invoke(["admin", "refresh", "physiology", "--force"])
+    result = _invoke(
+        ["admin", "refresh", "--department", "physiology", "--force"]
+    )
     assert result.exit_code == 0
     assert refresh_called
 
@@ -118,7 +120,7 @@ def test_refresh_records_failure_on_invalid_grant(
 
     monkeypatch.setattr("tube_scout.cli.admin._refresh_token", boom, raising=False)
 
-    result = _invoke(["admin", "refresh", "physiology"])
+    result = _invoke(["admin", "refresh", "--department", "physiology"])
     assert result.exit_code == 1
 
     actions = operator_actions_repo.OperatorActionsRepo().list_recent(limit=10)

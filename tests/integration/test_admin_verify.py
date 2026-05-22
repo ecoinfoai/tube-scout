@@ -74,7 +74,7 @@ def test_verify_all_steps_pass_returns_zero(
         raising=False,
     )
 
-    result = _invoke(["admin", "verify", "physiology"])
+    result = _invoke(["admin", "verify", "--department", "physiology"])
     assert result.exit_code == 0
 
 
@@ -83,7 +83,7 @@ def test_verify_missing_env_var_fails_with_kr_message(
 ) -> None:
     _seed_dept()
     monkeypatch.delenv("TUBE_SCOUT_CHANNEL_ID_PHYSIOLOGY", raising=False)
-    result = _invoke(["admin", "verify", "physiology"])
+    result = _invoke(["admin", "verify", "--department", "physiology"])
     assert result.exit_code == 1
     assert "환경변수" in result.output
 
@@ -93,7 +93,7 @@ def test_verify_invalid_token_fails_at_step_5(
 ) -> None:
     _seed_dept()
     _seed_token(days=-1, cli_env=cli_env)
-    result = _invoke(["admin", "verify", "physiology"])
+    result = _invoke(["admin", "verify", "--department", "physiology"])
     assert result.exit_code == 1
 
 
@@ -107,6 +107,6 @@ def test_verify_api_quota_exceeded_reports_kr_message(
         raise RuntimeError("quotaExceeded")
 
     monkeypatch.setattr("tube_scout.cli.admin._youtube_api_probe", boom, raising=False)
-    result = _invoke(["admin", "verify", "physiology"])
+    result = _invoke(["admin", "verify", "--department", "physiology"])
     assert result.exit_code == 1
     assert "할당량" in result.output or "quota" in result.output.lower()
