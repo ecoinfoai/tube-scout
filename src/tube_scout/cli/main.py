@@ -157,8 +157,18 @@ def main(
         callback=_version_callback,
         is_eager=True,
     ),
+    quiet: bool = typer.Option(  # noqa: B008
+        False,
+        "--quiet",
+        help="Suppress deprecation warnings (spec 021 — global flag).",
+    ),
 ) -> None:
     """YouTube lecture video analytics CLI tool."""
+    # --quiet is declared so typer accepts it on any subcommand and surfaces
+    # it in --help. Detection happens in
+    # tube_scout.cli._deprecation._quiet_flag_present via direct sys.argv
+    # scan (spec 021 research.md R-4) — warnings fire before this callback
+    # body runs, so Context propagation would be too late.
 
 
 @app.command()
