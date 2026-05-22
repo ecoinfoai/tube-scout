@@ -216,13 +216,14 @@ run_step 1 "tube-scout doctor" tube-scout doctor
 
 # STEP 2 — Takeout ingest (quickstart.md §0 STEP 2)
 #
-# Production CLI requires --channel <alias> (department alias) and
-# --takeout-dir <path> (decompressed Google Takeout root). spec 020
-# carry-over #9 closed here — script + quickstart now byte-identical
-# against the actual `tube-scout collect ingest` surface. spec 021
-# will re-rename --channel to --department under a deprecation alias.
-run_step 2 "tube-scout collect ingest --channel ${DEPARTMENT} --takeout-dir ${TAKEOUT_DIR}" \
-    tube-scout collect ingest --channel "${DEPARTMENT}" --takeout-dir "${TAKEOUT_DIR}"
+# Production CLI requires --department <alias> (department alias) and
+# --takeout-dir <path> (decompressed Google Takeout root). spec 021
+# T025 — moved from the legacy --channel alias to the canonical
+# --department flag (FR-008 gate now byte-identical with the new
+# production surface; --channel is preserved as a deprecation alias
+# until 0.7.0).
+run_step 2 "tube-scout collect ingest --department ${DEPARTMENT} --takeout-dir ${TAKEOUT_DIR}" \
+    tube-scout collect ingest --department "${DEPARTMENT}" --takeout-dir "${TAKEOUT_DIR}"
 
 # STEP 3 — caption embeddings (quickstart.md §0 STEP 3)
 run_step 3 "tube-scout content embed --department ${DEPARTMENT}" \
