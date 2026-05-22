@@ -9,6 +9,7 @@ from typing import Any
 import typer
 from rich.console import Console
 
+from tube_scout.cli._deprecation import resolve_alias
 from tube_scout.cli.progress import create_progress
 from tube_scout.cli.project import is_producer, resolve_project
 from tube_scout.models.config import AppConfig, CollectionState
@@ -830,10 +831,15 @@ def collect_transcripts_command(
         "--video-id",
         help="Specific video ID.",
     ),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Channel alias (uses multi-channel token).",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     all_channels: bool = typer.Option(
         False,
@@ -959,10 +965,22 @@ def collect_transcripts_command(
         force_refresh: If True, ignore cached transcripts and re-fetch
             (Spec 010 FR-010-02 / FR-010-05).
     """
-    # Mutually exclusive: --channel and --all-channels
-    if channel and all_channels is True:
+    # Spec 021 — resolve --department/--channel pair into a single alias.
+    # This command leaves the alias optional (--all-channels is an
+    # alternative selector), so the helper is only consulted when at
+    # least one of the two was provided; conflict / deprecation emission
+    # still flows through ``resolve_alias`` so behaviour matches the
+    # other 5 commands in this file.
+    if department is not None or channel is not None:
+        alias: str | None = resolve_alias(department=department, channel=channel)
+    else:
+        alias = None
+
+    # Mutually exclusive: --department/--channel and --all-channels
+    if alias and all_channels is True:
         console.print(
-            "[red]Error: --channel and --all-channels are mutually exclusive.[/red]",
+            "[red]Error: --department/--channel and --all-channels "
+            "are mutually exclusive.[/red]",
         )
 
         raise typer.Exit(code=2)
@@ -982,23 +1000,23 @@ def collect_transcripts_command(
         raise typer.Exit(code=2)
 
     # Channel alias gate for unknown aliases (exit 5) — before any backend call
-    if channel:
+    if alias:
         try:
-            resolve_alias_to_channel_id(channel)
+            resolve_alias_to_channel_id(alias)
         except KeyError:
             console.print(
-                f"[red]Error: Channel alias '{channel}' is not registered. "
+                f"[red]Error: Channel alias '{alias}' is not registered. "
                 "Run `tube-scout auth --channel <alias>` to register.[/red]"
             )
             raise typer.Exit(code=5)
 
     # Dispatch to asr backend — return early
     if resolved_source == "asr":
-        if not channel:
-            console.print("[red]--channel is required for --source asr.[/red]")
+        if not alias:
+            console.print("[red]--department is required for --source asr.[/red]")
             raise typer.Exit(code=2)
         _collect_transcripts_asr(
-            channel=channel,
+            channel=alias,
             video_ids_str=video_id or "",
             preset=asr_preset,
             model=asr_model,
@@ -1019,7 +1037,7 @@ def collect_transcripts_command(
     # Dispatch hook for api source (testable seam)
     dispatch_transcript_source(
         resolved_source,
-        channel=channel,
+        channel=alias,
         all_channels=all_channels,
         project_dir=project_dir,
     )
@@ -1034,7 +1052,7 @@ def collect_transcripts_command(
     from tube_scout.services.transcript import TranscriptService
 
     try:
-        alias = resolve_channel_alias(channel, load_registry())
+        alias = resolve_channel_alias(alias, load_registry())
     except UserFacingError as e:
         render_error(e)
         raise typer.Exit(code=1)
@@ -2026,10 +2044,15 @@ def _collect_fingerprint_local(
 
 
 def collect_fingerprint_command(
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Channel alias.",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     force: bool = typer.Option(
         False,
@@ -2072,8 +2095,9 @@ def collect_fingerprint_command(
     FR-013~FR-015 (spec 013). Exit codes: 0=success, 2=alias/selection error,
     5=one or more fpcalc failures.
     """
+    alias = resolve_alias(department=department, channel=channel)
     _collect_fingerprint_local(
-        channel=channel,
+        channel=alias,
         video_ids_str=video_ids_str,
         all_takeout=all_takeout,
         input_kind=input_kind,
@@ -2085,10 +2109,15 @@ def collect_fingerprint_command(
 
 
 def collect_process_audio_command(  # noqa: C901
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="Channel alias (must be registered).",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     video_ids_str: str = typer.Option(
         "",
@@ -2155,6 +2184,8 @@ def collect_process_audio_command(  # noqa: C901
     FR-010~FR-025 (spec 013). Exit codes: 0=success, 2=alias/selection error,
     5=one or more per-video failures.
     """
+    alias = resolve_alias(department=department, channel=channel)
+
     import datetime
     import signal
     import sqlite3
@@ -2178,9 +2209,9 @@ def collect_process_audio_command(  # noqa: C901
         raise typer.Exit(code=2)
 
     cache_dir.mkdir(parents=True, exist_ok=True)
-    transcript_dir = work_root / channel / "01_collect" / "transcripts"
+    transcript_dir = work_root / alias / "01_collect" / "transcripts"
     transcript_dir.mkdir(parents=True, exist_ok=True)
-    normalized_dir = work_root / channel / "01_collect" / "transcripts_normalized"
+    normalized_dir = work_root / alias / "01_collect" / "transcripts_normalized"
     normalized_dir.mkdir(parents=True, exist_ok=True)
 
     # Resolve video list
@@ -2199,7 +2230,7 @@ def collect_process_audio_command(  # noqa: C901
                     "SELECT vm.video_id, vm.mp4_relative_path FROM video_metadata vm"
                     " JOIN channel_metadata cm ON cm.channel_id = vm.channel_id"
                     " WHERE cm.channel_alias = ?",
-                    (channel,),
+                    (alias,),
                 ).fetchall()
             else:
                 console.print("[red]Specify --video-ids or --all-takeout.[/red]")
@@ -2220,7 +2251,7 @@ def collect_process_audio_command(  # noqa: C901
     device = str(preset_cfg.get("device", "cuda"))
     device_index = int(preset_cfg.get("device_index") or 0)
 
-    audit = AuditWriter(work_root / channel)
+    audit = AuditWriter(work_root / alias)
     any_failed = False
 
     # SIGINT/SIGTERM: clean up current wav, write interrupted audit row
@@ -2245,7 +2276,7 @@ def collect_process_audio_command(  # noqa: C901
                 progress.update(video_id, i)
                 continue
 
-            mp4_path = work_root / channel / mp4_rel
+            mp4_path = work_root / alias / mp4_rel
             if not mp4_path.exists():
                 console.print(
                     f"[yellow]skip[/yellow] {video_id}: mp4 not found {mp4_path}"
@@ -2365,10 +2396,15 @@ def collect_takeout_command(
         "--takeout-dir",
         help="Takeout decompressed root directory (contains YouTube subdir).",
     ),
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="spec 003 channel alias (must be registered).",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     copy: bool = typer.Option(
         False,
@@ -2395,6 +2431,8 @@ def collect_takeout_command(
 
     FR-001/FR-002/FR-009 (spec 016). Exit codes: 0=success, 1=error.
     """
+    alias = resolve_alias(department=department, channel=channel)
+
     import os as _os
 
     from tube_scout.services.takeout_ingest import ingest_takeout
@@ -2406,15 +2444,15 @@ def collect_takeout_command(
 
         channels_reg = load_registry()
         depts_reg = {d.alias: d for d in DepartmentsRepo().list_all()}
-        if channel in channels_reg and channel in depts_reg:
-            dept = depts_reg[channel]
-            ch_channel_id = channels_reg[channel].channel_id
+        if alias in channels_reg and alias in depts_reg:
+            dept = depts_reg[alias]
+            ch_channel_id = channels_reg[alias].channel_id
             dept_channel_id = (
                 _os.environ.get(dept.channel_id_env) if dept.channel_id_env else None
             )
             if dept_channel_id and dept_channel_id != ch_channel_id:
                 console.print(
-                    f"[red]Error: alias '{channel}' mismatch between registries "
+                    f"[red]Error: alias '{alias}' mismatch between registries "
                     f"(channels.json={ch_channel_id!r}, "
                     f"departments.json env={dept_channel_id!r}). "
                     f"Resolve the inconsistency before running collect.[/red]"
@@ -2445,7 +2483,7 @@ def collect_takeout_command(
     try:
         result = ingest_takeout(
             takeout_dir=takeout_path,
-            channel_alias=channel,
+            channel_alias=alias,
             db_path=db,
             work_root=work_root,
             use_symlinks=not copy,
@@ -2475,10 +2513,15 @@ def collect_takeout_command(
 
 
 def collect_audio_extract_command(
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="Channel alias (must be registered in spec 003 auth registry).",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     video_ids_str: str = typer.Option(
         "",
@@ -2531,6 +2574,8 @@ def collect_audio_extract_command(
     FR-010~FR-012 (spec 013). Exit codes: 0=success, 2=alias error,
     5=one or more ffmpeg failures.
     """
+    alias = resolve_alias(department=department, channel=channel)
+
     import datetime
     import sqlite3
     import time
@@ -2565,7 +2610,7 @@ def collect_audio_extract_command(
                     " WHERE channel_id IN ("
                     "  SELECT channel_id FROM channel_metadata WHERE channel_alias = ?"
                     ")",
-                    (channel,),
+                    (alias,),
                 ).fetchall()
             else:
                 console.print("[red]Specify --video-ids or --all-takeout.[/red]")
@@ -2580,7 +2625,7 @@ def collect_audio_extract_command(
         )
         raise typer.Exit(code=0)
 
-    audit = AuditWriter(work_root / channel)
+    audit = AuditWriter(work_root / alias)
     any_failed = False
 
     for video_id, mp4_rel in rows:
@@ -2603,7 +2648,7 @@ def collect_audio_extract_command(
             )
             continue
 
-        mp4_path = work_root / channel / mp4_rel
+        mp4_path = work_root / alias / mp4_rel
         t0 = time.monotonic()
         try:
             extract_wav_16k_mono(
@@ -2658,10 +2703,15 @@ def collect_ingest_command(
         "--takeout-dir",
         help="Takeout decompressed root directory (contains YouTube subdir).",
     ),
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="spec 003 channel alias (must be registered).",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     delete_source: bool = typer.Option(
         False,
@@ -2713,6 +2763,8 @@ def collect_ingest_command(
 
     FR-010/FR-011/FR-012/FR-013/FR-017 (spec 017). Exit codes: 0=success, 1=error.
     """
+    alias = resolve_alias(department=department, channel=channel)
+
     from tube_scout.services.audit_writer import AuditWriter
     from tube_scout.services.unified_ingest import ingest_unified
 
@@ -2725,10 +2777,10 @@ def collect_ingest_command(
         from tube_scout.services.auth import load_registry
 
         registry = load_registry()
-        if channel not in registry:
+        if alias not in registry:
             console.print(
-                f"[red]Error: alias '{channel}' not registered. "
-                f"Run 'tube-scout admin add-department --alias {channel} ...' "
+                f"[red]Error: alias '{alias}' not registered. "
+                f"Run 'tube-scout admin add-department --alias {alias} ...' "
                 f"first, then 'tube-scout admin list' to verify.[/red]"
             )
             raise typer.Exit(code=1)
@@ -2761,12 +2813,12 @@ def collect_ingest_command(
         )
         raise typer.Exit(code=1)
 
-    audit = AuditWriter(work_root / channel)
+    audit = AuditWriter(work_root / alias)
 
     try:
         summary = ingest_unified(
             takeout_dir=takeout_path,
-            channel_alias=channel,
+            channel_alias=alias,
             db_path=db,
             work_root=work_root,
             use_symlinks=not copy,
@@ -2799,5 +2851,5 @@ def collect_ingest_command(
     if not dry_run:
         _ensure_content_db_symlink(
             db_real=db,
-            channel_analyze_dir=work_root / channel / "02_analyze" / "content",
+            channel_analyze_dir=work_root / alias / "02_analyze" / "content",
         )

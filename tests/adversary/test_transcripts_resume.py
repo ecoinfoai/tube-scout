@@ -627,7 +627,8 @@ class TestSilentSkipDetectorPersona:
                 project_dir=str(tmp_path / "projects"),
                 project=None,
                 video_id="private_vid_001",
-                channel="nursing",
+                department="nursing",  # type: ignore[call-arg]
+                channel=None,  # type: ignore[call-arg]
                 prefer_captions_api=True,  # type: ignore[call-arg]
             )
 
@@ -719,7 +720,8 @@ class TestSingleVideoCachePersona:
                 project_dir=str(tmp_path / "projects"),
                 project=None,
                 video_id="private_vid_001",
-                channel="nursing",
+                department="nursing",  # type: ignore[call-arg]
+                channel=None,  # type: ignore[call-arg]
                 force_refresh=False,  # type: ignore[call-arg]
             )
 
