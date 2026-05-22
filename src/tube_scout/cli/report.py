@@ -7,6 +7,7 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
+from tube_scout.cli._deprecation import resolve_alias
 from tube_scout.cli.progress import create_progress
 from tube_scout.cli.project import is_producer, resolve_project
 from tube_scout.models.config import AppConfig
@@ -810,13 +811,15 @@ def report_channel_command(
 
 
 def report_content_command(
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help=(
-            "Channel alias (required for spec 007 legacy report; "
-            "omit for spec 011 v2)."
-        ),
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     project_dir: str = typer.Option(
         "./projects",
@@ -857,10 +860,11 @@ def report_content_command(
     """Generate content quality report.
 
     With --professor: generates spec 011 nC2 v2 report (4-pattern HTML/Excel/JSON).
-    Without --professor: generates spec 007 legacy report (requires --channel).
+    Without --professor: generates spec 007 legacy report (requires --department).
 
     Args:
-        channel: Channel alias for legacy report.
+        department: 학과 alias (canonical) for legacy report.
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         project_dir: Projects root directory.
         project: Existing project path or 'latest'.
         format: Output format.
@@ -891,24 +895,29 @@ def report_content_command(
             raise typer.Exit(code=2)
         return
 
-    # Legacy spec 007 report path: --channel required
-    if channel is None:
+    # Legacy spec 007 report path: --department required.
+    # resolve_alias handles the conflict / deprecation-warning surface; we
+    # only need to translate "neither provided" into the v2-vs-legacy
+    # error message instead of resolve_alias' generic BadParameter.
+    if department is None and channel is None:
         console.print(
             "[red]--professor (spec 011 v2) or "
-            "--channel (spec 007 legacy) is required.[/red]"
+            "--department (spec 007 legacy) is required.[/red]"
         )
         raise typer.Exit(code=2)
+
+    alias = resolve_alias(department=department, channel=channel)
 
     from tube_scout.reporting.content_report import ContentReportGenerator
     from tube_scout.services.auth import load_registry
     from tube_scout.storage.content_db import ContentDB
 
     registry = load_registry()
-    if channel not in registry:
-        console.print(f"[red]Channel '{channel}' not registered.[/red]")
+    if alias not in registry:
+        console.print(f"[red]Channel '{alias}' not registered.[/red]")
         raise typer.Exit(code=1)
 
-    channel_id = registry[channel].channel_id
+    channel_id = registry[alias].channel_id
     mgr = resolve_project(project_dir, project, producer=is_producer("report"))
     db_path = mgr.project_dir / "tube_scout.db"
 

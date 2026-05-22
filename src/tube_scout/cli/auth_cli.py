@@ -8,6 +8,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from tube_scout.cli._deprecation import resolve_alias
 from tube_scout.cli.errors import UserFacingError
 
 console = Console()
@@ -107,10 +108,15 @@ def run_browser_redirect_with_timeout(
 
 
 def auth_command(
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing). Register via OAuth.",
+    ),
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Register a new department channel via OAuth.",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     list_channels: bool = typer.Option(
         False,
@@ -131,7 +137,8 @@ def auth_command(
     """Manage multi-channel OAuth authentication.
 
     Args:
-        channel: Department alias to register via OAuth.
+        department: 학과 alias (canonical) to register via OAuth.
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         list_channels: If True, list all registered channels.
         revoke: Channel alias to revoke.
         browser_redirect: If True, use browser-redirect flow (default: device-code).
@@ -144,12 +151,16 @@ def auth_command(
         _revoke_channel(revoke)
         return
 
-    if channel:
-        _register_channel(channel, browser_redirect=browser_redirect)
+    # resolve_alias enforces the conflict / deprecation rules whenever the
+    # operator supplied either of the alias-bearing options; the registry
+    # call only happens once an alias is in hand.
+    if department is not None or channel is not None:
+        alias = resolve_alias(department=department, channel=channel)
+        _register_channel(alias, browser_redirect=browser_redirect)
         return
 
     console.print(
-        "[yellow]Specify --channel <alias>, --list, or --revoke <alias>.[/yellow]"
+        "[yellow]Specify --department <alias>, --list, or --revoke <alias>.[/yellow]"
     )
     raise typer.Exit(code=1)
 
