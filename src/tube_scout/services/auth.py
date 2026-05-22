@@ -18,6 +18,7 @@ from google_auth_httplib2 import AuthorizedHttp
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
+from tube_scout.cli._disambiguation import CHANNEL_ID_DISAMBIGUATION
 from tube_scout.models.config import DEFAULT_API_TIMEOUT_SECONDS, ChannelRegistration
 
 SCOPES = [
@@ -595,7 +596,8 @@ def register_channel(alias: str) -> ChannelRegistration:
                 f"'tube-scout admin add-department --alias {alias} "
                 "--display-name '<name>' --channel-id UC... "
                 "--secret-env-var <ENV_VAR>' first, then re-run this "
-                "command to obtain the OAuth token."
+                f"command to obtain the OAuth token. The --channel-id "
+                f"value is the {CHANNEL_ID_DISAMBIGUATION}."
             ),
             next_command=(
                 f"tube-scout admin add-department --alias {alias} ..."

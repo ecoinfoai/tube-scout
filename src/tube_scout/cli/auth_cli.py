@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.table import Table
 
 from tube_scout.cli._deprecation import resolve_alias
+from tube_scout.cli._disambiguation import CHANNEL_ID_DISAMBIGUATION
 from tube_scout.cli.errors import UserFacingError
 
 console = Console()
@@ -296,7 +297,8 @@ def _register_channel_device_flow(
             f"'tube-scout admin add-department --alias {alias} "
             "--display-name '<name>' --channel-id UC... "
             "--secret-env-var <ENV_VAR>' first, then re-run this "
-            "command to obtain the OAuth token."
+            f"command to obtain the OAuth token. The --channel-id value "
+            f"is the {CHANNEL_ID_DISAMBIGUATION}."
             "[/red]"
         )
         raise typer.Exit(code=2)

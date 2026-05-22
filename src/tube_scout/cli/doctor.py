@@ -483,6 +483,32 @@ def _check_isolated_venvs() -> list[_CheckResult]:
     ]
 
 
+def _check_channel_id_env_hint() -> _CheckResult:
+    """Surface the env-var naming hint for ``TUBE_SCOUT_CHANNEL_ID_<ALIAS>``.
+
+    Spec 021 FR-006 / FR-007 — operators occasionally confuse the
+    YouTube ``channel ID`` (UC...22 chars) with the department alias.
+    The doctor surface advertises the disambiguation in its env-var row
+    so that ``tube-scout doctor`` is a single place to discover the
+    naming convention. The probe never FAILs — it is informational
+    (status WARN when no matching env var is exported, PASS when at
+    least one is set).
+    """
+    from tube_scout.cli._disambiguation import (  # noqa: PLC0415
+        CHANNEL_ID_DISAMBIGUATION,
+    )
+
+    matches = [k for k in os.environ if k.startswith("TUBE_SCOUT_CHANNEL_ID_")]
+    label = f"TUBE_SCOUT_CHANNEL_ID_<ALIAS> ({CHANNEL_ID_DISAMBIGUATION})"
+    if matches:
+        return _CheckResult(label, _PASS, f"{len(matches)} env var(s) exported")
+    return _CheckResult(
+        label,
+        _WARN,
+        "no TUBE_SCOUT_CHANNEL_ID_* env var set — required for OAuth flows",
+    )
+
+
 def _check_main_venv_leak() -> _CheckResult:
     """Verify the main ``.venv`` cannot import torch.
 
@@ -535,6 +561,7 @@ def _run_checks(*, verbose: bool) -> list[_CheckResult]:
         _check_sqlite_version(),
         *_check_isolated_venvs(),
         _check_main_venv_leak(),
+        _check_channel_id_env_hint(),
     ]
 
 

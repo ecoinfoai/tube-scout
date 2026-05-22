@@ -37,6 +37,7 @@ from rich.console import Console
 from rich.table import Table
 
 from tube_scout.cli._deprecation import resolve_alias
+from tube_scout.cli._disambiguation import CHANNEL_ID_DISAMBIGUATION
 
 LOGGER = logging.getLogger("tube_scout.cli.admin")
 
@@ -353,7 +354,12 @@ def add_department(
         None, "--display-name", help="한국어 표시명 (spec 020)"
     ),
     channel_id: str | None = typer.Option(
-        None, "--channel-id", help="YouTube 채널 ID (UC...22자, spec 020)"
+        None,
+        "--channel-id",
+        help=(
+            f"{CHANNEL_ID_DISAMBIGUATION} — UC...22자 (spec 020). "
+            "YouTube 채널 ID."
+        ),
     ),
     secret_env_var: str | None = typer.Option(
         None,
@@ -930,7 +936,11 @@ def update_department(
         None, "--secret-env-var", help="새 agenix client secret 환경변수명"
     ),
     channel_id: str | None = typer.Option(
-        None, "--channel-id", help="새 YouTube 채널 ID (드물게 채널 이관 시)"
+        None,
+        "--channel-id",
+        help=(
+            f"새 {CHANNEL_ID_DISAMBIGUATION} — 드물게 채널 이관 시 사용."
+        ),
     ),
 ) -> None:
     """Partial-update a department row in ``departments.json`` (spec 020 F-1).

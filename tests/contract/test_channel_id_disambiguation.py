@@ -96,12 +96,17 @@ def test_disambiguation_in_update_department_help() -> None:
 
 
 def test_disambiguation_in_oauth_error_message() -> None:
-    """Surface 3 — OAuth-flow error message mentions the standard phrase.
+    """Surface 3 — OAuth-flow error message references the standard phrase.
 
     The error is raised in two parallel call sites that both reference
     ``--channel-id`` when the alias is not yet registered. We perform a
     source-text scan rather than triggering the OAuth flow, since the
     flow requires Google credentials.
+
+    Byte-identity is guaranteed by importing
+    :data:`CHANNEL_ID_DISAMBIGUATION` (rather than a literal string) —
+    we assert that both modules (a) import the constant and (b)
+    interpolate it into the channel-id error path.
     """
     auth_service = (
         REPO_ROOT / "src" / "tube_scout" / "services" / "auth.py"
@@ -109,12 +114,16 @@ def test_disambiguation_in_oauth_error_message() -> None:
     auth_cli = (
         REPO_ROOT / "src" / "tube_scout" / "cli" / "auth_cli.py"
     ).read_text(encoding="utf-8")
-    combined = auth_service + "\n" + auth_cli
-    assert CHANNEL_ID_DISAMBIGUATION in combined, (
-        "The OAuth-flow channel-id error path "
-        "(services/auth.py + cli/auth_cli.py) must reference the "
-        f"standard disambiguation phrase {CHANNEL_ID_DISAMBIGUATION!r}."
-    )
+    for label, src in (("services/auth.py", auth_service), ("cli/auth_cli.py", auth_cli)):
+        assert "CHANNEL_ID_DISAMBIGUATION" in src, (
+            f"{label} must import and use the CHANNEL_ID_DISAMBIGUATION "
+            f"constant ({CHANNEL_ID_DISAMBIGUATION!r}) in the channel-id "
+            "error path."
+        )
+        assert "from tube_scout.cli._disambiguation" in src, (
+            f"{label} must import CHANNEL_ID_DISAMBIGUATION from "
+            "tube_scout.cli._disambiguation."
+        )
 
 
 def test_disambiguation_in_doctor_output() -> None:

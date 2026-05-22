@@ -127,6 +127,11 @@ tube-scout admin add-department \
 The env vars themselves are provisioned by agenix — Tube Scout
 never stores raw secrets.
 
+> `TUBE_SCOUT_CHANNEL_ID_<ALIAS>` holds the YouTube channel ID (not a department alias)
+> for the registered department — a 22-character string starting with `UC…`. The
+> `<ALIAS>` suffix is the department alias upper-cased (`nursing` → `NURSING`); the
+> value itself is the YouTube-side identifier returned by `youtube.channels().list()`.
+
 ---
 
 ## 3. Scenario 1 — Duplication detection

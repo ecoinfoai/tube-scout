@@ -85,6 +85,21 @@ projects/{job-id}/                   # admin-UI run outputs (YYYYMMDD-HHMMSS[-N]
 - Optional: `faster-whisper` (`uv sync --extra asr`) for ASR fallback
   when YouTube captions are missing
 
+## Environment variables
+
+Secrets are read from process environment variables (typically
+provisioned by agenix). The per-department naming convention is:
+
+- `TUBE_SCOUT_CHANNEL_ID_<ALIAS>` — YouTube channel ID (not a department alias)
+  for the department, a 22-character string starting with `UC…`. Required for
+  OAuth flows (`tube-scout auth --department <alias>`).
+- `TUBE_SCOUT_CLIENT_SECRET_<ALIAS>` — Google OAuth client secret.
+- `TUBE_SCOUT_API_KEY_<ALIAS>` — YouTube Data API key.
+
+The `<ALIAS>` suffix is the department alias upper-cased
+(`nursing` → `NURSING`). See [`docs/quickstart.md`](docs/quickstart.md)
+for the full setup.
+
 ## Running tests
 
 ```bash
