@@ -13,6 +13,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from tube_scout.cli._deprecation import resolve_alias
 from tube_scout.cli.project import is_producer, resolve_project
 from tube_scout.services.auth import load_registry
 from tube_scout.storage.content_db import ContentDB
@@ -196,10 +197,15 @@ def _load_videos_meta(collect_dir: Path, channel_id: str) -> list[dict[str, Any]
 
 @content_app.command(name="fingerprint")
 def content_fingerprint_command(
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="Channel alias for caption lookup.",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     project: str = typer.Option(
         "latest",
@@ -230,7 +236,8 @@ def content_fingerprint_command(
     """Generate SHA-256 hash and semantic embedding for each video's caption text.
 
     Args:
-        channel: Channel alias.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         project: Project path or 'latest'.
         project_dir: Projects root directory.
         year: Academic year filter.
@@ -239,7 +246,8 @@ def content_fingerprint_command(
     """
     from tube_scout.services.fingerprint import FingerprintService
 
-    channel_id = _resolve_channel_id(channel)
+    alias = resolve_alias(department=department, channel=channel)
+    channel_id = _resolve_channel_id(alias)
     mgr = resolve_project(project_dir, project, producer=is_producer("content"))
     db = _get_db(mgr.project_dir)
     fp_service = FingerprintService()
@@ -379,10 +387,15 @@ def content_embed_command(
 
 @content_app.command(name="compare")
 def content_compare_command(
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="Channel alias.",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     year_from: int = typer.Option(
         ...,
@@ -426,7 +439,8 @@ def content_compare_command(
     """Compare matched video pairs across years using 5 indicators.
 
     Args:
-        channel: Channel alias.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         year_from: Source year.
         year_to: Target year.
         project: Project path or 'latest'.
@@ -435,6 +449,7 @@ def content_compare_command(
         professor: Professor name filter.
         mode: Compare mode ('legacy' or 'nc2').
     """
+    alias = resolve_alias(department=department, channel=channel)
     if mode == "nc2":
         if not professor:
             console.print(
@@ -456,7 +471,7 @@ def content_compare_command(
     )
     from tube_scout.services.fingerprint import FingerprintService
 
-    channel_id = _resolve_channel_id(channel)
+    channel_id = _resolve_channel_id(alias)
     mgr = resolve_project(project_dir, project, producer=is_producer("content"))
     db = _get_db(mgr.project_dir)
 
@@ -566,10 +581,15 @@ def content_compare_command(
 
 @content_app.command(name="quality")
 def content_quality_command(
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="Channel alias.",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     project: str = typer.Option(
         "latest",
@@ -595,7 +615,8 @@ def content_quality_command(
     """Run quality checklist (Q-001~Q-005) on all videos with captions.
 
     Args:
-        channel: Channel alias.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         project: Project path or 'latest'.
         project_dir: Projects root directory.
         year: Academic year filter.
@@ -603,7 +624,8 @@ def content_quality_command(
     """
     from tube_scout.services.quality_checker import QualityChecker
 
-    channel_id = _resolve_channel_id(channel)
+    alias = resolve_alias(department=department, channel=channel)
+    channel_id = _resolve_channel_id(alias)
     mgr = resolve_project(project_dir, project, producer=is_producer("content"))
     db = _get_db(mgr.project_dir)
 
@@ -653,10 +675,15 @@ def content_quality_command(
 
 @content_app.command(name="review")
 def content_review_command(
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="Channel alias.",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     project: str = typer.Option(
         "latest",
@@ -699,7 +726,8 @@ def content_review_command(
     """View and update review status for comparison results.
 
     Args:
-        channel: Channel alias.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         project: Project path or 'latest'.
         project_dir: Projects root directory.
         status: Review status filter.
@@ -712,6 +740,12 @@ def content_review_command(
         ConcurrentWriteRejected,
         layer_d_write_lock,
     )
+
+    # Resolve the --department/--channel pair for FR-001/FR-002/FR-005 parity.
+    # The resolved alias is not consumed by the review body (review filters
+    # by comparison_id / status / professor, not by department), but
+    # resolve_alias still enforces the conflict + deprecation contract.
+    _ = resolve_alias(department=department, channel=channel)
 
     mgr = resolve_project(project_dir, project, producer=is_producer("content"))
     db = _get_db(mgr.project_dir)
@@ -826,10 +860,15 @@ def content_review_command(
 
 @content_app.command(name="scan")
 def content_scan_command(
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="Channel alias.",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     year_from: int = typer.Option(
         ...,
@@ -881,7 +920,8 @@ def content_scan_command(
     of the legacy year-pair compare stage.
 
     Args:
-        channel: Channel alias.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         year_from: Source year.
         year_to: Target year.
         project: Project path or 'latest'.
@@ -891,6 +931,7 @@ def content_scan_command(
         professor: Professor ID (required for nc2 mode).
         resume: Resume from last checkpoint (nc2 mode only).
     """
+    alias = resolve_alias(department=department, channel=channel)
     if mode == "nc2":
         if not professor:
             console.print(
@@ -935,7 +976,8 @@ def content_scan_command(
                     ),
                     next_command=(
                         f"Run the failing sub-command in isolation: "
-                        f"tube-scout content {stage_name.lower()} --channel {channel}"
+                        f"tube-scout content {stage_name.lower()} "
+                        f"--department {alias}"
                     ),
                 )
                 render_error(err)
@@ -945,7 +987,8 @@ def content_scan_command(
         1,
         "Fingerprint",
         lambda: content_fingerprint_command(
-            channel=channel,
+            department=alias,
+            channel=None,
             project=project,
             project_dir=project_dir,
             year=None,
@@ -960,7 +1003,8 @@ def content_scan_command(
         2,
         "Compare",
         lambda: content_compare_command(
-            channel=channel,
+            department=alias,
+            channel=None,
             year_from=year_from,
             year_to=year_to,
             project=project,
@@ -977,7 +1021,8 @@ def content_scan_command(
         3,
         "Quality",
         lambda: content_quality_command(
-            channel=channel,
+            department=alias,
+            channel=None,
             project=project,
             project_dir=project_dir,
             year=None,
