@@ -7,6 +7,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from tube_scout.cli._deprecation import resolve_alias
 from tube_scout.models.parsed_title import ParsedTitle
 from tube_scout.models.validation import ValidationFinding
 from tube_scout.output.manager import OutputManager
@@ -16,10 +17,15 @@ console = Console()
 
 
 def validate_command(
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="Channel alias to validate.",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     year: int | None = typer.Option(
         None,
@@ -55,7 +61,8 @@ def validate_command(
     """Run title validation rules on parsed video data.
 
     Args:
-        channel: Channel alias to validate.
+        department: 학과 alias (canonical) to validate.
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         year: Academic year filter.
         semester: Semester filter (1 or 2).
         output: Output format (table, json, report).
@@ -63,6 +70,8 @@ def validate_command(
         data_dir: Directory containing parsed data.
         output_dir: Override output directory.
     """
+    alias = resolve_alias(department=department, channel=channel)
+
     # Find latest parsed titles
     base = Path(output_dir) if output_dir else Path(data_dir)
     manager = OutputManager(base_dir=base)
@@ -71,10 +80,10 @@ def validate_command(
         console.print("[red]No output runs found. Run parsing first.[/red]")
         raise typer.Exit(code=1)
 
-    parsed_path = latest / "parsed" / channel / "parsed_titles.json"
+    parsed_path = latest / "parsed" / alias / "parsed_titles.json"
     if not parsed_path.exists():
         console.print(
-            f"[red]Parsed titles not found for channel '{channel}' "
+            f"[red]Parsed titles not found for channel '{alias}' "
             f"at {parsed_path}[/red]"
         )
         raise typer.Exit(code=1)
@@ -94,7 +103,7 @@ def validate_command(
         parsed_titles = [pt for pt in parsed_titles if pt.semester == semester]
 
     # Load video metadata if available
-    videos_path = latest / "raw" / "channels" / channel / "videos_meta.json"
+    videos_path = latest / "raw" / "channels" / alias / "videos_meta.json"
     videos: list[dict] = []
     if videos_path.exists():
         with open(videos_path) as f:
@@ -114,7 +123,7 @@ def validate_command(
         console.print_json(json.dumps(data, ensure_ascii=False))
     elif output == "report":
         run_dir = manager.create_run()
-        validation_dir = run_dir / "validation" / channel
+        validation_dir = run_dir / "validation" / alias
         out_path = save_validation_results(findings, validation_dir)
         manager.update_latest_link(run_dir)
         console.print(f"[green]Validation results saved to {out_path}[/green]")

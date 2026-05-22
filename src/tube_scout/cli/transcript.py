@@ -6,6 +6,7 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
+from tube_scout.cli._deprecation import resolve_alias
 from tube_scout.services.audit_writer import AuditWriter
 from tube_scout.services.kb_export import ExportFormat, export_bulk, export_transcript
 
@@ -216,7 +217,16 @@ def transcript_export_typer(
 
 
 def transcript_export_bulk_typer(
-    channel: str | None = typer.Option(None, "--channel", help="Channel alias."),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
+        "--channel",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
+    ),
     video_ids_file: str | None = typer.Option(
         None, "--video-ids-file", help="Text file with one video_id per line."
     ),
@@ -234,19 +244,29 @@ def transcript_export_bulk_typer(
     transcripts_dir: str | None = typer.Option(
         None,
         "--transcripts-dir",
-        help="Transcripts directory (overrides --channel default).",
+        help="Transcripts directory (overrides --department default).",
     ),
 ) -> None:
     """Bulk-export transcripts to a directory."""
+    # Spec 021 — --transcripts-dir can replace the alias entirely, so the
+    # alias is optional; consult ``resolve_alias`` only when at least one
+    # of the pair was provided.
+    if department is not None or channel is not None:
+        resolved_alias: str | None = resolve_alias(
+            department=department, channel=channel
+        )
+    else:
+        resolved_alias = None
+
     if transcripts_dir is not None:
         t_dir = Path(transcripts_dir)
-    elif channel is not None:
+    elif resolved_alias is not None:
         t_dir = Path(data_dir) / "01_collect" / "transcripts"
     else:
-        console.print("[red]Specify --channel or --transcripts-dir.[/red]")
+        console.print("[red]Specify --department or --transcripts-dir.[/red]")
         raise typer.Exit(code=1)
 
-    alias = channel or "default"
+    alias = resolved_alias or "default"
     o_dir = Path(output_dir) if output_dir else Path("./kb_export") / alias
     o_dir.mkdir(parents=True, exist_ok=True)
 

@@ -399,10 +399,15 @@ def report_comment_insight_command(
 
 
 def report_department_command(
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="Channel alias or ID.",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     format: str = typer.Option(
         "html",
@@ -443,7 +448,8 @@ def report_department_command(
     """Generate a department report with overview, professor detail, and compliance.
 
     Args:
-        channel: Channel alias or ID.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         format: Output format (html, xlsx, pdf).
         year: Optional academic year filter.
         semester: Optional semester filter.
@@ -457,14 +463,16 @@ def report_department_command(
     from tube_scout.reporting.department_report import DepartmentReportGenerator
     from tube_scout.reporting.excel_export import ExcelExporter
 
+    alias = resolve_alias(department=department, channel=channel)
+
     mgr = resolve_project(project_dir, project, producer=is_producer("report"))
 
     # Load parsed titles
-    parsed_path = mgr.analyze_dir / "parsed" / channel / "parsed_titles.json"
+    parsed_path = mgr.analyze_dir / "parsed" / alias / "parsed_titles.json"
     parsed_data = read_json(parsed_path)
     if parsed_data is None:
         console.print(
-            f"[red]No parsed titles for '{channel}'. Run title parsing first.[/red]"
+            f"[red]No parsed titles for '{alias}'. Run title parsing first.[/red]"
         )
         raise typer.Exit(code=1)
     plist = (
@@ -475,11 +483,11 @@ def report_department_command(
     parsed_titles = [ParsedTitle(**p) for p in plist]
 
     # Load videos
-    videos_path = mgr.collect_dir / "channels" / channel / "videos_meta.json"
+    videos_path = mgr.collect_dir / "channels" / alias / "videos_meta.json"
     videos_data = read_json(videos_path)
     if videos_data is None:
         console.print(
-            f"[red]No video data for '{channel}'. Run data collection first.[/red]"
+            f"[red]No video data for '{alias}'. Run data collection first.[/red]"
         )
         raise typer.Exit(code=1)
     vlist = (
@@ -497,7 +505,7 @@ def report_department_command(
     overview = generator.compute_overview(
         parsed_titles,
         videos,
-        channel,
+        alias,
         year=year,
         semester=semester,
     )
@@ -514,7 +522,7 @@ def report_department_command(
         semester=semester,
     )
 
-    suffix = f"_{channel}"
+    suffix = f"_{alias}"
     if year:
         suffix += f"_{year}"
     if semester:
@@ -974,7 +982,16 @@ def report_content_command(
 
 
 def report_content_reuse_command(
-    channel: str = typer.Option(..., "--channel", help="Channel alias"),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
+        "--channel",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
+    ),
     professor: str = typer.Option(..., "--professor", help="Professor identifier"),
     mode: str = typer.Option(
         "M-nC2", "--mode", help="Matching mode: M-nC2 or M-default"
@@ -1031,6 +1048,8 @@ def report_content_reuse_command(
     )
     from tube_scout.storage.content_db import ContentDB
 
+    alias = resolve_alias(department=department, channel=channel)
+
     valid_formats = {"pdf", "html", "both"}
     if format not in valid_formats:
         console.print(
@@ -1071,7 +1090,7 @@ def report_content_reuse_command(
     try:
         result = render_professor_nc2_report(
             professor=professor,
-            channel_alias=channel,
+            channel_alias=alias,
             db=db,
             output_dir=output_dir,
             matching_mode=mode,  # type: ignore[arg-type]

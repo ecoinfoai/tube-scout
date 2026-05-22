@@ -13,6 +13,8 @@ if TYPE_CHECKING:
 from rich.console import Console
 from rich.table import Table
 
+from tube_scout.cli._deprecation import resolve_alias
+
 console = Console()
 
 
@@ -22,10 +24,15 @@ def search_command(
         "--config",
         help="YAML search configuration file.",
     ),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
     channel: str | None = typer.Option(
         None,
         "--channel",
-        help="Channel alias.",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     professor: str | None = typer.Option(
         None,
@@ -72,7 +79,8 @@ def search_command(
 
     Args:
         config: Path to YAML search configuration.
-        channel: Channel alias for data source.
+        department: 학과 alias (canonical) for data source.
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         professor: Professor name filter.
         course: Course name filter.
         year: Academic year filter.
@@ -82,6 +90,15 @@ def search_command(
         export: Path to export results as JSON.
         output_dir: Override output directory.
     """
+    # Spec 021 — alias is optional for search (config-driven runs may omit
+    # it). Consult ``resolve_alias`` only when at least one of the pair was
+    # provided so conflict / deprecation emission still flows through the
+    # shared helper.
+    if department is not None or channel is not None:
+        alias: str | None = resolve_alias(department=department, channel=channel)
+    else:
+        alias = None
+
     from tube_scout.services.search_service import SearchService
 
     # Build query from config or CLI flags
@@ -105,11 +122,11 @@ def search_command(
         )
 
     # Load parsed titles
-    parsed_titles = _load_parsed_titles(channel, output_dir=output_dir)
+    parsed_titles = _load_parsed_titles(alias, output_dir=output_dir)
     if not parsed_titles:
-        alias = channel or "default"
+        display_alias = alias or "default"
         console.print(
-            f"[yellow]No videos found for channel '{alias}' "
+            f"[yellow]No videos found for channel '{display_alias}' "
             "matching the given criteria.[/yellow]"
         )
         raise typer.Exit(code=1)
@@ -183,7 +200,7 @@ def _load_parsed_titles(
                 "No `latest` output directory found. The collect step has "
                 "not produced any artifacts yet."
             ),
-            next_command=f"tube-scout collect videos --channel {alias_hint}",
+            next_command=f"tube-scout collect videos --department {alias_hint}",
         )
 
     # Look for parsed titles in the latest output
@@ -196,7 +213,9 @@ def _load_parsed_titles(
                 f"parsed_titles.json directory missing: {parsed_dir}. "
                 "Title parsing has not run for this collection yet."
             ),
-            next_command=(f"tube-scout analyze parse-titles --channel {alias_hint}"),
+            next_command=(
+                f"tube-scout analyze parse-titles --department {alias_hint}"
+            ),
         )
 
     results = []

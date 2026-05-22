@@ -7,6 +7,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from tube_scout.cli._deprecation import resolve_alias
 from tube_scout.cli.progress import create_progress
 from tube_scout.cli.project import is_producer, resolve_project
 from tube_scout.storage.json_store import read_json, write_json
@@ -905,7 +906,16 @@ def analyze_all_command(
 
 
 def analyze_content_reuse_command(
-    channel: str = typer.Option(..., "--channel", help="Channel alias to analyze."),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
+        "--channel",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
+    ),
     professor: str = typer.Option(
         ..., "--professor", help="Professor pool identifier."
     ),
@@ -948,7 +958,8 @@ def analyze_content_reuse_command(
     """Run nC2 reuse analysis for a professor's video pool.
 
     Args:
-        channel: Channel alias.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         professor: Professor pool identifier.
         mode: Matching mode (M-default or M-nC2).
         layer_a_seconds: Minimum video duration for pairing.
@@ -965,6 +976,8 @@ def analyze_content_reuse_command(
         ContentDB,
     )
 
+    alias = resolve_alias(department=department, channel=channel)
+
     if mode not in ("M-default", "M-nC2"):
         console.print(f"[red]Invalid mode '{mode}'. Must be M-default or M-nC2.[/red]")
         raise typer.Exit(code=1)
@@ -977,7 +990,7 @@ def analyze_content_reuse_command(
     try:
         result = run_nc2_analysis(
             professor=professor,
-            channel_alias=channel,
+            channel_alias=alias,
             db=db,
             matching_mode=mode,  # type: ignore[arg-type]
             layer_a_min_seconds=layer_a_seconds,

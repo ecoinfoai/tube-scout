@@ -8,14 +8,21 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
+from tube_scout.cli._deprecation import resolve_alias
+
 console = Console()
 
 
 def process_normalize_transcripts_command(
-    channel: str = typer.Option(
-        ...,
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="학과 alias (등록된 alias, e.g. nursing).",
+    ),
+    channel: str | None = typer.Option(
+        None,
         "--channel",
-        help="Channel alias.",
+        help="(deprecated, removed in 0.7.0) Old alias for --department.",
     ),
     video_ids_str: str = typer.Option(
         "",
@@ -41,7 +48,8 @@ def process_normalize_transcripts_command(
     """Normalize raw transcripts to transcripts_normalized/ (FR-024~FR-026).
 
     Args:
-        channel: Channel alias.
+        department: 학과 alias (canonical).
+        channel: Deprecated alias for ``--department`` (removed in 0.7.0).
         video_ids_str: Comma-separated list of video IDs;
             empty = all with raw transcript.
         force: If True, overwrite existing normalized output.
@@ -56,10 +64,12 @@ def process_normalize_transcripts_command(
         normalize_transcript_json,
     )
 
+    alias = resolve_alias(department=department, channel=channel)
+
     work_root = Path(data_dir)
     db = Path(db_path_str) if db_path_str else work_root / "content_reuse.db"
-    transcript_dir = work_root / channel / "01_collect" / "transcripts"
-    normalized_dir = work_root / channel / "01_collect" / "transcripts_normalized"
+    transcript_dir = work_root / alias / "01_collect" / "transcripts"
+    normalized_dir = work_root / alias / "01_collect" / "transcripts_normalized"
     normalized_dir.mkdir(parents=True, exist_ok=True)
 
     # Resolve video_ids list
@@ -73,7 +83,7 @@ def process_normalize_transcripts_command(
                     " JOIN video_metadata vm ON vm.video_id = ps.video_id"
                     " JOIN channel_metadata cm ON cm.channel_id = vm.channel_id"
                     " WHERE cm.channel_alias = ?",
-                    (channel,),
+                    (alias,),
                 ).fetchall()
             video_ids = [r[0] for r in rows]
         except Exception as exc:
@@ -87,7 +97,7 @@ def process_normalize_transcripts_command(
         console.print("[yellow]No videos to normalize.[/yellow]")
         raise typer.Exit(code=0)
 
-    audit = AuditWriter(work_root / channel)
+    audit = AuditWriter(work_root / alias)
 
     for video_id in video_ids:
         ts = datetime.datetime.now(tz=datetime.UTC).isoformat()
