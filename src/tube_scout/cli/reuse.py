@@ -36,6 +36,7 @@ from tube_scout.storage.migrate import (
     MigrationPreconditionError,
     migrate_to_v5,
     migrate_to_v6,
+    migrate_to_v7,
 )
 
 __all__ = ["analyze", "app", "rebuild", "status"]
@@ -320,6 +321,9 @@ def analyze(
         migrate_to_v6(db_path)
     except MigrationPreconditionError:
         pass  # comparison_results absent — v5 precondition already guarded above
+    # Spec 023 T008: chain v7 after v6. The runner is idempotent and has
+    # no precondition guard of its own (additive DDL only).
+    migrate_to_v7(db_path)
 
     resolved_output_dir = (
         Path(output_dir) if output_dir is not None else _default_output_dir(department)
@@ -790,6 +794,9 @@ def _ensure_v5_or_graceful_exit(db_path: Path, department: str | None) -> bool:
         migrate_to_v6(db_path)
     except MigrationPreconditionError:
         pass  # comparison_results absent — tolerate gracefully in status path
+    # Spec 023 T008: chain v7 after v6. The runner is idempotent and has
+    # no precondition guard of its own (additive DDL only).
+    migrate_to_v7(db_path)
     return True
 
 
