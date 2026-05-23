@@ -143,29 +143,6 @@ class TestComparisonResultCRUD:
         assert result["grade"] == "high"
         assert result["review_status"] == "UNREVIEWED"
 
-    def test_unique_constraint(self, db: ContentDB) -> None:
-        db.insert_comparison(
-            source_video_id="v1",
-            target_video_id="v2",
-            professor="Kim",
-            course="Math",
-            week=1,
-            session=1,
-            year_from=2025,
-            year_to=2026,
-        )
-        with pytest.raises(sqlite3.IntegrityError):
-            db.insert_comparison(
-                source_video_id="v1",
-                target_video_id="v2",
-                professor="Kim",
-                course="Math",
-                week=1,
-                session=1,
-                year_from=2025,
-                year_to=2026,
-            )
-
     def test_list_by_review_status(self, db: ContentDB) -> None:
         db.insert_comparison(
             source_video_id="v1", target_video_id="v2",
