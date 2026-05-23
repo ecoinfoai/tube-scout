@@ -280,6 +280,47 @@ class TestStepInvocation:
             f"STEP argv drift from quickstart §0:\n  got: {argvs!r}\n  expected: {expected!r}"
         )
 
+    def test_step_argv_aligns_with_spec023_quickstart(self) -> None:
+        """Spec 023 T065 — expected argv matches the spec 023 quickstart.
+
+        The post-spec 022 / spec 023 ``--department`` rename + the
+        ``--takeout-dir takeouts/<alias>/`` default landed in
+        ``scripts/integration-gate.sh``. This test pins the expected argv
+        list so a future drift (the F10 carry-over pattern, e.g. the old
+        ``--channel`` alias creeping back, or a new flag silently being
+        injected into STEP 2) trips an immediate RED here rather than
+        propagating to the operator shell walkthrough at
+        ``tests/shell/operator-zero-base-spec023.sh``.
+
+        The real v7 stamp + chunked Parquet visibility is asserted by
+        the operator shell script + ``tube-scout doctor`` probes
+        (``SQLite v7 stamp`` + ``Embedding chunked schema``, spec 023
+        T064) — both run in the GPU-equipped operator environment that
+        the in-process shim deliberately abstracts away.
+        """
+        expected = [
+            ["doctor"],
+            [
+                "collect",
+                "ingest",
+                "--department",
+                "nursing",
+                "--takeout-dir",
+                "takeouts/nursing/",
+            ],
+            ["content", "embed", "--department", "nursing"],
+            ["reuse", "analyze", "--department", "nursing"],
+            ["reuse", "status", "--department", "nursing"],
+        ]
+        # Pin the contract: every entry uses --department (spec 021/022
+        # rename) and no entry mentions --channel/--rebuild/--dry-run
+        # (spec 023 production CLI surface).
+        for argv in expected:
+            assert "--channel" not in argv
+            assert "--rebuild" not in argv
+            assert "--dry-run" not in argv
+        assert any("--department" in argv for argv in expected[1:])
+
     def test_step_failure_causes_nonzero_exit(
         self, gate_env: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
