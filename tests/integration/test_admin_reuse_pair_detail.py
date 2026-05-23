@@ -388,3 +388,203 @@ async def test_json_export_pydantic_round_trip(admin_env: Path) -> None:
     assert round_tripped.video_b_id == "vidB"
     assert round_tripped.department == DEPT
     assert round_tripped.confidence == "high"
+
+
+# ---------------------------------------------------------------------------
+# T049 — POST review / phrases / baseline-seeds endpoints
+# ---------------------------------------------------------------------------
+
+
+async def _login_capture_csrf(client: AsyncClient) -> str:
+    """Login via the standard form and return the session-bound csrf token."""
+    form = await client.get("/login")
+    csrf = re.search(
+        r'name="csrf_token"\s+value="([0-9a-f]{32})"', form.text
+    ).group(1)
+    resp = await client.post(
+        "/login",
+        data={"username": USERNAME, "password": PASSWORD, "csrf_token": csrf},
+    )
+    assert resp.status_code in {302, 303}
+    return csrf
+
+
+async def test_review_post_updates_db(admin_env: Path) -> None:
+    """POST /review with action=mark_fp updates review_status + redirects (303)."""
+    from tube_scout.web.app import create_app
+
+    db_path, pair_id = _seed_db(admin_env / "state")
+    _seed_department()
+
+    app = create_app()
+    async with _build_client(app) as client:
+        async with app.router.lifespan_context(app):
+            csrf = await _login_capture_csrf(client)
+            resp = await client.post(
+                f"/admin/reuse/{DEPT}/pairs/{pair_id}/review",
+                data={"action": "mark_fp", "csrf_token": csrf},
+            )
+    assert resp.status_code == 303, resp.text[:300]
+    assert resp.headers.get("location", "").endswith(f"/pairs/{pair_id}")
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        row = conn.execute(
+            "SELECT review_status, reviewed_by FROM comparison_results WHERE id = ?",
+            (pair_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row[0] == "FALSE_POSITIVE"
+    assert row[1] == USERNAME
+
+
+async def test_invalid_review_action_returns_422(admin_env: Path) -> None:
+    """POST /review with an unknown action MUST return 422 (Pydantic Literal fail)."""
+    from tube_scout.web.app import create_app
+
+    _, pair_id = _seed_db(admin_env / "state")
+    _seed_department()
+
+    app = create_app()
+    async with _build_client(app) as client:
+        async with app.router.lifespan_context(app):
+            csrf = await _login_capture_csrf(client)
+            resp = await client.post(
+                f"/admin/reuse/{DEPT}/pairs/{pair_id}/review",
+                data={"action": "bogus_action", "csrf_token": csrf},
+            )
+    assert resp.status_code == 422, resp.text[:300]
+
+
+async def test_phrase_whitelist_insert_visible_to_next_analyze(admin_env: Path) -> None:
+    """POST /phrases inserts a phrase_whitelist row visible to subsequent reads."""
+    from tube_scout.services.phrase_whitelist import normalize_phrase
+    from tube_scout.web.app import create_app
+
+    db_path, _ = _seed_db(admin_env / "state")
+    # Seed a professor row so the FK has a target if PRAGMA enforces it.
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "INSERT INTO professor_pool (professor_id, display_name, registered_at, "
+        "registered_by) VALUES (?, ?, ?, ?)",
+        ("prof-park", "Park", datetime.now(UTC).isoformat(), "ops"),
+    )
+    conn.commit()
+    conn.close()
+    _seed_department()
+
+    raw_phrase = "  안녕하세요 여러분  "
+
+    app = create_app()
+    async with _build_client(app) as client:
+        async with app.router.lifespan_context(app):
+            csrf = await _login_capture_csrf(client)
+            resp = await client.post(
+                f"/admin/reuse/{DEPT}/phrases",
+                data={
+                    "professor_id": "prof-park",
+                    "phrase_normalized": raw_phrase,
+                    "csrf_token": csrf,
+                },
+            )
+    assert resp.status_code == 303, resp.text[:300]
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        row = conn.execute(
+            "SELECT phrase_normalized, phrase_raw, registered_by FROM "
+            "phrase_whitelist WHERE professor_id = ?",
+            ("prof-park",),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert row[0] == normalize_phrase(raw_phrase)
+    assert row[2] == USERNAME
+
+
+async def test_baseline_seed_insert(admin_env: Path) -> None:
+    """POST /baseline-seeds inserts a baseline_corpus row tagged ``seeded=0``."""
+    from tube_scout.services.phrase_whitelist import normalize_phrase
+    from tube_scout.web.app import create_app
+
+    db_path, _ = _seed_db(admin_env / "state")
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "INSERT INTO professor_pool (professor_id, display_name, registered_at, "
+        "registered_by) VALUES (?, ?, ?, ?)",
+        ("prof-park", "Park", datetime.now(UTC).isoformat(), "ops"),
+    )
+    conn.commit()
+    conn.close()
+    _seed_department()
+
+    raw_phrase = "그 결과를 봅시다."
+
+    app = create_app()
+    async with _build_client(app) as client:
+        async with app.router.lifespan_context(app):
+            csrf = await _login_capture_csrf(client)
+            resp = await client.post(
+                f"/admin/reuse/{DEPT}/baseline-seeds",
+                data={
+                    "professor_id": "prof-park",
+                    "phrase_normalized": raw_phrase,
+                    "weight": "2.0",
+                    "csrf_token": csrf,
+                },
+            )
+    assert resp.status_code == 303, resp.text[:300]
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        row = conn.execute(
+            "SELECT phrase_normalized, phrase_raw, seeded, registered_by FROM "
+            "baseline_corpus WHERE professor_id = ?",
+            ("prof-park",),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert row[0] == normalize_phrase(raw_phrase)
+    assert row[2] == 0  # operator-seeded (vs. bootstrap=1)
+    assert row[3] == USERNAME
+
+
+async def test_dashboard_demotes_false_positive_pair(admin_env: Path) -> None:
+    """After marking FP, GET pair detail MUST surface the visually_demoted CSS class.
+
+    FR-C-9 visual demotion: the pair-detail (and dashboard) HTML MUST
+    carry a ``visually-demoted`` marker once review_status flips to
+    FALSE_POSITIVE/CONFIRMED_DUPLICATE so operators see at a glance
+    that the row has been deprioritised.
+    """
+    from tube_scout.web.app import create_app
+
+    db_path, pair_id = _seed_db(admin_env / "state")
+    _seed_department()
+
+    # Mark the pair FALSE_POSITIVE directly in the DB so we exercise the
+    # render path independently of the POST handler.
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "UPDATE comparison_results SET review_status='FALSE_POSITIVE', "
+        "reviewed_at=?, reviewed_by=? WHERE id = ?",
+        (datetime.now(UTC).isoformat(), USERNAME, pair_id),
+    )
+    conn.commit()
+    conn.close()
+
+    app = create_app()
+    async with _build_client(app) as client:
+        async with app.router.lifespan_context(app):
+            await _login(client)
+            resp = await client.get(f"/admin/reuse/{DEPT}/pairs/{pair_id}")
+    assert resp.status_code == 200, resp.text[:300]
+    body = resp.text
+    assert "visually-demoted" in body, (
+        "demoted CSS class missing from rendered pair detail"
+    )
+    # The Korean tag for FALSE_POSITIVE — confirms FR-C-9 wording.
+    assert "검토 완료: FP" in body or "FALSE_POSITIVE" in body
