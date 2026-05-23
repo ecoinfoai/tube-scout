@@ -14,7 +14,6 @@ unknown-route 404s with /login redirects.
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator
 
 import bcrypt
 import pytest

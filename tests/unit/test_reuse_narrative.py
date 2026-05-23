@@ -11,8 +11,6 @@ These tests fail until ``build_pair_narrative`` lands.
 
 from __future__ import annotations
 
-import pytest
-
 from tube_scout.models.reuse_v2 import PairDetail, SpanInfoView
 
 

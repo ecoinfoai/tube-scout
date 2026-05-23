@@ -24,11 +24,9 @@ is opened read-only (URI ``mode=ro``) so accidental writes raise
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 from tube_scout.models.reuse_v2 import (
     PairDetail,
@@ -195,7 +193,9 @@ def _fetch_caption_chars(conn: sqlite3.Connection, video_id: str) -> int:
         "SELECT full_text_length FROM fingerprint_hashes WHERE video_id = ?",
         (video_id,),
     ).fetchone()
-    return int(row["full_text_length"]) if row and row["full_text_length"] is not None else 0
+    if row is None or row["full_text_length"] is None:
+        return 0
+    return int(row["full_text_length"])
 
 
 def _fetch_duration(conn: sqlite3.Connection, video_id: str) -> float:
@@ -319,7 +319,9 @@ def _build_pair_detail_from_row(
         department=department_alias,
         run_id=row["run_id"] if row["run_id"] is not None else "",
         tier1_cosine_score=float(tier1_cosine) if tier1_cosine is not None else None,
-        tier1_fp_hamming=int(tier1_fp_hamming) if tier1_fp_hamming is not None else None,
+        tier1_fp_hamming=(
+            int(tier1_fp_hamming) if tier1_fp_hamming is not None else None
+        ),
         tier1_fp_best_offset_seconds=(
             float(audio_fp_best_offset) if audio_fp_best_offset is not None else None
         ),
