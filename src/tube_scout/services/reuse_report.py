@@ -51,6 +51,7 @@ SELECT
     cr.span_info_json,
     cr.tier1_cosine_score,
     cr.tier1_fp_hamming,
+    {review_status_select},
     va.title AS video_a_title,
     vb.title AS video_b_title
 FROM comparison_results cr
@@ -67,6 +68,18 @@ ORDER BY
     END,
     cr.tier2_evidence_score DESC
 """
+
+# FR-C-9: pairs marked CONFIRMED_DUPLICATE or FALSE_POSITIVE are
+# visually demoted in the static HTML report (gray row + tag) per
+# spec 023 wave acceptance contract.
+_DEMOTED_REVIEW_STATUSES: frozenset[str] = frozenset(
+    {"CONFIRMED_DUPLICATE", "FALSE_POSITIVE"}
+)
+
+
+def _is_visually_demoted(review_status: str | None) -> bool:
+    """Return True if the review status triggers FR-C-9 visual demotion."""
+    return review_status in _DEMOTED_REVIEW_STATUSES
 
 _RUN_META_QUERY: str = """
 SELECT
@@ -221,18 +234,41 @@ def _fetch_pairs(
         List of dictionaries — one per pair row — preserving the
         ordering defined in ``sqlite-schema.md`` §5.6.
     """
-    query = _BASE_PAIR_QUERY
-    params: tuple[Any, ...] = (run_id,)
-    if limit is not None:
-        query = f"{query}\nLIMIT ?"
-        params = (run_id, limit)
-
     conn = _open_readonly(db_path)
     try:
+        # FR-C-9: spec 023 wave adds review_status to the report. Pre-v6
+        # databases (older fixtures + a small set of legacy installs)
+        # rebuilt comparison_results without it; in that case the SELECT
+        # falls back to a NULL literal so the report still renders.
+        has_review_status = _has_review_status_column(conn)
+        review_select = (
+            "cr.review_status" if has_review_status else "NULL AS review_status"
+        )
+        query = _BASE_PAIR_QUERY.format(review_status_select=review_select)
+        params: tuple[Any, ...] = (run_id,)
+        if limit is not None:
+            query = f"{query}\nLIMIT ?"
+            params = (run_id, limit)
         rows = conn.execute(query, params).fetchall()
     finally:
         conn.close()
-    return [dict(row) for row in rows]
+    pairs: list[dict[str, Any]] = []
+    for row in rows:
+        rec = dict(row)
+        rec["visually_demoted"] = _is_visually_demoted(rec.get("review_status"))
+        pairs.append(rec)
+    return pairs
+
+
+def _has_review_status_column(conn: sqlite3.Connection) -> bool:
+    """Return True iff ``comparison_results`` has the ``review_status`` column.
+
+    The pre-v6 fixture rebuilds ``comparison_results`` without it; the
+    static report degrades gracefully to ``review_status=NULL`` on those
+    databases instead of failing the entire render.
+    """
+    rows = conn.execute("PRAGMA table_info('comparison_results')").fetchall()
+    return any(row["name"] == "review_status" for row in rows)
 
 
 def _fetch_run_meta(db_path: Path, run_id: str) -> dict[str, Any]:

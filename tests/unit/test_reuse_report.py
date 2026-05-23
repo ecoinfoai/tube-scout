@@ -609,3 +609,53 @@ def test_incremental_run_header_displays_since_ts(tmp_path: Path) -> None:
         "FR-022: run-meta.json must echo the operator's --since value; "
         f"got {meta.get('since_ts')!r}, expected {since_ts!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# T057 — FR-C-9 visual demotion in the static HTML report
+# ---------------------------------------------------------------------------
+
+
+def test_report_html_demotes_false_positive_pair(
+    seeded_db: Path, output_dir: Path
+) -> None:
+    """Pair marked FALSE_POSITIVE MUST render with the visually-demoted class.
+
+    The static HTML report (a backup surface to the admin UI) carries
+    FR-C-9 visual demotion: rows for pairs whose ``review_status`` is
+    in {CONFIRMED_DUPLICATE, FALSE_POSITIVE} get a ``visually-demoted``
+    table-row class + a Korean tag so an operator scanning the printed
+    report can tell at a glance which suspicions were dismissed.
+    """
+    # The seeded fixture rebuilds comparison_results without
+    # review_status (pre-v6 shape). Add the column + tag one pair.
+    conn = sqlite3.connect(str(seeded_db))
+    try:
+        conn.execute(
+            "ALTER TABLE comparison_results ADD COLUMN review_status TEXT"
+        )
+        conn.execute(
+            "UPDATE comparison_results SET review_status='FALSE_POSITIVE' "
+            "WHERE rowid IN (SELECT rowid FROM comparison_results LIMIT 1)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    generate_report(
+        run_id=_RUN_ID,
+        output_dir=output_dir,
+        db_path=seeded_db,
+        top_n=10,
+    )
+
+    html = (output_dir / "index.html").read_text(encoding="utf-8")
+    assert "visually-demoted" in html, (
+        "FR-C-9: a FALSE_POSITIVE pair MUST render with the "
+        "visually-demoted CSS class in the static HTML report"
+    )
+    # Korean tag for FALSE_POSITIVE (admin UI parity).
+    assert "검토 완료: FP" in html, (
+        "FR-C-9: the FALSE_POSITIVE Korean tag MUST appear in the "
+        "report so operators can identify dismissed suspicions"
+    )

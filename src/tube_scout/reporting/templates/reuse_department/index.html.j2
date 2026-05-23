@@ -22,6 +22,10 @@
         .conf-high { color: #1b7a37; background: #e6f4ea; }
         .conf-medium { color: #b3680b; background: #fff4e0; }
         .conf-low { color: #555; background: #eeeeee; }
+        /* FR-C-9: visual demotion for reviewed pairs */
+        tr.visually-demoted { opacity: 0.55; background: #f5f5f5; }
+        tr.visually-demoted td.confidence { background: #e0e0e0; color: #555; }
+        td.review-tag { font-size: 0.8em; color: #555; }
         footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid #eee; font-size: 0.8em; color: #888; }
     </style>
 </head>
@@ -62,11 +66,12 @@
                     <th class="numeric">evidence_score</th>
                     <th class="numeric">tier1_cosine</th>
                     <th class="numeric">tier1_fp_hamming</th>
+                    <th>review</th>
                 </tr>
             </thead>
             <tbody>
                 {% for pair in pair_rows %}
-                <tr>
+                <tr{% if pair.visually_demoted %} class="visually-demoted"{% endif %}>
                     <td class="numeric">{{ loop.index }}</td>
                     <td class="video-id">{{ pair.video_a_id }}</td>
                     <td class="video-title">{{ pair.video_a_title or "(no title)" }}</td>
@@ -76,6 +81,7 @@
                     <td class="numeric">{{ "%.3f" | format(pair.tier2_evidence_score) }}</td>
                     <td class="numeric">{% if pair.tier1_cosine_score is not none %}{{ "%.3f" | format(pair.tier1_cosine_score) }}{% else %}N/A{% endif %}</td>
                     <td class="numeric">{% if pair.tier1_fp_hamming is not none %}{{ pair.tier1_fp_hamming }}{% else %}N/A{% endif %}</td>
+                    <td class="review-tag">{% if pair.review_status == "FALSE_POSITIVE" %}검토 완료: FP{% elif pair.review_status == "CONFIRMED_DUPLICATE" %}확인됨{% elif pair.review_status == "PENDING" %}보류{% else %}—{% endif %}</td>
                 </tr>
                 {% endfor %}
             </tbody>
