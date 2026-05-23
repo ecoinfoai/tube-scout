@@ -37,8 +37,24 @@ import pytest
 
 def test_asr_wrapper_module_importable() -> None:
     """``tube_scout.services.asr_subprocess_wrapper`` must import in the
-    lean main venv WITHOUT actually loading faster-whisper."""
+    lean main venv WITHOUT actually loading faster-whisper.
+
+    Spec 022 T024 F8 — the wrapper itself is correctly lazy (passes in
+    isolation), but cross-test contamination during the full suite can
+    leak ``faster_whisper`` into ``sys.modules`` before this test runs.
+    Clear those entries (and the wrapper itself, so re-import truly
+    re-executes its top-level code) before the assertion to scope the
+    purity check to *this wrapper's* module-load behavior.
+    """
     import importlib
+
+    # Drop any prior import of faster_whisper (and submodules) plus the
+    # wrapper itself so the re-import below is a fresh module-load,
+    # which is what the purity contract is actually about.
+    for mod_name in list(sys.modules):
+        if mod_name == "faster_whisper" or mod_name.startswith("faster_whisper."):
+            sys.modules.pop(mod_name, None)
+    sys.modules.pop("tube_scout.services.asr_subprocess_wrapper", None)
 
     mod = importlib.import_module("tube_scout.services.asr_subprocess_wrapper")
     assert hasattr(mod, "main"), "wrapper must expose `main(argv, stdin)`"
