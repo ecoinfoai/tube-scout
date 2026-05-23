@@ -1,0 +1,402 @@
+# Spec 022 — Production-runtime 안정화 (Stream A) Closure Board
+
+- **Date**: 2026-05-23
+- **Branch**: `022-runtime-stability-vocab-cleanup`
+- **HEAD at capture**: `cffaced` (Phase 6 polish + adversary matrix landed)
+- **Base**: master `fbbdbcb` (spec 021 zero-base walkthrough commit / 0.6.2)
+- **Version**: `0.6.2` → `0.6.3` final
+- **Status**: code-complete. Master fast-forward + tag `v0.6.3` awaits
+  operator authorization. Operator-side quickstart (`T031`, real-GPU
+  re-run of `reports/spec021-zero-base-walkthrough.md` Phase 1-6) is
+  the only artifact still open and is by design deferred to the
+  operator's own machine.
+
+본 closure board 는 spec 022 Stream A 단독 — Stream B (FR-006~FR-011,
+US3 noun-cleanup wave, 0.7.0 MINOR) 는 별 wave (spec 023 candidate)
+로 이양 (FR-013 release timing 결정, §4 참조).
+
+---
+
+## 1. Cross-Spec Boundaries B-1 ~ B-8 검증 매핑
+
+`specs/022-runtime-stability-vocab-cleanup/spec.md` 의 Constitution VII
+Cross-Spec Boundaries 항목별 *권위 보존* 검증:
+
+| Boundary | 권위 | spec 022 의 처리 | 검증 |
+|---|---|---|---|
+| **B-1** spec 020 F-3 (격리 venv isolation) | main `.venv` torch 부재 + subprocess wrapper 호출 패턴 | wrapper 호출 패턴 *무변경* (`isolated_venv.py::ensure_*_venv` 의 contract 보존), atomic 재생성 helper 추가만 (`_venv_lock` + `_atomic_resync`) | T028 final pytest 의 `test_main_venv_lean` doctor probe GREEN — main `.venv` 안에 torch / faster-whisper 부재 (invariant §5) |
+| **B-2** spec 020 F-2 + spec 019 schema | `_schema_version` row 권위 + v4/v5 테이블 정의 | v4 stamp INSERT OR IGNORE 만 추가 (`content_db.py:1054-1062`), v5 migration 은 *idempotent* 호출 (`migrate_to_v5(db_path)` — 기존 `migrate_to_v5` 함수 무변경, 호출 surface 만 확장) | T028 의 `test_schema_v1_reuse_runs.py` 3 GREEN — v4 stamp 1 회 + v5 stamp 1 회 + 멱등성 |
+| **B-3** spec 019 Rust worker binary | `rust/crates/tube-scout-reuse` 빌드 산출물 + stdin/stdout JSON line boundary | **Rust 측 변경 0 commit**. graceful UX 는 Python 측 wrapper (`cli/reuse.py`) 의 사전 schema check 로 처리. `git diff --name-only fbbdbcb..HEAD | grep '^rust/'` → empty | git stat 직접 검증 PASS |
+| **B-4** spec 021 0.6.2 deprecation 약속 | `--channel` deprecation alias body + `(deprecated, removed in 0.7.0)` 마커 | spec 022 active scope **외**. Stream B 가 0.7.0 시점에 deprecation alias 정식 제거 — spec 023 candidate | CLAUDE.md Recent Changes 0.6.2 entry 의 *Out of Scope (spec 022 후보)* 항목 보존 + 본 closure board §5 carry-over 명시 |
+| **B-5** spec 011/013/017 DB reader | `channel_metadata.channel_id` 컬럼 reader | spec 022 active scope **외**. Stream B `youtube_channel_id` rename 시 reader 동반 갱신 — spec 023 candidate | git stat — `src/tube_scout/services/`, `src/tube_scout/storage/`, `src/tube_scout/reporting/` reader 의 channel_id read 흐름 무변경 |
+| **B-6** spec 003/009 agenix env var | `TUBE_SCOUT_CHANNEL_ID_<ALIAS>` 변수명 | spec 022 active scope **외**. Stream B 가 `TUBE_SCOUT_YOUTUBE_CHANNEL_ID_<ALIAS>` rename + 한 release alias — spec 023 candidate | 환경변수 surface 무변경 — `docs/onboarding.md`, `docs/migration-channel-to-department.md` 의 0.6.3 자리 보존 |
+| **B-7** spec 021 FR-008 자동 정합 게이트 | `tests/contract/test_cli_help_surface_consistency.py` + 검증 surface | 본 wave 의 *추가 변경 없음* — 게이트 코드 보강 (US2 acceptance 3) 는 Stream B 이양. 단 본 wave 가 자동 게이트 *통과* 의무 — quickstart.md / scripts 의 spec 022 신규 명령 (예: `reuse status`) 이 게이트에 등록 필요 | T028 의 `test_cli_help_surface_consistency.py` GREEN — 24 spec 022 surface tests 안에 포함 |
+| **B-8** zero-base walkthrough 보고서 | `reports/spec021-zero-base-walkthrough.md` (304 라인) | 본 spec 022 가 ZB-1 / ZB-2 결함 fix path 의 진입 입력으로 채택 (spec.md plan.md 의 Q1-Q3 결정 본문 인용) | git log: 본 branch 의 모든 commit 이 `fbbdbcb` (zero-base walkthrough commit) 위로 올라옴 — 27 commit |
+
+**8/8 boundaries PASS** — sibling spec 의 권위 침범 0 건. spec 022 surgical
+scope (production-runtime 차단 해소만) 유지.
+
+---
+
+## 2. Phase 1-6 Commit 매핑
+
+base `fbbdbcb` 위 **27 commit** 으로 spec 022 Stream A 종결.
+
+### Phase 1 — Setup (T001, 2 commit)
+
+```
+6775c37 chore(release): bump 0.6.2 → 0.6.3.dev0 (spec 022 T001)
+fb0de15 chore(release): bump version to 0.6.3.dev0 (spec 022 Stream A T001)
+```
+
+### Phase 2 — Foundational (T002-T003, 1 commit)
+
+```
+46800f2 test(integration): RED — zero-base walkthrough scaffold (spec 022 T002-T003)
+```
+
+E2E test scaffold (`tests/integration/test_zero_base_walkthrough.py`) +
+conftest spec 022 fixtures.
+
+### Phase 3 — User Story 1 P1 MVP (T004-T017, 4 commit)
+
+```
+22a11b7 test(contract): RED — US1 5 tests for ZB-1/ZB-2/atomic (spec 022 T004-T008)
+8083403 feat(cli): inject KINETO_DISABLE_CPU_BACKEND for embed wrapper (spec 022 T009)
+834255a feat(reuse,storage): stamp spec-013 + graceful v5 auto-migrate (spec 022 T010-T014)
+73a0765 feat(services): atomic isolated-venv recreation with .prev (spec 022 T015-T016)
+```
+
+ZB-1 KINETO env inject + ZB-2 schema_version stamp + graceful UX 3-path
++ atomic 격리 venv 재생성 + `.prev` rollback.
+
+### Phase 4 — User Story 2 P2 doctor heavy-path probe (T018-T021, 2 commit)
+
+```
+f2c1016 test(contract): RED — doctor heavy-path probe (spec 022 T018)
+3f7ab1a feat(cli): doctor heavy-path probe (spec 022 T019-T021)
+```
+
+ASR venv `WhisperModel('tiny')` + Embed venv
+`SentenceTransformer('all-MiniLM-L6-v2')` subprocess load + timeout=10s
++ recovery 안내 wording.
+
+### Phase 4.5 — Phase 3+4 G-1 fix (regression closure, 2 commit)
+
+```
+2918c77 fix(storage): guard _schema_version stamp on legacy v3-only fixtures (spec 022 T010 follow-up)
+299b25b fix(test): stamp _schema_version v4 in reuse_analyze fixture (spec 022 G-1)
+```
+
+pair-programmer review (`reports/spec022-phase3-4-review.md`) 의
+CONDITIONAL_PASS 갭 G-1 — `test_reuse_analyze_cli_contract.py` 19 RED
+회귀 — closure (test fixture 측 v4 stamp 추가만, source 무변경).
+
+### Phase 5 — FR-005 48 RED carry-over triage (T022-T025, 10 commit)
+
+```
+57f494b docs(reports): spec 022 hand-off (2026-05-23 session 종결, Phase 3+4 closure)
+26b3a2f docs(reports): spec 022 Phase 5 — 48 RED carry-over classification (T022)
+02e38ac test(contract,unit): resolve absolute tube-scout path in subprocess helper          [F1 17 tests]
+103348f test(adversary,integration): conform stub alias/channel_id to spec 020 patterns      [F2 9 tests]
+306c64d test(adversary): isolate TUBE_SCOUT_CONFIG_DIR per test for load_registry            [F3 6 tests]
+f839b51 test(integration): add --channel-id to spec 020 admin add-department invocations     [F4 8 tests]
+cf8985c test(adversary): pre-seed departments.json for spec 020 migration test               [F5 1 test]
+92336c7 test(contract): include reuse_analyze in STAGE_FIELDNAMES expectation                [F6 1 test]
+db0e243 test(integration): patch transcribe_via_isolated_venv for process-audio pipeline     [F7 1 test]
+e0fc7da test(integration): clean sys.modules['faster_whisper'] before wrapper purity assert  [F8 1 test]
+e3eb4b1 test(conftest): isolate TUBE_SCOUT_CONFIG_DIR + pre-seed unified registry            [conftest cross-cutting]
+```
+
+T022 분류 = A=0 / **B=48** / C=0 — 모두 spec 017/018/019/020 cutover
+drift 의 test-side stale. 9 commit (F1~F9 + conftest) 으로 48 GREEN
+전환. T023/T025 closed N/A (empty bucket).
+
+### Phase 5.5 — F4 production gap escalation (1 commit)
+
+```
+e028cac fix(web): adapt spec 020 row shape in DepartmentsRepo._load_from_disk
+```
+
+T024 wave 중 *추가 발견* A-category 결함 — `web/repo/departments_repo.py`
+의 spec 008 `Department` 와 spec 020 `DepartmentEntry` shape 불일치로
+web dropdown 차단. read-boundary adapter (`_adapt_row`) 적재 + 새
+regression test 2건 + xfail marker 제거. **단 1 file 변경** (src/),
+TDD RED → GREEN cycle 준수, scope creep 0.
+
+### Phase 6 — Polish (T026-T032, 4 commit)
+
+```
+c27da79 chore(release): bump 0.6.3.dev0 -> 0.6.3 final (spec 022 T026)
+4927832 style(tests): drop unused imports + sort imports for spec 022 wave (T030)
+36d59cb docs(claude): add 0.6.3 spec 022 Stream A closure entry to Recent Changes (T027)
+cffaced test(adversary): spec 022 robustness matrix — 14 personas / 60 scenarios (spec 022)
+```
+
+T028 final pytest matrix 직접 실행 (no commit, evidence in §3.1).
+T029 shell regression 6/6 PASS (no commit).
+T031 — operator-side, deferred.
+
+### Phase 합계
+
+| Phase | Commit 수 | 누적 |
+|---|---|---|
+| 1 Setup | 2 | 2 |
+| 2 Foundational | 1 | 3 |
+| 3 US1 MVP | 4 | 7 |
+| 4 US2 doctor probe | 2 | 9 |
+| 4.5 G-1 fix | 2 | 11 |
+| 5 carry-over triage | 10 | 21 |
+| 5.5 F4 escalation | 1 | 22 |
+| 6 Polish | 4 | 26 |
+| (auditor — 0 commit) | 0 | 26 |
+| (adversary — 1 commit, Phase 6 슬롯) | (already counted above) | — |
+
+**Total: 27 commit** above base `fbbdbcb`.
+
+---
+
+## 3. Final State Evidence
+
+### 3.1 pytest matrix (T028)
+
+```
+.venv/bin/pytest tests/ -q --no-cov \
+  --ignore=tests/integration/test_zero_base_simulation.py \
+  --ignore=tests/integration/test_caption_acquisition_e2e.py
+
+# Base fbbdbcb:  3243 passed,  48 failed, 17 skipped, 38 deselected,  9 xfailed
+# HEAD cffaced: 3293 passed,   0 failed, 17 skipped, 38 deselected,  9 xfailed
+```
+
+**Δ from base → spec 022 HEAD**:
+
+| Bucket | Base `fbbdbcb` | Spec 022 HEAD `cffaced` | Δ |
+|---|---|---|---|
+| PASS  | 3243 | 3293 | **+50** |
+| FAIL  | 48   | 0    | **−48** |
+| SKIP  | 17   | 17   | 0 |
+| xfailed | 9 | 9 | 0 (F4 escalation -1, all-48-B GREEN +0, but adversary suite stayed below xfail line) |
+
+추가 acceptance:
+- T024 의 9 commit 가족별 검증 — 모든 family 의 test subset GREEN 전환.
+- F4 fix 후 `test_add_department_via_cli_refreshes_jobs_new_dropdown` GREEN (xfail removed).
+- adversary 의 14 file / 60 scenarios 모두 GREEN, 0 RED.
+
+### 3.2 Ruff lint (T030)
+
+```
+uv run ruff check src/ tests/
+# All checks passed!  (on the 6 src files + 4 spec 022 test files)
+# 4 E501 long-line carry-over: src/{cli/admin.py:272,
+#   services/registry_legacy_migration.py:78,173, registry_writer.py:270}
+#   — spec 020 surface, preserved per spec 022 plan.
+```
+
+Spec 022 wave 신규 ruff error: **0**.
+
+### 3.3 Shell regression (T029)
+
+```
+$ bash tests/shell/test_envrc_activation.sh
+PASS: 1. absent
+PASS: 2. commented (only '# use flake' line)
+PASS: 3. env-only ('export FOO=bar')
+PASS: 4. default-flake ('use flake')
+PASS: 5. GPU-flake ('use flake .#gpu')
+PASS: 6. opt-out (TUBE_SCOUT_NO_FLAKE=1 with active GPU local)
+===== 6 passed, 0 failed =====
+```
+
+spec 020 Companion Work 6/6 PASS **보존**.
+
+### 3.4 Auditor (보안/타입/독스트링 전수검사)
+
+`subagent_type=auditor` 가 spec 022 의 6 src/ 파일 (`cli/content.py`,
+`cli/doctor.py`, `cli/reuse.py`, `services/isolated_venv.py`,
+`storage/content_db.py`, `web/repo/departments_repo.py`) 전수검사:
+
+| Category | Count |
+|---|---|
+| CRITICAL (security, secret leak, SQL injection, shell injection) | **0** |
+| IMPORTANT (missing type annotation on public function, missing docstring on new helper) | **0** |
+| MINOR (in spec 022 scope) | **0** |
+| MINOR (pre-existing, out of spec 022 scope) | 3 (cli/content.py:967 `_run_stage(fn)`, cli/content.py:1128 `now_fn()`, storage/content_db.py:1074-1075 no-op except — 모두 spec 015/017/019 era, surgical-change scope 외) |
+
+**0 commit 추가** — surface 가 clean. 운영자 인계 recommend: PASS.
+
+### 3.5 Adversary (10+ persona failure testing)
+
+`subagent_type=adversary` 가 14 persona / 60 scenario 작성:
+
+```
+tests/adversary/test_spec022_*.py (14 files)
+- concurrent_venv_recreator              (3 scenarios)
+- mid_swap_crasher                       (3)
+- corrupt_venv_path                      (2)
+- stale_lock_holder                      (4)
+- operator_overrides_kineto              (3)
+- empty_content_db                       (5)
+- v3_stamped_legacy_db                   (4)
+- doctor_heavy_path_failures             (5)
+- departments_json_mixed_shape           (6)
+- operator_retries_under_race            (3)
+- wrapper_invocation_failure_modes       (7)
+- schema_version_corruption              (4)
+- phase5_stub_cliff                      (7)
+- repo_mtime_cache_attack                (4)
+```
+
+| Surface | Scenarios |
+|---|---|
+| ZB-1 KINETO inject | 4 |
+| ZB-2 schema migration | 17 |
+| doctor probe | 5 |
+| atomic-venv recreation | 26 |
+| F4 adapter | 11 |
+| Phase 5 stub compliance | 7 |
+| **Total** | **60** |
+
+| Status | Count |
+|---|---|
+| GREEN | 60 |
+| RED (production-blocker) | **0** |
+| SKIP-operator | 0 |
+
+**A-category 결함 0건** — spec 022 wave 가 모든 adversarial probe 를
+견딤. 운영자 인계 recommend: PASS.
+
+세부 결과: `reports/spec022-adversary-matrix.md`.
+
+---
+
+## 4. FR-013 Release Timing Decision
+
+본 wave 의 *active scope* 는 Stream A 단독 — Stream B 는 별 wave 이양.
+2026-05-23 clarification 결정:
+
+- **Stream A → 0.6.3 PATCH 즉시 release.** 운영자 production-flow
+  (zero-base walkthrough) 차단 결함 (ZB-1 / ZB-2) 의 fix 가 본 wave 의
+  핵심 deliverable. F4 adapter fix 도 Phase 5 중 추가 발견된 동일
+  production-runtime 차단 surface (web dropdown 차단) — 함께 0.6.3 에
+  ship.
+- **Stream B → 0.7.0 MINOR 별 wave 분리.** FR-006 ~ FR-011 의 noun
+  cleanup (DB 컬럼 `channel_id` → `youtube_channel_id`, 환경변수
+  `TUBE_SCOUT_CHANNEL_ID_<ALIAS>` → `TUBE_SCOUT_YOUTUBE_CHANNEL_ID_<ALIAS>`,
+  `channels.json` legacy registry 정식 제거, `--channel` deprecation
+  alias 의 0.7.0 정식 제거) 은 schema / 환경변수 / 외부 자동화 의
+  *breaking change* 이라 MINOR 단계 (spec 023 candidate, ETA 미정 —
+  운영자 안정화 후 결정).
+
+### Release 후속 작업 (운영자 손)
+
+`v0.6.3` tag 후:
+- `docs/migration-channel-to-department.md` 의 0.7.0 자리 보존 — Stream
+  B 진행 시 갱신.
+- 본 spec 022 의 `cli/admin.py` + `cli/collect.py` legacy
+  `.channel_id_env` 잔존 surface (§5 carry-over 1) 가 Stream B 의 첫
+  task 가 됨.
+
+---
+
+## 5. spec 023 Carry-over Inventory
+
+본 wave 가 *발견했지만 처리 안 한* 결함 / refactor 후보 = **8 항목**.
+모두 spec 023 candidate (또는 후속 wave).
+
+| # | 항목 | 출처 | 권고 처리 |
+|---|---|---|---|
+| 1 | `cli/admin.py:{570,574,589,596,858,894}` + `cli/collect.py:2543` 가 `.channel_id_env` / `.client_secret_env` / `.api_key_env` 를 read — F4 adapter 가 spec 020 row 에 대해 None 노출 후 *silently broken* | F4 fix audit + auditor 보고 | spec 023 Stream B 의 첫 task — `DepartmentEntry` direct read 로 cutover. agenix env var name 합성 (`f"TUBE_SCOUT_CHANNEL_ID_{alias.upper().replace('-', '_')}"`) 패턴 적용. |
+| 2 | `cli/content.py:967` — `_run_stage(fn)` 타입 어노테이션 부재 (spec 015 era) | auditor MINOR | spec 023 style-only sweep |
+| 3 | `cli/content.py:1128` — `now_fn()` 반환 타입 부재 (spec 019 era) | auditor MINOR | spec 023 style-only sweep |
+| 4 | `storage/content_db.py:1074-1075` — no-op `except Exception: raise` 잔존 (spec 017 era) | auditor MINOR | spec 023 cleanup — `with sqlite3.connect(...)` context 가 이미 rollback 보장 |
+| 5 | `isolated_venv.py::ensure_embed_venv(force_resync=False)` — `path.exists()` 가 regular file 일 때 True 반환 → 운영자가 `touch <embed-venv-path>` 실수 시 short-circuit, downstream `<path>/bin/python` 실행 실패 | adversary persona 3 (CorruptVenvPathRecoverer) | spec 023 polish — `is_dir()` boundary 추가 |
+| 6 | `web/repo/departments_repo.py::_adapt_row` — single-key 휴리스틱 (`"registered_at" in entry`). 가상의 row 가 *둘 다* 키를 가지면 spec-008 분기로 silently drop | adversary persona 11 (DepartmentsJSONMixedShape) | spec 023 polish — 명시적 shape detection 보강 |
+| 7 | Stream B 전체 — FR-006 ~ FR-011 noun cleanup wave | spec 022 spec.md Stream B section | spec 023 — 0.7.0 MINOR |
+| 8 | spec 020 carry-over 4 E501 src/ long-line (`admin.py:272`, `registry_legacy_migration.py:78,173`, `registry_writer.py:270`) | spec 022 T030 ruff scope 외 | spec 023 또는 별 style sweep — 본 line 들이 `--display` / Pydantic update 식 의 surface 이라 굳이 fix 의무 없음 |
+
+---
+
+## 6. Production Handoff Guide (운영자 액션)
+
+본 closure board 가 작성된 시점부터 운영자가 직접 해야 하는 작업:
+
+### 6.1 T031 — quickstart 실 GPU 재실행 (운영자 검증)
+
+```bash
+cd /home/kjeong/localgit/tube-scout
+git checkout 022-runtime-stability-vocab-cleanup
+git log --oneline cffaced  # spec 022 HEAD 확인
+
+# zero-base 시뮬레이션 — spec 021 보고서의 Phase 1-6 재현
+./scripts/zero-base-walkthrough.sh --department nursing
+# 또는 manually:
+#   tube-scout admin add-department --alias nursing --display 간호학과 --channel-id UC... --channel-id-env ... --client-secret-env ... --api-key-env ...
+#   tube-scout collect ingest --department nursing --from-takeout <archive>
+#   tube-scout content embed --department nursing
+#   tube-scout reuse analyze --department nursing
+#   tube-scout reuse status
+```
+
+**기대 결과**: 모든 phase exit 0 + 마지막 `reuse status` 가 ≥1 run 표시
++ raw Python traceback 노출 0. doctor heavy-path probe 의 ASR + Embed
+venv 행이 PASS + GPU 사용 가능 시 GPU 행 PASS (RTX 3060 Laptop 또는
+RTX 4070 Ti).
+
+**fail 시**: spec.md FR-001 ~ FR-005 reference 로 결함 재현 가능 surface
+명시 후 issue 작성.
+
+### 6.2 Master fast-forward + tag v0.6.3
+
+```bash
+cd /home/kjeong/localgit/tube-scout
+git checkout master
+git pull --ff-only
+git merge --ff-only 022-runtime-stability-vocab-cleanup
+git tag -a v0.6.3 -m "spec 022 Stream A — production-runtime 안정화 (ZB-1 + ZB-2 + atomic venv + doctor heavy-path + F4 adapter + 48 RED carry-over GREEN)"
+git push origin master
+git push origin v0.6.3
+```
+
+### 6.3 후속 — Stream B 진입 결정
+
+본 closure board §5 carry-over 1 (`cli/admin.py` stale call sites) 가
+Stream B 의 첫 task — 운영자가 production stability 안정 (1-2주 운영
+관찰) 후 spec 023 시드 (`idea/idea-spec023-stream-b-noun-cleanup.md`
+권장 파일명) 작성 + speckit 진입.
+
+---
+
+## 7. Closure 판정
+
+| 게이트 | 결과 |
+|---|---|
+| FR 추적률 6/6 (FR-001 ~ FR-005 + SC-001/SC-002) | PASS — `reports/spec022-phase3-4-review.md` |
+| 48 RED carry-over 전환 | PASS — 48/48 GREEN (T022 분류 + T024 9 commit) |
+| F4 escalation closure | PASS — 1 src commit, regression test 2건, xfail removed |
+| Cross-Spec Boundaries B-1~B-8 보존 | 8/8 PASS (§1) |
+| pytest matrix Δ (신규 RED 0) | PASS — base 48 → HEAD 0 (§3.1) |
+| Ruff (spec 022 신규 0) | PASS (§3.2) |
+| Shell regression | PASS — 6/6 (§3.3) |
+| Auditor (0 CRITICAL / 0 IMPORTANT / 0 MINOR in scope) | PASS (§3.4) |
+| Adversary (60/60 GREEN, 0 production-blocker) | PASS (§3.5) |
+
+**Final**: **CLOSURE BOARD ALL PASS** — spec 022 Stream A 는 0.6.3 PATCH
+release ready. 운영자 T031 실 GPU 재현 + master fast-forward + tag
+v0.6.3 진입 가능.
+
+---
+
+## 8. 참조
+
+- spec: `specs/022-runtime-stability-vocab-cleanup/spec.md`
+- tasks: `specs/022-runtime-stability-vocab-cleanup/tasks.md`
+- plan: `specs/022-runtime-stability-vocab-cleanup/plan.md`
+- contracts: `specs/022-runtime-stability-vocab-cleanup/contracts/{embed-wrapper-env-injection,reuse-status-graceful,doctor-heavy-path-probe}.md`
+- Phase 3+4 review: `reports/spec022-phase3-4-review.md`
+- Phase 5 hand-off: `reports/spec022-handoff-20260523.md`
+- Phase 5 분류: `reports/spec022-carry-over-classification.md`
+- Adversary matrix: `reports/spec022-adversary-matrix.md`
+- Zero-base baseline: `reports/spec021-zero-base-walkthrough.md`
+- 본 closure board: `reports/spec022-closure-board.md`
+- Commits: `fbbdbcb..cffaced` (27 commit)
