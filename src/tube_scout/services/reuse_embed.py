@@ -1,12 +1,20 @@
-"""Caption-to-embedding service for spec 011/019 reuse detection.
+"""Caption-to-embedding service for spec 011/019/023 reuse detection.
 
 Reads spec 013 transcript JSONs from
 ``data/<alias>/02_analyze/transcripts/*.json`` and writes the embeddings
-parquet at ``data/<alias>/02_analyze/reuse/embeddings.parquet`` with the
-schema consumed by ``services.nc2_matcher`` and the spec 019 Rust reuse
-worker:
+parquet at ``data/<alias>/02_analyze/reuse/embeddings.parquet``.
 
-    (video_id: Utf8, embedding: List<Float64>)
+Spec 023 wave (R-1) replaces the spec 011 single-vector-per-video
+schema with a chunked (영상 × chunk_index) multi-row schema:
+
+    (video_id: Utf8, chunk_index: Int32, department: Utf8,
+     chunk_start_token: Int32, chunk_end_token: Int32,
+     vector: List<Float32>)
+
+``build_embeddings`` keeps the legacy single-vector path so callers
+still on the spec 011 surface compile, while
+``build_chunked_embeddings`` is the spec 023 entry point used by the
+Rust worker's chunked tier1 cosine GEMM.
 
 Default model is ``intfloat/multilingual-e5-large`` (1024-dim,
 multilingual, ``normalize_embeddings=True``) — pinned by operator
@@ -22,15 +30,22 @@ cheap to import without the ``[embed]`` extra installed — the
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 import polars as pl
 
+from tube_scout.models.reuse_v2 import ChunkSpec
 from tube_scout.storage import parquet_store
 
 DEFAULT_MODEL: str = "intfloat/multilingual-e5-large"
 EMBEDDING_DIM: int = 1024
+
+# spec 023 R-1: sliding-window chunk parameters.
+DEFAULT_CHUNK_WINDOW: int = 256
+DEFAULT_CHUNK_STRIDE: int = 128
 
 
 class _Encoder(Protocol):
@@ -192,3 +207,233 @@ def build_embeddings(
     )
     parquet_store.write_parquet(output_path, df)
     return {"total": total, "encoded": total, "skipped": 0}
+
+
+# ---------------------------------------------------------------------------
+# Spec 023 chunked embedding pipeline (R-1, T023)
+# ---------------------------------------------------------------------------
+
+
+def chunk_caption_tokens(
+    tokens: list[int],
+    window: int = DEFAULT_CHUNK_WINDOW,
+    stride: int = DEFAULT_CHUNK_STRIDE,
+) -> Iterator[tuple[int, int]]:
+    """Yield ``(start, end)`` token indices for sliding chunks.
+
+    Implements spec 023 R-1 sliding-window chunking with overlap. Empty
+    token streams yield no chunks (caller treats the video as
+    "no caption signal"). Short streams (``len(tokens) <= window``)
+    yield exactly one chunk spanning the whole range.
+
+    Args:
+        tokens: Tokenized caption (SentencePiece IDs from e5-large).
+        window: Chunk size in tokens (default 256).
+        stride: Stride between consecutive chunks (default 128).
+
+    Yields:
+        ``(start, end)`` integer indices with
+        ``0 <= start < end <= len(tokens)`` and
+        ``end - start <= window``. Last yielded chunk always reaches
+        ``len(tokens)`` exactly when the stream is non-empty.
+    """
+    if not tokens:
+        return
+    n = len(tokens)
+    if n <= window:
+        yield (0, n)
+        return
+    start = 0
+    while start < n:
+        end = min(start + window, n)
+        yield (start, end)
+        if end == n:
+            break
+        start += stride
+
+
+def encode_video_chunks(
+    video_id: str,
+    text: str,
+    department: str,
+    encoder: Any,
+    *,
+    window: int = DEFAULT_CHUNK_WINDOW,
+    stride: int = DEFAULT_CHUNK_STRIDE,
+) -> list[ChunkSpec]:
+    """Encode a single video's caption text into one ``ChunkSpec`` per chunk.
+
+    R-1 boundary: token stream is sliced into overlapping chunks,
+    each chunk is encoded with the ``"passage: "`` prefix that
+    multilingual-e5-large requires for its cosine semantics to hold,
+    and a 1024-dim ``ChunkSpec`` row is produced per chunk.
+
+    Args:
+        video_id: Composite-PK left field.
+        text: Caption text already concatenated across segments.
+        department: spec 020 권위 alias (composite-PK metadata).
+        encoder: A sentence-transformers-compatible encoder; must
+            expose ``encoder.tokenizer.encode`` /
+            ``encoder.tokenizer.decode`` and an ``encode(list[str])``
+            returning an iterable of 1024-dim vectors.
+        window: Chunk size in tokens (R-1 default 256).
+        stride: Stride between consecutive chunks (R-1 default 128).
+
+    Returns:
+        A list of :class:`ChunkSpec` rows in chunk_index order. Empty
+        when the encoded token stream is empty (the video is skipped
+        downstream — FR-A-3 None-signal handling).
+    """
+    tokens: list[int] = encoder.tokenizer.encode(text, add_special_tokens=False)
+    chunks = list(chunk_caption_tokens(tokens, window=window, stride=stride))
+    if not chunks:
+        return []
+
+    chunk_texts: list[str] = []
+    for s, e in chunks:
+        # The decoded substring keeps the original token surface so the
+        # encoder lands on the correct passage representation; the
+        # ``passage: `` prefix is the e5-large convention preserved
+        # from spec 011 (`reuse_embed.py:175-180`).
+        chunk_texts.append("passage: " + encoder.tokenizer.decode(tokens[s:e]))
+
+    vectors = encoder.encode(
+        chunk_texts,
+        batch_size=8,
+        show_progress_bar=False,
+    )
+
+    out: list[ChunkSpec] = []
+    for idx, ((s, e), vec) in enumerate(zip(chunks, vectors, strict=True)):
+        out.append(
+            ChunkSpec(
+                video_id=video_id,
+                chunk_index=idx,
+                department=department,
+                chunk_start_token=s,
+                chunk_end_token=e,
+                vector=_vector_to_list(vec),
+            )
+        )
+    return out
+
+
+_CHUNKED_PARQUET_SCHEMA: dict[str, Any] = {
+    "video_id": pl.Utf8,
+    "chunk_index": pl.Int32,
+    "department": pl.Utf8,
+    "chunk_start_token": pl.Int32,
+    "chunk_end_token": pl.Int32,
+    "vector": pl.List(pl.Float32),
+    "computed_at": pl.Datetime(time_unit="ms"),
+}
+
+
+def write_chunked_parquet(
+    output_path: Path,
+    chunks: list[ChunkSpec],
+    *,
+    computed_at: datetime | None = None,
+) -> None:
+    """Write spec 023 chunked embeddings to ``output_path`` (R-1).
+
+    Args:
+        output_path: Destination parquet path (parent directory is
+            created if missing).
+        chunks: All chunk rows for the department; order is preserved.
+        computed_at: Optional UTC timestamp; defaults to
+            :func:`datetime.now(UTC)` so a fresh write is observable
+            against the ``computed_at`` column.
+    """
+    ts = (computed_at or datetime.now(UTC)).replace(tzinfo=None)
+    rows = [
+        {
+            "video_id": c.video_id,
+            "chunk_index": c.chunk_index,
+            "department": c.department,
+            "chunk_start_token": c.chunk_start_token,
+            "chunk_end_token": c.chunk_end_token,
+            "vector": [float(x) for x in c.vector],
+            "computed_at": ts,
+        }
+        for c in chunks
+    ]
+    df = pl.DataFrame(rows, schema=_CHUNKED_PARQUET_SCHEMA)
+    parquet_store.write_parquet(output_path, df)
+
+
+def build_chunked_embeddings(
+    transcripts_dir: Path,
+    output_path: Path,
+    department: str,
+    *,
+    model_name: str = DEFAULT_MODEL,
+    force: bool = False,
+) -> dict[str, int]:
+    """Build the spec 023 chunked embeddings parquet for one department.
+
+    Args:
+        transcripts_dir: Source directory of per-video transcript JSONs.
+        output_path: Target ``embeddings.parquet`` path.
+        department: spec 020 권위 alias propagated into every chunk row.
+        model_name: HuggingFace model identifier. Defaults to
+            :data:`DEFAULT_MODEL` (multilingual-e5-large).
+        force: When False and the existing parquet already carries the
+            ``chunk_index`` column for every input ``video_id``, return
+            without rewriting. When True, always re-encode and overwrite.
+
+    Returns:
+        ``{"total": N_videos, "encoded": K_videos, "chunks": N_chunks,
+        "skipped": 0|1}``.
+
+    Raises:
+        FileNotFoundError: If ``transcripts_dir`` does not exist.
+        ValueError: If no transcripts are found or any one is malformed.
+    """
+    if not transcripts_dir.is_dir():
+        raise FileNotFoundError(
+            f"transcripts directory not found: {transcripts_dir}"
+        )
+
+    items = _read_transcripts(transcripts_dir)
+    total = len(items)
+    if total == 0:
+        raise ValueError(f"no transcripts found under {transcripts_dir}")
+
+    if not force and output_path.exists():
+        existing = parquet_store.read_parquet(output_path)
+        if (
+            existing is not None
+            and "video_id" in existing.columns
+            and "chunk_index" in existing.columns
+        ):
+            existing_ids = set(existing["video_id"].to_list())
+            input_ids = {vid for vid, _ in items}
+            if input_ids.issubset(existing_ids):
+                return {
+                    "total": total,
+                    "encoded": 0,
+                    "chunks": existing.height,
+                    "skipped": 1,
+                }
+
+    encoder = _load_encoder(model_name)
+
+    all_chunks: list[ChunkSpec] = []
+    for vid, text in items:
+        all_chunks.extend(
+            encode_video_chunks(
+                video_id=vid,
+                text=text,
+                department=department,
+                encoder=encoder,
+            )
+        )
+
+    write_chunked_parquet(output_path, all_chunks)
+    return {
+        "total": total,
+        "encoded": total,
+        "chunks": len(all_chunks),
+        "skipped": 0,
+    }
