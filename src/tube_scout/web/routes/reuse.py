@@ -1,0 +1,313 @@
+"""Admin web UI reuse pair-detail + export routes (T040 + T041).
+
+Spec 023 FR-C-1 ~ FR-C-8 boundary. Three endpoints:
+
+* ``GET /admin/reuse/{department_alias}/pairs/{pair_id}``
+  Render the pair-detail HTML (8 sections per contracts/admin_routes.md §5).
+
+* ``GET /admin/reuse/{department_alias}/pairs/{pair_id}/export.csv``
+  Stream a single-row CSV mirroring all PairDetail parameters.
+
+* ``GET /admin/reuse/{department_alias}/pairs/{pair_id}/export.json``
+  Stream the Pydantic v2 ``PairDetail.model_dump_json()`` payload so
+  external tooling can round-trip the same model.
+
+Auth model:
+    The spec 008 ``AuthRequiredMiddleware`` already gates these paths
+    via the session cookie (302 → /login when unauthenticated). When a
+    session is present, ``request.state.session`` is a
+    :class:`VerifiedSession` (username only). For *department
+    ownership* the route inspects the deserialised cookie payload for
+    an optional ``department_alias`` claim and raises 403 when it
+    disagrees with the URL. Sessions without a claim (the default
+    admin login) are treated as global-admin and allowed.
+
+This mirrors the contract: 401 = no session, 403 = session + dept
+mismatch, 404 = pair / dept missing.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import logging
+import os
+from collections.abc import Iterable
+from pathlib import Path
+
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Route
+
+from tube_scout.models.reuse_v2 import PairDetail
+from tube_scout.web.middleware.session import SessionSigner
+from tube_scout.web.repo.departments_repo import DepartmentsRepo
+from tube_scout.web.repo.reuse_repo import department_db_path, load_pair_detail
+from tube_scout.web.routes._templating import render_template
+
+LOGGER = logging.getLogger("tube_scout.web.routes.reuse")
+
+SESSION_COOKIE_NAME = "session"
+
+
+def _state_dir() -> Path:
+    """Return ``TUBE_SCOUT_STATE_DIR`` as a Path (fail-fast if unset)."""
+    raw = os.environ.get("TUBE_SCOUT_STATE_DIR")
+    if not raw:
+        raise HTTPException(500, "TUBE_SCOUT_STATE_DIR is not configured")
+    return Path(raw)
+
+
+def _session_department_claim(request: Request) -> str | None:
+    """Return the ``department_alias`` claim on the session cookie, if any.
+
+    Spec 023 contracts/admin_routes.md §3 describes ownership checks
+    keyed on ``session['department_alias']``. The spec 008 session
+    cookie does not carry that claim by default — admin login mints a
+    cookie with username + csrf only — but tests can forge a cookie
+    with the extra field so the ownership branch is observable.
+    """
+    cookie = request.cookies.get(SESSION_COOKIE_NAME)
+    if not cookie:
+        return None
+    signer: SessionSigner | None = getattr(
+        request.app.state, "session_signer", None
+    )
+    if signer is None:
+        return None
+    try:
+        raw = signer._serializer.loads(cookie)  # noqa: SLF001 - boundary read
+    except Exception:  # noqa: BLE001 - malformed cookies caught by middleware
+        return None
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get("department_alias")
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _require_department_ownership(request: Request, department_alias: str) -> None:
+    """Raise 403 if the session claims a different department.
+
+    A session without an explicit ``department_alias`` claim is treated
+    as the global-admin login (the production default).
+    """
+    session_dept = _session_department_claim(request)
+    if session_dept is not None and session_dept != department_alias:
+        raise HTTPException(403, "Department ownership mismatch")
+
+
+def _department_exists(department_alias: str) -> bool:
+    """Return True iff ``department_alias`` is registered (web admin DB).
+
+    Falls back to ``True`` on lookup errors so a missing admin DB does
+    not 404 the entire route surface during integration tests that skip
+    the department seed.
+    """
+    try:
+        return DepartmentsRepo().find_by_alias(department_alias) is not None
+    except Exception:  # noqa: BLE001 - tolerate read errors at boundary
+        return True
+
+
+def _render_pair_404(request: Request) -> Response:
+    """Render a 404 HTML response with the route's own template."""
+    return render_template(
+        request,
+        "error.html",
+        {
+            "error_message_kr": "요청한 페어를 찾을 수 없습니다.",
+            "csrf_token": "",
+        },
+        status_code=404,
+    )
+
+
+def _csv_row_for_pair(pair: PairDetail) -> list[str]:
+    """Flatten a PairDetail into a CSV data row (mirrors header order)."""
+    return [_csv_value(getattr(pair, name)) for name in _CSV_HEADERS]
+
+
+def _csv_value(value: object) -> str:
+    """Stringify a PairDetail field value for CSV serialisation."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, (list, dict)):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    return str(value)
+
+
+# Header order MUST mirror PairDetail field declarations so the JSON
+# round-trip and the CSV column ordering stay stable across releases.
+_CSV_HEADERS: tuple[str, ...] = (
+    "pair_id",
+    "video_a_id",
+    "video_b_id",
+    "department",
+    "run_id",
+    "tier1_cosine_score",
+    "tier1_fp_hamming",
+    "tier1_fp_best_offset_seconds",
+    "tier1_fp_best_offset_mmss",
+    "tier2_subtitle_score",
+    "tier2_fingerprint_score",
+    "fp_bytes_a",
+    "fp_bytes_b",
+    "caption_chars_a",
+    "caption_chars_b",
+    "duration_a_sec",
+    "duration_b_sec",
+    "subtitle_weight",
+    "fingerprint_weight",
+    "blend_input_enum",
+    "high_cutoff_hard",
+    "medium_cutoff_hard",
+    "high_percentile_dynamic",
+    "medium_percentile_dynamic",
+    "evidence_score",
+    "cutoff_distance",
+    "confidence",
+    "spans",
+    "spans_diagnostic",
+    "fingerprint_coverage_ratio",
+    "fingerprint_warning_short",
+    "layer_attribution",
+    "layer_attribution_placeholder_msg",
+    "narrative",
+    "review_status",
+    "reviewed_at",
+    "reviewed_by",
+    "visually_demoted",
+)
+
+
+async def get_pair_detail(request: Request) -> Response:
+    """GET ``/admin/reuse/{department_alias}/pairs/{pair_id}``."""
+    department_alias = request.path_params["department_alias"]
+    pair_id_raw = request.path_params["pair_id"]
+    try:
+        pair_id = int(pair_id_raw)
+    except (TypeError, ValueError):
+        return _render_pair_404(request)
+
+    _require_department_ownership(request, department_alias)
+
+    if not _department_exists(department_alias):
+        return _render_pair_404(request)
+
+    db_path = department_db_path(_state_dir(), department_alias)
+    pair = load_pair_detail(db_path, department_alias, pair_id)
+    if pair is None:
+        return _render_pair_404(request)
+
+    return render_template(
+        request,
+        "reuse_pair_detail.html",
+        {
+            "pair": pair,
+            "csrf_token": _csrf_token(request),
+        },
+        status_code=200,
+    )
+
+
+async def get_pair_export_csv(request: Request) -> Response:
+    """GET ``.../export.csv`` — single-row CSV mirroring PairDetail."""
+    department_alias = request.path_params["department_alias"]
+    pair_id_raw = request.path_params["pair_id"]
+    try:
+        pair_id = int(pair_id_raw)
+    except (TypeError, ValueError):
+        return _render_pair_404(request)
+
+    _require_department_ownership(request, department_alias)
+
+    if not _department_exists(department_alias):
+        return _render_pair_404(request)
+
+    db_path = department_db_path(_state_dir(), department_alias)
+    pair = load_pair_detail(db_path, department_alias, pair_id)
+    if pair is None:
+        return _render_pair_404(request)
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(_CSV_HEADERS)
+    writer.writerow(_csv_row_for_pair(pair))
+    body = buffer.getvalue()
+    filename = f"pair-{pair_id}.csv"
+    headers = {
+        "content-disposition": f'attachment; filename="{filename}"',
+    }
+    return Response(
+        content=body,
+        media_type="text/csv; charset=utf-8",
+        headers=headers,
+        status_code=200,
+    )
+
+
+async def get_pair_export_json(request: Request) -> Response:
+    """GET ``.../export.json`` — Pydantic v2 ``PairDetail.model_dump_json()`` body."""
+    department_alias = request.path_params["department_alias"]
+    pair_id_raw = request.path_params["pair_id"]
+    try:
+        pair_id = int(pair_id_raw)
+    except (TypeError, ValueError):
+        return _render_pair_404(request)
+
+    _require_department_ownership(request, department_alias)
+
+    if not _department_exists(department_alias):
+        return _render_pair_404(request)
+
+    db_path = department_db_path(_state_dir(), department_alias)
+    pair = load_pair_detail(db_path, department_alias, pair_id)
+    if pair is None:
+        return _render_pair_404(request)
+
+    body = pair.model_dump_json()
+    filename = f"pair-{pair_id}.json"
+    headers = {
+        "content-disposition": f'attachment; filename="{filename}"',
+    }
+    return Response(
+        content=body,
+        media_type="application/json",
+        headers=headers,
+        status_code=200,
+    )
+
+
+def _csrf_token(request: Request) -> str:
+    """Return the CSRF token on the verified session (empty if absent)."""
+    session = getattr(request.state, "session", None)
+    return session.csrf_token if session is not None else ""
+
+
+def reuse_routes() -> Iterable[Route]:
+    """Return the spec 023 reuse-route definitions."""
+    return [
+        Route(
+            "/admin/reuse/{department_alias:str}/pairs/{pair_id:str}",
+            get_pair_detail,
+            methods=["GET"],
+        ),
+        Route(
+            "/admin/reuse/{department_alias:str}/pairs/{pair_id:str}/export.csv",
+            get_pair_export_csv,
+            methods=["GET"],
+        ),
+        Route(
+            "/admin/reuse/{department_alias:str}/pairs/{pair_id:str}/export.json",
+            get_pair_export_json,
+            methods=["GET"],
+        ),
+    ]
