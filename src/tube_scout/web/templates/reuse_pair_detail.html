@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}페어 상세 — {{ pair.video_a_id }} ↔ {{ pair.video_b_id }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/static/css/reuse_pair_detail.css">
+
+<section class="pair-header">
+  <h2>페어 {{ pair.pair_id }} — {{ pair.video_a_id }} ↔ {{ pair.video_b_id }}</h2>
+  <p class="pair-meta">
+    학과 <strong>{{ pair.department }}</strong> · run <code>{{ pair.run_id }}</code>
+    · 분류
+    <span class="badge badge-{{ pair.confidence }}">{{ pair.confidence }}</span>
+    {% if pair.visually_demoted %}
+      <span class="badge badge-demoted">검토 반영 (visual demotion)</span>
+    {% endif %}
+  </p>
+</section>
+
+<section class="raw-signals">
+  <h3>FR-C-1 · raw 입력 신호</h3>
+  <table>
+    <tbody>
+      <tr><th>tier1_cosine_score</th><td>{{ pair.tier1_cosine_score | default("—") }}</td></tr>
+      <tr><th>tier1_fp_hamming</th><td>{{ pair.tier1_fp_hamming | default("—") }}</td></tr>
+      <tr><th>tier1_fp_best_offset</th>
+        <td>
+          {% if pair.tier1_fp_best_offset_mmss %}
+            {{ pair.tier1_fp_best_offset_mmss }}
+            ({{ pair.tier1_fp_best_offset_seconds }} 초)
+          {% else %}—{% endif %}
+        </td></tr>
+      <tr><th>tier2_subtitle_score</th><td>{{ pair.tier2_subtitle_score | default("—") }}</td></tr>
+      <tr><th>tier2_fingerprint_score</th><td>{{ pair.tier2_fingerprint_score | default("—") }}</td></tr>
+      <tr><th>fp_bytes (a / b)</th><td>{{ pair.fp_bytes_a }} / {{ pair.fp_bytes_b }}</td></tr>
+      <tr><th>caption_chars (a / b)</th><td>{{ pair.caption_chars_a }} / {{ pair.caption_chars_b }}</td></tr>
+      <tr><th>duration (a / b)</th><td>{{ pair.duration_a_sec }} / {{ pair.duration_b_sec }} 초</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="blend-decision">
+  <h3>FR-C-2 · blend / threshold / label</h3>
+  <table>
+    <tbody>
+      <tr><th>SUBTITLE_WEIGHT</th><td>{{ pair.subtitle_weight }}</td></tr>
+      <tr><th>FINGERPRINT_WEIGHT</th><td>{{ pair.fingerprint_weight }}</td></tr>
+      <tr><th>blend input</th><td>{{ pair.blend_input_enum }}</td></tr>
+      <tr><th>HIGH_CUTOFF (hard / dynamic)</th>
+        <td>
+          {{ pair.high_cutoff_hard }}
+          / {% if pair.high_percentile_dynamic is not none %}
+              {{ pair.high_percentile_dynamic }}%
+            {% else %}—{% endif %}
+        </td></tr>
+      <tr><th>MEDIUM_CUTOFF (hard / dynamic)</th>
+        <td>
+          {{ pair.medium_cutoff_hard }}
+          / {% if pair.medium_percentile_dynamic is not none %}
+              {{ pair.medium_percentile_dynamic }}%
+            {% else %}—{% endif %}
+        </td></tr>
+      <tr><th>evidence_score</th><td>{{ "%.3f"|format(pair.evidence_score) }}</td></tr>
+      <tr><th>cutoff_distance</th><td>{{ "%.3f"|format(pair.cutoff_distance) }}</td></tr>
+      <tr><th>confidence</th>
+        <td><span class="badge badge-{{ pair.confidence }}">{{ pair.confidence }}</span></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="match-spans">
+  <h3>FR-C-3 · 자막 일치 구간</h3>
+  {% if pair.spans %}
+    <table>
+      <thead>
+        <tr>
+          <th>#</th><th>A 구간</th><th>B 구간</th><th>길이</th>
+          <th>샘플</th><th>baseline</th><th>whitelist</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for span in pair.spans %}
+          <tr>
+            <td>{{ span.span_index }}</td>
+            <td>{{ span.start_a_mmss }} ~ {{ "%.1f"|format(span.end_a_seconds) }}s</td>
+            <td>{{ span.start_b_mmss }} ~ {{ "%.1f"|format(span.end_b_seconds) }}s</td>
+            <td>{{ "%.1f"|format(span.length_seconds) }}s</td>
+            <td>
+              {% if span.matched_text_sample %}
+                {{ span.matched_text_sample | truncate(80) }}
+              {% else %}—{% endif %}
+            </td>
+            <td>{{ "✓" if span.baseline_subtracted else "—" }}</td>
+            <td>{{ "✓" if span.whitelisted else "—" }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>자막 일치 구간 0건 — {{ pair.spans_diagnostic | default("진단 정보 없음") }}</p>
+  {% endif %}
+</section>
+
+<section class="fingerprint-align">
+  <h3>FR-C-4 · 음향 지문 alignment</h3>
+  <p>best offset:
+    {% if pair.tier1_fp_best_offset_mmss %}
+      {{ pair.tier1_fp_best_offset_mmss }}
+    {% else %}—{% endif %}
+  </p>
+  <p>fp coverage ratio: {{ "%.2f"|format(pair.fingerprint_coverage_ratio) }}</p>
+  {% if pair.fingerprint_warning_short %}
+    <p class="warning">⚠ 음향 신호 부족 — min(fp_bytes) &lt; MIN_FP_BYTES</p>
+  {% endif %}
+</section>
+
+<section class="layer-attribution">
+  <h3>FR-C-5 · Layer attribution</h3>
+  <p>{{ pair.layer_attribution_placeholder_msg }}</p>
+</section>
+
+<section class="narrative">
+  <h3>FR-C-6 · 자연어 narrative</h3>
+  <p>{{ pair.narrative }}</p>
+</section>
+
+<section class="review-workflow">
+  <h3>FR-C-7 · 검토 워크플로</h3>
+  <p>현재 상태: <strong>{{ pair.review_status }}</strong>
+    {% if pair.reviewed_at %}
+      ({{ pair.reviewed_by | default("운영자") }}, {{ pair.reviewed_at }})
+    {% endif %}
+  </p>
+  <p class="note">검토 액션 적재는 후속 wave 에서 활성화됩니다.</p>
+</section>
+
+<section class="export">
+  <h3>FR-C-8 · 내보내기</h3>
+  <ul class="export-links">
+    <li><a href="/admin/reuse/{{ pair.department }}/pairs/{{ pair.pair_id }}/export.csv">CSV download</a></li>
+    <li><a href="/admin/reuse/{{ pair.department }}/pairs/{{ pair.pair_id }}/export.json">JSON download</a></li>
+  </ul>
+</section>
+{% endblock %}
