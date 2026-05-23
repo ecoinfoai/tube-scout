@@ -3,14 +3,16 @@
 {% block content %}
 <link rel="stylesheet" href="/static/css/reuse_pair_detail.css">
 
-<section class="pair-header">
+<section class="pair-header{% if pair.visually_demoted %} visually-demoted{% endif %}">
   <h2>페어 {{ pair.pair_id }} — {{ pair.video_a_id }} ↔ {{ pair.video_b_id }}</h2>
   <p class="pair-meta">
     학과 <strong>{{ pair.department }}</strong> · run <code>{{ pair.run_id }}</code>
     · 분류
     <span class="badge badge-{{ pair.confidence }}">{{ pair.confidence }}</span>
-    {% if pair.visually_demoted %}
-      <span class="badge badge-demoted">검토 반영 (visual demotion)</span>
+    {% if pair.review_status == "FALSE_POSITIVE" %}
+      <span class="badge badge-demoted">검토 완료: FP</span>
+    {% elif pair.review_status == "CONFIRMED_DUPLICATE" %}
+      <span class="badge badge-demoted">확인됨</span>
     {% endif %}
   </p>
 </section>
@@ -122,14 +124,63 @@
   <p>{{ pair.narrative }}</p>
 </section>
 
-<section class="review-workflow">
+<section class="review-workflow{% if pair.visually_demoted %} visually-demoted{% endif %}">
   <h3>FR-C-7 · 검토 워크플로</h3>
   <p>현재 상태: <strong>{{ pair.review_status }}</strong>
     {% if pair.reviewed_at %}
       ({{ pair.reviewed_by | default("운영자") }}, {{ pair.reviewed_at }})
     {% endif %}
   </p>
-  <p class="note">검토 액션 적재는 후속 wave 에서 활성화됩니다.</p>
+  <form method="POST"
+        action="/admin/reuse/{{ pair.department }}/pairs/{{ pair.pair_id }}/review"
+        class="review-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" name="action" value="mark_fp">false positive 표시</button>
+    <button type="submit" name="action" value="mark_confirmed">true positive 확인</button>
+    <button type="submit" name="action" value="mark_pending">검토 보류</button>
+    <button type="submit" name="action" value="unreview">검토 취소</button>
+  </form>
+
+  <details class="phrase-form-wrapper">
+    <summary>phrase whitelist 등록</summary>
+    <form method="POST"
+          action="/admin/reuse/{{ pair.department }}/phrases"
+          class="phrase-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>professor_id
+        <input type="text" name="professor_id" required>
+      </label>
+      <label>phrase
+        <input type="text" name="phrase_normalized" required>
+      </label>
+      <label>note (선택)
+        <input type="text" name="note" maxlength="500">
+      </label>
+      <button type="submit">phrase whitelist 등록</button>
+    </form>
+  </details>
+
+  <details class="baseline-form-wrapper">
+    <summary>baseline corpus seed 등록</summary>
+    <form method="POST"
+          action="/admin/reuse/{{ pair.department }}/baseline-seeds"
+          class="baseline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>professor_id
+        <input type="text" name="professor_id" required>
+      </label>
+      <label>phrase
+        <input type="text" name="phrase_normalized" required>
+      </label>
+      <label>weight
+        <input type="number" name="weight" min="0" max="10" step="0.1" value="1.0">
+      </label>
+      <label>note (선택)
+        <input type="text" name="note" maxlength="500">
+      </label>
+      <button type="submit">baseline seed 등록</button>
+    </form>
+  </details>
 </section>
 
 <section class="export">

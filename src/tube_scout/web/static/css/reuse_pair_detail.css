@@ -127,3 +127,38 @@ section table th {
 .export-links a:hover {
   background: #e3edf8;
 }
+
+/* FR-C-9: visual demotion for reviewed pairs (FALSE_POSITIVE +
+   CONFIRMED_DUPLICATE). The class is applied to the pair-header and
+   review-workflow sections by the template and to the dashboard
+   listing rows by reuse_dashboard.html. */
+.visually-demoted {
+  opacity: 0.55;
+  background: #f5f5f5;
+}
+
+.badge-demoted {
+  background: #e0e0e0;
+  color: #555;
+  border: 1px solid #c4c4c4;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+  font-size: 0.85em;
+  margin-left: 0.4rem;
+}
+
+.review-form button {
+  margin-right: 0.4rem;
+  margin-top: 0.4rem;
+}
+
+.phrase-form-wrapper,
+.baseline-form-wrapper {
+  margin-top: 0.8rem;
+}
+
+.phrase-form label,
+.baseline-form label {
+  display: block;
+  margin-top: 0.4rem;
+}

@@ -395,18 +395,29 @@ async def test_json_export_pydantic_round_trip(admin_env: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _login_capture_csrf(client: AsyncClient) -> str:
-    """Login via the standard form and return the session-bound csrf token."""
+async def _login_capture_csrf(client: AsyncClient, *, pair_id: int) -> str:
+    """Login + GET the pair detail page to capture the session-bound csrf token.
+
+    The CSRF token rendered in any authenticated form is bound to the
+    server-side session (verified via constant-time compare). The
+    login-form token is only valid for the login POST and is discarded
+    afterward, so we have to read a fresh token from a page rendered
+    while the verified session is active.
+    """
     form = await client.get("/login")
-    csrf = re.search(
+    login_csrf = re.search(
         r'name="csrf_token"\s+value="([0-9a-f]{32})"', form.text
     ).group(1)
     resp = await client.post(
         "/login",
-        data={"username": USERNAME, "password": PASSWORD, "csrf_token": csrf},
+        data={"username": USERNAME, "password": PASSWORD, "csrf_token": login_csrf},
     )
     assert resp.status_code in {302, 303}
-    return csrf
+    detail = await client.get(f"/admin/reuse/{DEPT}/pairs/{pair_id}")
+    assert detail.status_code == 200, detail.text[:200]
+    match = re.search(r'name="csrf_token"\s+value="([0-9a-f]{32})"', detail.text)
+    assert match, "csrf token not found on pair detail form"
+    return match.group(1)
 
 
 async def test_review_post_updates_db(admin_env: Path) -> None:
@@ -419,7 +430,7 @@ async def test_review_post_updates_db(admin_env: Path) -> None:
     app = create_app()
     async with _build_client(app) as client:
         async with app.router.lifespan_context(app):
-            csrf = await _login_capture_csrf(client)
+            csrf = await _login_capture_csrf(client, pair_id=pair_id)
             resp = await client.post(
                 f"/admin/reuse/{DEPT}/pairs/{pair_id}/review",
                 data={"action": "mark_fp", "csrf_token": csrf},
@@ -449,7 +460,7 @@ async def test_invalid_review_action_returns_422(admin_env: Path) -> None:
     app = create_app()
     async with _build_client(app) as client:
         async with app.router.lifespan_context(app):
-            csrf = await _login_capture_csrf(client)
+            csrf = await _login_capture_csrf(client, pair_id=pair_id)
             resp = await client.post(
                 f"/admin/reuse/{DEPT}/pairs/{pair_id}/review",
                 data={"action": "bogus_action", "csrf_token": csrf},
@@ -462,7 +473,7 @@ async def test_phrase_whitelist_insert_visible_to_next_analyze(admin_env: Path) 
     from tube_scout.services.phrase_whitelist import normalize_phrase
     from tube_scout.web.app import create_app
 
-    db_path, _ = _seed_db(admin_env / "state")
+    db_path, pair_id = _seed_db(admin_env / "state")
     # Seed a professor row so the FK has a target if PRAGMA enforces it.
     conn = sqlite3.connect(str(db_path))
     conn.execute(
@@ -479,7 +490,7 @@ async def test_phrase_whitelist_insert_visible_to_next_analyze(admin_env: Path) 
     app = create_app()
     async with _build_client(app) as client:
         async with app.router.lifespan_context(app):
-            csrf = await _login_capture_csrf(client)
+            csrf = await _login_capture_csrf(client, pair_id=pair_id)
             resp = await client.post(
                 f"/admin/reuse/{DEPT}/phrases",
                 data={
@@ -509,7 +520,7 @@ async def test_baseline_seed_insert(admin_env: Path) -> None:
     from tube_scout.services.phrase_whitelist import normalize_phrase
     from tube_scout.web.app import create_app
 
-    db_path, _ = _seed_db(admin_env / "state")
+    db_path, pair_id = _seed_db(admin_env / "state")
     conn = sqlite3.connect(str(db_path))
     conn.execute(
         "INSERT INTO professor_pool (professor_id, display_name, created_at, "
@@ -525,7 +536,7 @@ async def test_baseline_seed_insert(admin_env: Path) -> None:
     app = create_app()
     async with _build_client(app) as client:
         async with app.router.lifespan_context(app):
-            csrf = await _login_capture_csrf(client)
+            csrf = await _login_capture_csrf(client, pair_id=pair_id)
             resp = await client.post(
                 f"/admin/reuse/{DEPT}/baseline-seeds",
                 data={

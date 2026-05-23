@@ -29,6 +29,7 @@ mismatch, 404 = pair / dept missing.
 from __future__ import annotations
 
 import csv
+import hmac
 import io
 import json
 import logging
@@ -36,12 +37,23 @@ import os
 from collections.abc import Iterable
 from pathlib import Path
 
+from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import RedirectResponse, Response
 from starlette.routing import Route
 
-from tube_scout.models.reuse_v2 import PairDetail
+from tube_scout.models.reuse_v2 import (
+    BaselineCorpusSeed,
+    PairDetail,
+    PhraseWhitelistEntry,
+    ReviewAction,
+)
+from tube_scout.services.reuse_review import (
+    apply_review_action,
+    register_baseline_seed,
+    register_phrase_whitelist,
+)
 from tube_scout.web.middleware.session import SessionSigner
 from tube_scout.web.repo.departments_repo import DepartmentsRepo
 from tube_scout.web.repo.reuse_repo import department_db_path, load_pair_detail
@@ -292,6 +304,144 @@ def _csrf_token(request: Request) -> str:
     return session.csrf_token if session is not None else ""
 
 
+def _verify_csrf(request: Request, submitted: str | None) -> bool:
+    """Constant-time compare a submitted CSRF token against the session token."""
+    session = getattr(request.state, "session", None)
+    if session is None or not submitted:
+        return False
+    return hmac.compare_digest(submitted, session.csrf_token)
+
+
+def _username(request: Request) -> str:
+    """Return the verified session's username (empty when no session)."""
+    session = getattr(request.state, "session", None)
+    return session.username if session is not None else ""
+
+
+async def _form_or_422(request: Request):  # type: ignore[no-untyped-def]
+    """Parse the request body as form data; raise 422 if parsing fails."""
+    try:
+        return await request.form()
+    except Exception as exc:  # noqa: BLE001 - boundary read
+        raise HTTPException(422, f"invalid form payload: {exc}") from exc
+
+
+async def post_review_action(request: Request) -> Response:
+    """POST ``/admin/reuse/{department_alias}/pairs/{pair_id}/review`` (T053)."""
+    department_alias = request.path_params["department_alias"]
+    pair_id_raw = request.path_params["pair_id"]
+    try:
+        pair_id = int(pair_id_raw)
+    except (TypeError, ValueError):
+        return _render_pair_404(request)
+
+    _require_department_ownership(request, department_alias)
+
+    if not _department_exists(department_alias):
+        return _render_pair_404(request)
+
+    form = await _form_or_422(request)
+    if not _verify_csrf(request, form.get("csrf_token")):
+        raise HTTPException(403, "csrf token mismatch")
+
+    raw_action = form.get("action")
+    note = form.get("note")
+    try:
+        action = ReviewAction(action=raw_action, note=note)  # type: ignore[arg-type]
+    except ValidationError as exc:
+        raise HTTPException(422, f"invalid review action: {exc}") from exc
+
+    db_path = department_db_path(_state_dir(), department_alias)
+    if not db_path.exists():
+        return _render_pair_404(request)
+    try:
+        apply_review_action(
+            db_path=db_path,
+            pair_id=pair_id,
+            department_alias=department_alias,
+            user=_username(request),
+            action=action,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    redirect_url = f"/admin/reuse/{department_alias}/pairs/{pair_id}"
+    return RedirectResponse(url=redirect_url, status_code=303)
+
+
+async def post_phrase_whitelist(request: Request) -> Response:
+    """POST ``/admin/reuse/{department_alias}/phrases`` (T054)."""
+    department_alias = request.path_params["department_alias"]
+    _require_department_ownership(request, department_alias)
+    if not _department_exists(department_alias):
+        return _render_pair_404(request)
+
+    form = await _form_or_422(request)
+    if not _verify_csrf(request, form.get("csrf_token")):
+        raise HTTPException(403, "csrf token mismatch")
+
+    try:
+        entry = PhraseWhitelistEntry(
+            professor_id=form.get("professor_id", ""),
+            phrase_normalized=form.get("phrase_normalized", ""),
+            note=form.get("note"),
+        )
+    except ValidationError as exc:
+        raise HTTPException(422, f"invalid phrase whitelist entry: {exc}") from exc
+
+    db_path = department_db_path(_state_dir(), department_alias)
+    if not db_path.exists():
+        return _render_pair_404(request)
+    register_phrase_whitelist(
+        db_path=db_path,
+        entry=entry,
+        user=_username(request),
+    )
+
+    redirect_url = f"/admin/reuse/{department_alias}"
+    return RedirectResponse(url=redirect_url, status_code=303)
+
+
+async def post_baseline_seed(request: Request) -> Response:
+    """POST ``/admin/reuse/{department_alias}/baseline-seeds`` (T055)."""
+    department_alias = request.path_params["department_alias"]
+    _require_department_ownership(request, department_alias)
+    if not _department_exists(department_alias):
+        return _render_pair_404(request)
+
+    form = await _form_or_422(request)
+    if not _verify_csrf(request, form.get("csrf_token")):
+        raise HTTPException(403, "csrf token mismatch")
+
+    weight_raw = form.get("weight", "1.0")
+    try:
+        weight = float(weight_raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, f"invalid weight: {weight_raw!r}") from exc
+
+    try:
+        seed = BaselineCorpusSeed(
+            professor_id=form.get("professor_id", ""),
+            phrase_normalized=form.get("phrase_normalized", ""),
+            weight=weight,
+            note=form.get("note"),
+        )
+    except ValidationError as exc:
+        raise HTTPException(422, f"invalid baseline seed: {exc}") from exc
+
+    db_path = department_db_path(_state_dir(), department_alias)
+    if not db_path.exists():
+        return _render_pair_404(request)
+    register_baseline_seed(
+        db_path=db_path,
+        seed=seed,
+        user=_username(request),
+    )
+
+    redirect_url = f"/admin/reuse/{department_alias}"
+    return RedirectResponse(url=redirect_url, status_code=303)
+
+
 def reuse_routes() -> Iterable[Route]:
     """Return the spec 023 reuse-route definitions."""
     return [
@@ -309,5 +459,20 @@ def reuse_routes() -> Iterable[Route]:
             "/admin/reuse/{department_alias:str}/pairs/{pair_id:str}/export.json",
             get_pair_export_json,
             methods=["GET"],
+        ),
+        Route(
+            "/admin/reuse/{department_alias:str}/pairs/{pair_id:str}/review",
+            post_review_action,
+            methods=["POST"],
+        ),
+        Route(
+            "/admin/reuse/{department_alias:str}/phrases",
+            post_phrase_whitelist,
+            methods=["POST"],
+        ),
+        Route(
+            "/admin/reuse/{department_alias:str}/baseline-seeds",
+            post_baseline_seed,
+            methods=["POST"],
         ),
     ]
