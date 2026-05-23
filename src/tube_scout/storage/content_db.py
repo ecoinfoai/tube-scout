@@ -1056,6 +1056,15 @@ def migrate_to_v4(db_path: Path) -> None:
             # ingest path apart from a half-initialised DB. Without this
             # row, fresh zero-base operators trip the precondition guard
             # in migrate_to_v5 even though their DB is genuinely at v4.
+            # ``_schema_version`` was added by ``migrate_to_v2``; legacy
+            # v3-only test fixtures skip that path, so the CREATE-IF-
+            # NOT-EXISTS guard keeps the stamp resilient.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS _schema_version ("
+                "spec TEXT PRIMARY KEY, "
+                "version TEXT NOT NULL, "
+                "applied_at TEXT NOT NULL)"
+            )
             conn.execute(
                 "INSERT OR IGNORE INTO _schema_version "
                 "(spec, version, applied_at) VALUES (?, ?, ?)",
