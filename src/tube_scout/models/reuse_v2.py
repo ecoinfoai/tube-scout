@@ -4,6 +4,7 @@ All models are immutable (frozen=True) unless noted. Import these into
 service-layer code; never bypass validation by constructing dicts directly.
 """
 
+import re
 from datetime import datetime
 from enum import StrEnum
 from typing import Literal
@@ -365,3 +366,339 @@ class BaselineBootstrapReport(BaseModel):
     phrases_added: int = Field(..., ge=0)
     phrases_skipped: int = Field(..., ge=0)
     sample_phrases: list[str]
+
+
+# ---------------------------------------------------------------------------
+# spec 023 wave — Reuse Algorithm Trust + Report Traceability (T009-T011)
+# ---------------------------------------------------------------------------
+
+_REQUIRED_DISTRIBUTION_KEYS: frozenset[str] = frozenset(
+    {"p05", "p25", "p50", "p75", "p95", "min", "max", "mean", "stddev"}
+)
+
+_MMSS_PATTERN: re.Pattern[str] = re.compile(r"^\d+:\d{2}$")
+
+_VECTOR_LENGTH: int = 1024
+_MAX_E5_SEQ_LENGTH: int = 512
+
+_LAYER_ATTRIBUTION_PLACEHOLDER_MSG: str = (
+    "Layer A/B/C/D 분석: 미산출 (spec 024 wave 대기)"
+)
+
+_DEMOTED_REVIEW_STATUSES: frozenset[str] = frozenset(
+    {"CONFIRMED_DUPLICATE", "FALSE_POSITIVE"}
+)
+
+
+class ThresholdDistribution(BaseModel):
+    """Threshold + distribution metadata per reuse run (R-4 dynamic percentile).
+
+    Wired to ``reuse_runs.threshold_distribution_json`` column (spec 023 v7).
+
+    Attributes:
+        high_cutoff_hard: Static floor for the High label (default 0.75).
+        medium_cutoff_hard: Static floor for the Medium label (default 0.60).
+        high_percentile_dynamic: Dynamic percentile cutoff (95.0 = top 5%).
+        medium_percentile_dynamic: Dynamic percentile cutoff (80.0 = top 20%).
+        evidence_score_distribution: Run-scope percentile dict; keys must be
+            {p05, p25, p50, p75, p95, min, max, mean, stddev}. Values are
+            evidence_score samples in [0.0, 1.0]; stddev may exceed 1.0.
+        cluster_collapse_warning: True iff p25 > medium_cutoff_hard.
+        cluster_collapse_message: Operator-facing diagnostic message (optional).
+        pairs_skipped_short_duration: Count of pairs dropped by FR-A-4 filter.
+        min_duration_sec_applied: Minimum duration filter applied (default 300).
+    """
+
+    model_config = {"frozen": True}
+
+    high_cutoff_hard: float = Field(..., ge=0.0)
+    medium_cutoff_hard: float = Field(..., ge=0.0)
+    high_percentile_dynamic: float | None = None
+    medium_percentile_dynamic: float | None = None
+    evidence_score_distribution: dict[str, float]
+    cluster_collapse_warning: bool
+    cluster_collapse_message: str | None = None
+    pairs_skipped_short_duration: int = Field(..., ge=0)
+    min_duration_sec_applied: int = Field(..., ge=0)
+
+    @field_validator("evidence_score_distribution")
+    @classmethod
+    def _distribution_shape(cls, v: dict[str, float]) -> dict[str, float]:
+        missing = _REQUIRED_DISTRIBUTION_KEYS - v.keys()
+        if missing:
+            raise ValueError(
+                f"evidence_score_distribution missing required keys: "
+                f"{sorted(missing)}"
+            )
+        for key, value in v.items():
+            if key == "stddev":
+                continue
+            if not (0.0 <= value <= 1.0):
+                raise ValueError(
+                    f"evidence_score_distribution[{key!r}] = {value} "
+                    f"must be in [0.0, 1.0] (stddev is the only exemption)"
+                )
+        return v
+
+    @model_validator(mode="after")
+    def _monotonic_and_warning_invariant(self) -> "ThresholdDistribution":
+        if self.high_cutoff_hard < self.medium_cutoff_hard:
+            raise ValueError(
+                f"high_cutoff_hard ({self.high_cutoff_hard}) must be "
+                f">= medium_cutoff_hard ({self.medium_cutoff_hard})"
+            )
+        expected_warning = (
+            self.evidence_score_distribution["p25"] > self.medium_cutoff_hard
+        )
+        if expected_warning != self.cluster_collapse_warning:
+            raise ValueError(
+                "cluster_collapse_warning invariant violated: expected "
+                f"{expected_warning} (p25="
+                f"{self.evidence_score_distribution['p25']} vs "
+                f"medium_cutoff_hard={self.medium_cutoff_hard}), got "
+                f"{self.cluster_collapse_warning}"
+            )
+        return self
+
+
+class SpanInfoView(BaseModel):
+    """Single ``match_spans`` row, expanded for UI rendering (FR-C-3).
+
+    Attributes:
+        span_index: Span position within the comparison (0-based).
+        start_a_seconds: Start time in video A (seconds).
+        end_a_seconds: End time in video A (seconds), strictly > start_a.
+        start_a_mmss: ``MM:SS`` formatted start_a_seconds.
+        start_b_seconds: Start time in video B (seconds).
+        end_b_seconds: End time in video B (seconds), strictly > start_b.
+        start_b_mmss: ``MM:SS`` formatted start_b_seconds.
+        length_seconds: Duration of the matching span (video A reference).
+        matched_text_sample: Short sample of the matched text (<=200 chars).
+        baseline_subtracted: True if Layer B removed this span from the score.
+        whitelisted: True if Layer D phrase whitelist removed this span.
+    """
+
+    model_config = {"frozen": True}
+
+    span_index: int = Field(..., ge=0)
+    start_a_seconds: float = Field(..., ge=0.0)
+    end_a_seconds: float = Field(..., ge=0.0)
+    start_a_mmss: str
+    start_b_seconds: float = Field(..., ge=0.0)
+    end_b_seconds: float = Field(..., ge=0.0)
+    start_b_mmss: str
+    length_seconds: float = Field(..., ge=0.0)
+    matched_text_sample: str | None = None
+    baseline_subtracted: bool = False
+    whitelisted: bool = False
+
+    @field_validator("start_a_mmss", "start_b_mmss")
+    @classmethod
+    def _validate_mmss(cls, v: str) -> str:
+        if not _MMSS_PATTERN.match(v):
+            raise ValueError(f"mmss must match ^\\d+:\\d{{2}}$, got {v!r}")
+        return v
+
+    @model_validator(mode="after")
+    def _end_after_start(self) -> "SpanInfoView":
+        if self.end_a_seconds <= self.start_a_seconds:
+            raise ValueError(
+                f"end_a_seconds ({self.end_a_seconds}) must be > "
+                f"start_a_seconds ({self.start_a_seconds})"
+            )
+        if self.end_b_seconds <= self.start_b_seconds:
+            raise ValueError(
+                f"end_b_seconds ({self.end_b_seconds}) must be > "
+                f"start_b_seconds ({self.start_b_seconds})"
+            )
+        return self
+
+
+class PairDetail(BaseModel):
+    """All evidence surfaces for the operator-facing pair detail page.
+
+    Aggregates FR-C-1 raw signals, FR-C-2 blend metadata, FR-C-3 spans,
+    FR-C-4 fingerprint coverage, FR-C-5 Layer attribution placeholder,
+    FR-C-6 narrative, FR-C-7 review state, and FR-C-9 visual demotion flag.
+
+    ``layer_attribution`` is intentionally always None in the spec 023 wave —
+    Layer A/B/C/D algorithm output is deferred to spec 024.
+
+    ``visually_demoted`` mirrors ``review_status in {CONFIRMED_DUPLICATE,
+    FALSE_POSITIVE}`` (FR-C-9); the constructor enforces consistency.
+    """
+
+    model_config = {"frozen": True}
+
+    pair_id: int
+    video_a_id: str
+    video_b_id: str
+    department: str
+    run_id: str
+
+    # FR-C-1: raw input signals
+    tier1_cosine_score: float | None
+    tier1_fp_hamming: int | None
+    tier1_fp_best_offset_seconds: float | None
+    tier1_fp_best_offset_mmss: str | None
+    tier2_subtitle_score: float | None
+    tier2_fingerprint_score: float | None
+    fp_bytes_a: int = Field(..., ge=0)
+    fp_bytes_b: int = Field(..., ge=0)
+    caption_chars_a: int = Field(..., ge=0)
+    caption_chars_b: int = Field(..., ge=0)
+    duration_a_sec: float = Field(..., ge=0.0)
+    duration_b_sec: float = Field(..., ge=0.0)
+
+    # FR-C-2: blend / threshold / label
+    subtitle_weight: float
+    fingerprint_weight: float
+    blend_input_enum: Literal["BOTH", "SUBTITLE_ONLY", "FINGERPRINT_ONLY", "NEITHER"]
+    high_cutoff_hard: float
+    medium_cutoff_hard: float
+    high_percentile_dynamic: float | None
+    medium_percentile_dynamic: float | None
+    evidence_score: float
+    cutoff_distance: float
+    confidence: Literal["high", "medium", "low"]
+
+    # FR-C-3: subtitle match spans
+    spans: list[SpanInfoView]
+    spans_diagnostic: str | None = None
+
+    # FR-C-4: fingerprint align visualization
+    fingerprint_coverage_ratio: float = Field(..., ge=0.0, le=1.0)
+    fingerprint_warning_short: bool
+
+    # FR-C-5: Layer attribution placeholder (always None in spec 023)
+    layer_attribution: dict | None = None
+    layer_attribution_placeholder_msg: str = _LAYER_ATTRIBUTION_PLACEHOLDER_MSG
+
+    # FR-C-6: narrative
+    narrative: str
+
+    # FR-C-7: review state
+    review_status: Literal[
+        "UNREVIEWED", "PENDING", "CONFIRMED_DUPLICATE", "FALSE_POSITIVE"
+    ]
+    reviewed_at: datetime | None = None
+    reviewed_by: str | None = None
+
+    # FR-C-9: visual demotion flag
+    visually_demoted: bool
+
+    @model_validator(mode="after")
+    def _enforce_spec_023_invariants(self) -> "PairDetail":
+        if self.layer_attribution is not None:
+            raise ValueError(
+                "layer_attribution must be None in spec 023 wave "
+                "(Layer A/B/C/D is a spec 024 deliverable)"
+            )
+        expected_demoted = self.review_status in _DEMOTED_REVIEW_STATUSES
+        if expected_demoted != self.visually_demoted:
+            raise ValueError(
+                "visually_demoted invariant violated: review_status="
+                f"{self.review_status!r} requires visually_demoted="
+                f"{expected_demoted}, got {self.visually_demoted}"
+            )
+        return self
+
+
+class ReviewAction(BaseModel):
+    """Operator review action POST body (FR-C-7).
+
+    Attributes:
+        action: Review verb — one of mark_fp, mark_confirmed, mark_pending,
+            unreview. Drives the ``review_status`` state machine per
+            data-model.md §6.1.
+        note: Optional admin note (<=500 chars).
+    """
+
+    model_config = {"frozen": True}
+
+    action: Literal["mark_fp", "mark_confirmed", "mark_pending", "unreview"]
+    note: str | None = Field(default=None, max_length=500)
+
+
+class PhraseWhitelistEntry(BaseModel):
+    """Phrase whitelist registration POST body (FR-C-7, spec 011 권위).
+
+    Attributes:
+        professor_id: Professor scope (per-professor; spec 011 권위).
+        phrase_normalized: R-7 normalized form (caller-side normalization).
+        note: Optional admin note (<=500 chars).
+    """
+
+    model_config = {"frozen": True}
+
+    professor_id: str
+    phrase_normalized: str
+    note: str | None = Field(default=None, max_length=500)
+
+
+class BaselineCorpusSeed(BaseModel):
+    """Baseline corpus seed registration POST body (FR-C-7, spec 011 권위).
+
+    Attributes:
+        professor_id: Professor whose baseline corpus is being seeded.
+        phrase_normalized: R-7 normalized phrase form.
+        weight: Seed weight in [0.0, 10.0]; default 1.0.
+        note: Optional admin note (<=500 chars).
+    """
+
+    model_config = {"frozen": True}
+
+    professor_id: str
+    phrase_normalized: str
+    weight: float = Field(default=1.0, ge=0.0, le=10.0)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class ChunkSpec(BaseModel):
+    """One chunk row to write to ``embeddings.parquet`` (R-1).
+
+    Spec 023 replaces the spec 011 per-video single-vector schema with a
+    per-(video_id, chunk_index) composite-PK schema. Each chunk vector is
+    a 1024-dim multilingual-e5-large embedding.
+
+    Attributes:
+        video_id: Video identifier (composite PK part).
+        chunk_index: 0-based chunk order (composite PK part).
+        department: spec 020 권위 alias.
+        chunk_start_token: Token offset where the chunk begins.
+        chunk_end_token: Token offset where the chunk ends (exclusive).
+        vector: 1024-dim float embedding.
+    """
+
+    model_config = {"frozen": True}
+
+    video_id: str
+    chunk_index: int = Field(ge=0)
+    department: str
+    chunk_start_token: int = Field(ge=0)
+    chunk_end_token: int = Field(gt=0)
+    vector: list[float]
+
+    @field_validator("vector")
+    @classmethod
+    def _validate_vector_length(cls, v: list[float]) -> list[float]:
+        if len(v) != _VECTOR_LENGTH:
+            raise ValueError(
+                f"vector length must be {_VECTOR_LENGTH}, got {len(v)}"
+            )
+        return v
+
+    @model_validator(mode="after")
+    def _validate_chunk_window(self) -> "ChunkSpec":
+        if self.chunk_end_token <= self.chunk_start_token:
+            raise ValueError(
+                f"chunk_end_token ({self.chunk_end_token}) must be > "
+                f"chunk_start_token ({self.chunk_start_token})"
+            )
+        span = self.chunk_end_token - self.chunk_start_token
+        if span > _MAX_E5_SEQ_LENGTH:
+            raise ValueError(
+                f"chunk window {span} tokens exceeds e5-large max_seq_length "
+                f"({_MAX_E5_SEQ_LENGTH})"
+            )
+        return self
