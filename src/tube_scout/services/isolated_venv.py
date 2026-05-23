@@ -244,17 +244,19 @@ def invoke_wrapper(
         TimeoutError: Wrapper did not return within ``timeout``
             seconds.
     """
+    # Spec 022 F11: invoke the isolated venv's python directly. Wrapping
+    # with ``uv run --project <main_repo>`` makes uv re-resolve the
+    # environment from the main pyproject.toml/uv.lock, which silently
+    # switches sys.path back to the lean main ``.venv`` (no
+    # sentence-transformers, no faster-whisper per invariant §5). The
+    # wrapper module then raises ImportError at the first heavy import
+    # and the operator sees the misleading
+    # ``sentence-transformers is required`` user fault. Calling the
+    # isolated python directly preserves its own sys.path and matches the
+    # doctor heavy-path probe pattern (``cli/doctor.py:629``) that is
+    # already known to load the model successfully.
     python_bin = venv_path / "bin" / "python"
-    cmd = [
-        "uv",
-        "run",
-        "--project",
-        str(_REPO_ROOT),
-        "--python",
-        str(python_bin),
-        "-m",
-        module,
-    ]
+    cmd = [str(python_bin), "-m", module]
     try:
         result = subprocess.run(
             cmd,

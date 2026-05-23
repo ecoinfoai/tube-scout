@@ -213,8 +213,19 @@ def test_invoke_wrapper_success_returns_parsed_json(tmp_path: Path) -> None:
     assert result == {"result": "ok", "count": 3}
 
 
-def test_invoke_wrapper_constructs_correct_argv(tmp_path: Path) -> None:
-    """argv: uv run --project <root> --python <venv>/bin/python -m <module>."""
+def test_invoke_wrapper_invokes_venv_python_directly(tmp_path: Path) -> None:
+    """argv: <venv>/bin/python -m <module> (spec 022 F11, no uv-run wrap).
+
+    Spec 022 F11 — wrapping with ``uv run --project <main_repo>`` makes
+    uv re-resolve from the main pyproject.toml/uv.lock and silently
+    switches sys.path back to the lean main ``.venv``, which omits
+    sentence-transformers / faster-whisper per invariant §5 — the
+    wrapper module then ImportError's on its first heavy import and the
+    operator sees a misleading "sentence-transformers is required"
+    message. The fix is to invoke the isolated venv's python directly,
+    mirroring the ``cli/doctor.py::_check_embed_venv_heavy`` pattern
+    that is already known to load the model successfully.
+    """
     from tube_scout.services import isolated_venv
 
     venv = tmp_path / "venv"
@@ -236,15 +247,15 @@ def test_invoke_wrapper_constructs_correct_argv(tmp_path: Path) -> None:
         )
 
     cmd = captured["cmd"]
-    assert cmd[0] == "uv"
-    assert cmd[1] == "run"
-    assert "--project" in cmd
-    assert "--python" in cmd
-    py_idx = cmd.index("--python")
-    assert cmd[py_idx + 1] == str(venv / "bin" / "python")
-    assert "-m" in cmd
-    m_idx = cmd.index("-m")
-    assert cmd[m_idx + 1] == "tube_scout.services.asr_subprocess_wrapper"
+    # spec 022 F11: direct invocation, no uv-run wrap.
+    assert cmd[0] == str(venv / "bin" / "python"), (
+        f"expected venv python as cmd[0], got {cmd[0]!r}"
+    )
+    assert cmd[1] == "-m"
+    assert cmd[2] == "tube_scout.services.asr_subprocess_wrapper"
+    assert len(cmd) == 3, f"expected len(cmd)==3, got {len(cmd)}: {cmd!r}"
+    assert "uv" not in cmd, "uv-run wrapping must not reappear (spec 022 F11)"
+    assert "--project" not in cmd
 
     kwargs = captured["kwargs"]
     assert kwargs.get("text") is True
