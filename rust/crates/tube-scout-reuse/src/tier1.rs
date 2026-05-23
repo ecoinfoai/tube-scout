@@ -26,7 +26,7 @@ use anyhow::Result;
 use ndarray::Array2;
 use rayon::prelude::*;
 
-use tube_scout_core::parquet_io::EmbeddingsMatrix;
+use tube_scout_core::parquet_io::{ChunkedEmbeddings, EmbeddingsMatrix};
 use tube_scout_core::types::Pair;
 
 /// Hamming distance between two byte slices.
@@ -206,6 +206,113 @@ where
             // and falls through as `passed = false`. T042 owns the
             // warning emit via the progress channel; tier1 itself only
             // records the verdict.
+            Tier1Evaluation {
+                pair: pair.clone(),
+                cosine_score: cosine_signal,
+                fp_hamming: hamming_signal,
+                passed: cosine_pass || hamming_pass,
+            }
+        })
+        .collect();
+
+    Ok(evaluations)
+}
+
+/// Spec 023 R-1 / FR-A-6: chunked tier 1 cosine GEMM.
+///
+/// Differs from the spec 011 [`run`] in that the embedding pool is now
+/// `(video_id, chunk_index, vector)` multi-row — per pair we max-pool
+/// cosine across the `|chunks_a| × |chunks_b|` cell grid.
+///
+/// Implementation strategy:
+///   1. Pre-normalise the chunk matrix row-wise (L2 unit length).
+///   2. For each pair, look up `(start_a, end_a)` / `(start_b, end_b)`
+///      row ranges into the normalised matrix. Compute the cell-wise
+///      cosine between every chunk of A and every chunk of B and emit
+///      the max (clamped at 0.0).
+///   3. Pairs whose endpoint lacks any chunk row carry `cosine_score =
+///      None` — the OR signal logic from [`run`] is preserved.
+///
+/// The function returns one [`Tier1Evaluation`] per pair (passing AND
+/// failing alike) so FR-015 / SC-005 stay green.
+///
+/// # Arguments
+///
+/// * `pair_iter` — canonical pair iterator.
+/// * `chunked` — chunked embeddings pool (R-1 schema).
+/// * `fingerprints` — `video_id -> chromaprint bytes` lookup.
+/// * `cosine_threshold` — `[0.0, 1.0]` tier-1 pass cutoff.
+/// * `fp_distance_threshold` — `>= 0` hamming pass cutoff.
+/// * `on_pair` — pair-visit callback (SC-005 contract).
+pub fn run_chunked<I, F>(
+    pair_iter: I,
+    chunked: &ChunkedEmbeddings,
+    fingerprints: &HashMap<String, Vec<u8>>,
+    cosine_threshold: f64,
+    fp_distance_threshold: i64,
+    on_pair: F,
+) -> Result<Vec<Tier1Evaluation>>
+where
+    I: IntoIterator<Item = Pair>,
+    F: Fn(&Pair) + Sync + Send,
+{
+    // Pre-normalise every chunk row to unit length so `dot(a, b)` reads
+    // cosine directly. This is the chunked analogue of the flat
+    // EmbeddingsMatrix preprocessing in [`run`].
+    let mut normalised = chunked.matrix.clone();
+    normalise_rows_in_place(&mut normalised);
+
+    let pairs: Vec<Pair> = pair_iter.into_iter().collect();
+    let cosine_threshold_f32 = cosine_threshold as f32;
+
+    let evaluations: Vec<Tier1Evaluation> = pairs
+        .par_iter()
+        .map(|pair| {
+            // SC-005 invariant — fire on_pair exactly once per pair,
+            // BEFORE any early return.
+            on_pair(pair);
+
+            let range_a = chunked.range_for(pair.a.as_str());
+            let range_b = chunked.range_for(pair.b.as_str());
+
+            let cosine_signal: Option<f32> = match (range_a, range_b) {
+                (Some((sa, ea)), Some((sb, eb))) if sa < ea && sb < eb => {
+                    let mut max_cos = f32::NEG_INFINITY;
+                    for i in sa..ea {
+                        let va = normalised.row(i);
+                        for j in sb..eb {
+                            let vb = normalised.row(j);
+                            // dot of two unit-length vectors == cosine.
+                            let cos: f32 = va.iter().zip(vb.iter())
+                                .map(|(x, y)| x * y)
+                                .sum();
+                            if cos > max_cos {
+                                max_cos = cos;
+                            }
+                        }
+                    }
+                    // Clamp negative cosines to 0 (matches the flat-path
+                    // contract — the report surface never displays
+                    // negative cosine).
+                    Some(max_cos.max(0.0))
+                }
+                _ => None,
+            };
+
+            let fp_a = fingerprints.get(pair.a.as_str());
+            let fp_b = fingerprints.get(pair.b.as_str());
+            let hamming_signal: Option<i64> = match (fp_a, fp_b) {
+                (Some(a), Some(b)) => Some(hamming(a, b)),
+                _ => None,
+            };
+
+            let cosine_pass = cosine_signal
+                .map(|c| c >= cosine_threshold_f32)
+                .unwrap_or(false);
+            let hamming_pass = hamming_signal
+                .map(|h| h <= fp_distance_threshold)
+                .unwrap_or(false);
+
             Tier1Evaluation {
                 pair: pair.clone(),
                 cosine_score: cosine_signal,

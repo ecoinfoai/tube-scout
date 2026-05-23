@@ -22,7 +22,8 @@ use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
 use arrow::array::{
-    Array, ArrayRef, Float64Array, LargeListArray, LargeStringArray, ListArray, StringArray,
+    Array, ArrayRef, Float32Array, Float64Array, Int32Array, LargeListArray, LargeStringArray,
+    ListArray, StringArray,
 };
 use ndarray::Array2;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -212,6 +213,195 @@ pub fn load_embeddings(path: &Path) -> Result<EmbeddingsMatrix> {
         .context("reshaping flat embedding buffer into Array2")?;
 
     Ok(EmbeddingsMatrix { video_ids, matrix })
+}
+
+// ---------------------------------------------------------------------------
+// Spec 023 R-1 — chunked embeddings (영상 × chunk_index) multi-row schema
+// ---------------------------------------------------------------------------
+
+/// Chunked embeddings pool — spec 023 R-1.
+///
+/// Replaces the spec 011 `(video_id, vector)` 1-row-per-video table with a
+/// `(video_id, chunk_index, vector)` multi-row table so the tier 1 cosine
+/// signal can max-pool across the `|Na| × |Nb|` chunk grid per pair.
+///
+/// The struct owns the underlying chunk vectors flat in `matrix` (row =
+/// chunk, col = embedding dim) and a parallel `chunk_video` slice that
+/// maps each row to its owning `video_id`. Per-video chunk row ranges
+/// are precomputed in `video_ranges` for O(1) lookup during tier 1.
+#[derive(Debug, Clone)]
+pub struct ChunkedEmbeddings {
+    /// Unique video ids in insertion order.
+    pub video_ids: Vec<String>,
+    /// (start, end) row range into `matrix` for each `video_ids[i]`.
+    pub video_ranges: Vec<(usize, usize)>,
+    /// Flat matrix of shape `(total_chunks, embedding_dim)`, f32.
+    pub matrix: Array2<f32>,
+}
+
+impl ChunkedEmbeddings {
+    /// Return the row range `[start, end)` for the supplied `video_id`,
+    /// or `None` when the video is absent from the pool.
+    pub fn range_for(&self, video_id: &str) -> Option<(usize, usize)> {
+        self.video_ids
+            .iter()
+            .position(|v| v == video_id)
+            .map(|i| self.video_ranges[i])
+    }
+
+    /// Iterate over the chunk rows for `video_id` (one `&[f32]` per chunk).
+    pub fn chunks_for<'a>(
+        &'a self,
+        video_id: &str,
+    ) -> impl Iterator<Item = ndarray::ArrayView1<'a, f32>> + 'a {
+        let range = self.range_for(video_id);
+        let m = &self.matrix;
+        let it = range.into_iter().flat_map(move |(s, e)| {
+            (s..e).map(move |row_idx| m.row(row_idx))
+        });
+        it
+    }
+}
+
+/// Load a spec 023 chunked embeddings Parquet file (R-1).
+///
+/// Expected schema: `video_id: Utf8`, `chunk_index: Int32`,
+/// `chunk_start_token: Int32`, `chunk_end_token: Int32`,
+/// `vector: List<Float32>`. The loader also accepts `List<Float64>`
+/// payloads (down-casts to f32) so the path stays compatible with
+/// Parquet files written by older polars releases.
+///
+/// Returns:
+///     A populated [`ChunkedEmbeddings`].
+///
+/// Errors:
+///     Returns `Err` when the file cannot be opened, when required
+///     columns are missing, when vector rows disagree on dimensionality,
+///     or when any row has a null payload.
+pub fn load_chunked_embeddings(path: &Path) -> Result<ChunkedEmbeddings> {
+    let file = File::open(path)
+        .with_context(|| format!("opening chunked embeddings parquet at {}", path.display()))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
+        .context("constructing ParquetRecordBatchReaderBuilder")?;
+    let reader = builder.build().context("building parquet record reader")?;
+
+    // Streaming accumulator. Per row we collect (video_id, chunk_index,
+    // vector). We then sort by (video_id_insertion_order, chunk_index)
+    // and pack into the flat matrix.
+    let mut tuples: Vec<(String, i32, Vec<f32>)> = Vec::new();
+    let mut dim: Option<usize> = None;
+
+    for batch in reader {
+        let batch = batch.context("reading parquet record batch")?;
+        let vid_col = batch
+            .column_by_name("video_id")
+            .ok_or_else(|| anyhow!("missing video_id column"))?;
+        let chunk_idx_col = batch
+            .column_by_name("chunk_index")
+            .ok_or_else(|| anyhow!("missing chunk_index column"))?;
+        let vec_col = batch
+            .column_by_name("vector")
+            .ok_or_else(|| anyhow!("missing vector column"))?;
+
+        let vid_accessor = StringAccessor::try_new(vid_col)?;
+        let vec_accessor = ListAccessor::try_new(vec_col)?;
+        let chunk_idx = chunk_idx_col
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .ok_or_else(|| anyhow!("chunk_index is not Int32"))?;
+
+        for i in 0..batch.num_rows() {
+            if vid_accessor.is_null(i) {
+                return Err(anyhow!("video_id is null at row {}", i));
+            }
+            if chunk_idx.is_null(i) {
+                return Err(anyhow!("chunk_index is null at row {}", i));
+            }
+            if vec_accessor.is_null(i) {
+                return Err(anyhow!("vector is null at row {}", i));
+            }
+            let inner = vec_accessor.value(i);
+            let row: Vec<f32> = if let Some(f32_arr) =
+                inner.as_any().downcast_ref::<Float32Array>()
+            {
+                (0..f32_arr.len()).map(|j| f32_arr.value(j)).collect()
+            } else if let Some(f64_arr) =
+                inner.as_any().downcast_ref::<Float64Array>()
+            {
+                (0..f64_arr.len())
+                    .map(|j| f64_arr.value(j) as f32)
+                    .collect()
+            } else {
+                return Err(anyhow!(
+                    "vector inner array has unsupported type {:?} \
+                     (expected Float32Array or Float64Array)",
+                    inner.data_type()
+                ));
+            };
+            match dim {
+                None => dim = Some(row.len()),
+                Some(d) if d == row.len() => {}
+                Some(d) => {
+                    return Err(anyhow!(
+                        "vector dim mismatch at row {}: got {} expected {}",
+                        i,
+                        row.len(),
+                        d
+                    ));
+                }
+            }
+            tuples.push((
+                vid_accessor.value(i).to_string(),
+                chunk_idx.value(i),
+                row,
+            ));
+        }
+    }
+
+    let dim = dim.unwrap_or(0);
+
+    // Group rows by video_id preserving first-appearance order, then
+    // sort each group by chunk_index so the per-video row range is
+    // sequential.
+    let mut video_ids: Vec<String> = Vec::new();
+    let mut groups: std::collections::HashMap<String, Vec<(i32, Vec<f32>)>> =
+        std::collections::HashMap::new();
+    for (vid, ci, vec) in tuples {
+        if !groups.contains_key(&vid) {
+            video_ids.push(vid.clone());
+        }
+        groups
+            .entry(vid)
+            .or_insert_with(Vec::new)
+            .push((ci, vec));
+    }
+
+    let mut video_ranges: Vec<(usize, usize)> = Vec::with_capacity(video_ids.len());
+    let mut flat: Vec<f32> = Vec::new();
+    let mut cursor: usize = 0;
+    for vid in &video_ids {
+        let mut chunks = groups
+            .remove(vid)
+            .expect("group guaranteed to exist per construction");
+        chunks.sort_by_key(|(ci, _)| *ci);
+        let start = cursor;
+        for (_ci, vec) in chunks {
+            flat.extend(vec);
+            cursor += 1;
+        }
+        let end = cursor;
+        video_ranges.push((start, end));
+    }
+
+    let n_rows = cursor;
+    let matrix = Array2::from_shape_vec((n_rows, dim), flat)
+        .context("reshaping chunked flat buffer into Array2")?;
+
+    Ok(ChunkedEmbeddings {
+        video_ids,
+        video_ranges,
+        matrix,
+    })
 }
 
 #[cfg(test)]
