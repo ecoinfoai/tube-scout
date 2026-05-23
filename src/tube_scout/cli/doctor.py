@@ -27,6 +27,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from typing import NamedTuple
 
 import typer
@@ -483,6 +484,198 @@ def _check_isolated_venvs() -> list[_CheckResult]:
     ]
 
 
+def _check_asr_venv_heavy() -> _CheckResult:
+    """Heavy-path probe: load a `faster-whisper` model inside the ASR venv.
+
+    Spec 022 FR-001 / SC-002 — the lightweight ``ASR venv`` row only
+    proves that ``import faster_whisper`` succeeds, while the actual
+    runtime failure mode is the *first model load* (CTranslate2 dlopen
+    of CUDA libs / ``WhisperModel.__init__`` invariants). This probe
+    runs a one-shot subprocess inside ``~/.cache/tube-scout/venvs/asr``
+    that instantiates the smallest production-grade model
+    (``tiny`` / ``device='cpu'`` / ``compute_type='int8'``) and prints
+    ``OK``.
+
+    Returns:
+        ``_CheckResult`` with label ``"ASR venv heavy-path"``. PASS when
+        subprocess exits 0 and stdout contains ``OK`` (latency noted in
+        detail); FAIL otherwise, with a 1-line root-cause hint plus the
+        recovery command ``uv sync --extra asr --force-resync``.
+    """
+    from pathlib import Path  # noqa: PLC0415
+
+    from tube_scout.services import isolated_venv  # noqa: PLC0415
+
+    label = "ASR venv heavy-path"
+    vp = Path(str(isolated_venv.ASR_VENV_PATH))
+    if not vp.exists():
+        return _CheckResult(
+            label,
+            _FAIL,
+            (
+                f"absent at {vp} — run "
+                "`uv sync --extra asr --force-resync`"
+            ),
+        )
+    python_bin = vp / "bin" / "python"
+
+    probe_src = (
+        "import faster_whisper;"
+        "m = faster_whisper.WhisperModel("
+        "'tiny', device='cpu', compute_type='int8');"
+        "print('OK')"
+    )
+
+    t0 = time.monotonic()
+    try:
+        result = subprocess.run(
+            [str(python_bin), "-c", probe_src],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        return _CheckResult(
+            label,
+            _FAIL,
+            (
+                "model load timeout (>10s) — try "
+                "`uv sync --extra asr --force-resync`"
+            ),
+            f"venv={vp}",
+        )
+    except OSError as exc:
+        return _CheckResult(
+            label,
+            _FAIL,
+            (
+                f"probe failed: {exc} — try "
+                "`uv sync --extra asr --force-resync`"
+            ),
+            f"venv={vp}",
+        )
+
+    elapsed = time.monotonic() - t0
+
+    if result.returncode == 0 and "OK" in result.stdout:
+        return _CheckResult(
+            label,
+            _PASS,
+            f"tiny model loaded in {elapsed:.1f}s",
+        )
+
+    stderr = result.stderr.strip()
+    first_line = stderr.splitlines()[0] if stderr else "(no stderr)"
+    return _CheckResult(
+        label,
+        _FAIL,
+        (
+            f"{first_line[:200]} — try "
+            "`uv sync --extra asr --force-resync`"
+        ),
+        stderr[:500],
+    )
+
+
+def _check_embed_venv_heavy() -> _CheckResult:
+    """Heavy-path probe: load a sentence-transformers model in the embed venv.
+
+    Spec 022 FR-001 / SC-002 — the lightweight ``Embed venv`` row only
+    proves that ``import sentence_transformers`` succeeds, while the
+    actual runtime failure mode (ZB-1) is the PyTorch C10 ``ApproximateClock``
+    dual-read assert that triggers during model instantiation. This
+    probe runs a one-shot subprocess inside
+    ``~/.cache/tube-scout/venvs/embed`` that instantiates a small model
+    (``all-MiniLM-L6-v2``) and prints ``OK``. The probe always injects
+    ``KINETO_DISABLE_CPU_BACKEND=1`` into the subprocess environment so
+    the probe itself does not re-trigger the C10 path that the spec
+    022 FR-001 fix sidesteps (research R-1).
+
+    Returns:
+        ``_CheckResult`` with label ``"Embed venv heavy-path"``. PASS
+        when subprocess exits 0 and stdout contains ``OK`` (latency
+        noted in detail); FAIL otherwise, with a 1-line root-cause hint
+        plus the recovery command
+        ``uv sync --extra embed --force-resync``.
+    """
+    from pathlib import Path  # noqa: PLC0415
+
+    from tube_scout.services import isolated_venv  # noqa: PLC0415
+
+    label = "Embed venv heavy-path"
+    vp = Path(str(isolated_venv.EMBED_VENV_PATH))
+    if not vp.exists():
+        return _CheckResult(
+            label,
+            _FAIL,
+            (
+                f"absent at {vp} — run "
+                "`uv sync --extra embed --force-resync`"
+            ),
+        )
+    python_bin = vp / "bin" / "python"
+
+    probe_src = (
+        "from sentence_transformers import SentenceTransformer;"
+        "m = SentenceTransformer('all-MiniLM-L6-v2');"
+        "print('OK')"
+    )
+
+    probe_env = dict(os.environ)
+    probe_env["KINETO_DISABLE_CPU_BACKEND"] = "1"
+
+    t0 = time.monotonic()
+    try:
+        result = subprocess.run(
+            [str(python_bin), "-c", probe_src],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=probe_env,
+        )
+    except subprocess.TimeoutExpired:
+        return _CheckResult(
+            label,
+            _FAIL,
+            (
+                "model load timeout (>10s) — try "
+                "`uv sync --extra embed --force-resync`"
+            ),
+            f"venv={vp}",
+        )
+    except OSError as exc:
+        return _CheckResult(
+            label,
+            _FAIL,
+            (
+                f"probe failed: {exc} — try "
+                "`uv sync --extra embed --force-resync`"
+            ),
+            f"venv={vp}",
+        )
+
+    elapsed = time.monotonic() - t0
+
+    if result.returncode == 0 and "OK" in result.stdout:
+        return _CheckResult(
+            label,
+            _PASS,
+            f"MiniLM model loaded in {elapsed:.1f}s",
+        )
+
+    stderr = result.stderr.strip()
+    first_line = stderr.splitlines()[0] if stderr else "(no stderr)"
+    return _CheckResult(
+        label,
+        _FAIL,
+        (
+            f"{first_line[:200]} — try "
+            "`uv sync --extra embed --force-resync`"
+        ),
+        stderr[:500],
+    )
+
+
 def _check_channel_id_env_hint() -> _CheckResult:
     """Surface the env-var naming hint for ``TUBE_SCOUT_CHANNEL_ID_<ALIAS>``.
 
@@ -560,6 +753,8 @@ def _run_checks(*, verbose: bool) -> list[_CheckResult]:
         _check_nvidia_smi(verbose=verbose),
         _check_sqlite_version(),
         *_check_isolated_venvs(),
+        _check_asr_venv_heavy(),
+        _check_embed_venv_heavy(),
         _check_main_venv_leak(),
         _check_channel_id_env_hint(),
     ]
