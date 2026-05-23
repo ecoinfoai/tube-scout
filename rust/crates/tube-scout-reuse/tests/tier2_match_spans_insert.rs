@@ -45,8 +45,7 @@ use parquet::arrow::ArrowWriter;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use tube_scout_core::db::{insert_match_spans, INSERT_MATCH_SPAN_SQL};
-use tube_scout_reuse::tier2::SpanInfo;
+use tube_scout_core::db::{insert_match_spans, MatchSpanRow, INSERT_MATCH_SPAN_SQL};
 
 /// Synthetic v6-compatible schema for the unit tests. Mirrors
 /// `src/tube_scout/storage/migrations/v6.sql` for `comparison_results`
@@ -129,31 +128,28 @@ CREATE TABLE audio_fingerprint (
 );
 "#;
 
-/// Build a small SpanInfo slice for the unit tests — 3 contiguous spans
-/// with distinct start/end timestamps so an `ORDER BY span_index` SELECT
-/// can verify the (start_a, end_a, ...) tuple position-by-position.
-fn fixture_spans() -> Vec<SpanInfo> {
+/// Build a small MatchSpanRow slice for the unit tests — 3 contiguous
+/// spans with distinct start/end timestamps so an `ORDER BY span_index`
+/// SELECT can verify the (start_a, end_a, ...) tuple position-by-position.
+fn fixture_spans() -> Vec<MatchSpanRow> {
     vec![
-        SpanInfo {
-            start_a: 0.0,
-            end_a: 10.0,
-            start_b: 100.0,
-            end_b: 110.0,
-            token_count: 12,
+        MatchSpanRow {
+            start_a_seconds: 0.0,
+            end_a_seconds: 10.0,
+            start_b_seconds: 100.0,
+            end_b_seconds: 110.0,
         },
-        SpanInfo {
-            start_a: 15.0,
-            end_a: 30.0,
-            start_b: 115.0,
-            end_b: 130.0,
-            token_count: 24,
+        MatchSpanRow {
+            start_a_seconds: 15.0,
+            end_a_seconds: 30.0,
+            start_b_seconds: 115.0,
+            end_b_seconds: 130.0,
         },
-        SpanInfo {
-            start_a: 60.0,
-            end_a: 75.5,
-            start_b: 160.0,
-            end_b: 175.5,
-            token_count: 18,
+        MatchSpanRow {
+            start_a_seconds: 60.0,
+            end_a_seconds: 75.5,
+            start_b_seconds: 160.0,
+            end_b_seconds: 175.5,
         },
     ]
 }
@@ -242,11 +238,11 @@ fn test_worker_writes_match_spans() {
     for (i, row) in rows.iter().enumerate() {
         let span = &spans[i];
         assert_eq!(row.0, i as i64, "span_index must be 0-based dense");
-        assert!((row.1 - span.start_a).abs() < 1e-9, "start_a mismatch");
-        assert!((row.2 - span.end_a).abs() < 1e-9, "end_a mismatch");
-        assert!((row.3 - span.start_b).abs() < 1e-9, "start_b mismatch");
-        assert!((row.4 - span.end_b).abs() < 1e-9, "end_b mismatch");
-        let expected_length = span.end_a - span.start_a;
+        assert!((row.1 - span.start_a_seconds).abs() < 1e-9, "start_a mismatch");
+        assert!((row.2 - span.end_a_seconds).abs() < 1e-9, "end_a mismatch");
+        assert!((row.3 - span.start_b_seconds).abs() < 1e-9, "start_b mismatch");
+        assert!((row.4 - span.end_b_seconds).abs() < 1e-9, "end_b mismatch");
+        let expected_length = span.end_a_seconds - span.start_a_seconds;
         assert!(
             (row.5 - expected_length).abs() < 1e-9,
             "length_seconds must equal end_a - start_a, got {} expected {}",

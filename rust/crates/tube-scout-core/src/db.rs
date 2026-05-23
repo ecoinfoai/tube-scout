@@ -23,8 +23,8 @@
 
 use std::path::Path;
 
-use anyhow::Result;
-use rusqlite::Connection;
+use anyhow::{Context, Result};
+use rusqlite::{Connection, Transaction};
 
 /// Open a writable SQLite connection at `db_path` with the spec 019
 /// cooperative PRAGMAs applied.
@@ -143,6 +143,113 @@ WHERE run_id = ?1
 pub const DELETE_CHECKPOINT: &str = r#"
 DELETE FROM reuse_checkpoints WHERE run_id = ?1
 "#;
+
+/// Prepared INSERT for one `match_spans` row.
+///
+/// Spec 023 §R-7 / rust_worker.md §2.1 — the Rust worker activates this
+/// table for the first time in the spec 023 wave. The `baseline_
+/// subtracted` and `whitelisted` columns are bound as literal `0` here
+/// because spec 023's surgical algorithm fix wave does not yet apply
+/// Layer B (baseline subtraction) or Layer D (whitelist demotion) —
+/// those land in the spec 024 wave (data-model.md §8 "spec 024 인계
+/// 항목"). `matched_text_sample` is also NULL in spec 023 because the
+/// Rust worker does not have the source caption JSON in scope for
+/// re-lookup; spec 024 / Python post-processing will UPDATE it.
+///
+/// The seven positional placeholders bind:
+///   ?1 comparison_id  (FK to comparison_results.id)
+///   ?2 span_index     (0-based)
+///   ?3 start_a_seconds
+///   ?4 end_a_seconds
+///   ?5 start_b_seconds
+///   ?6 end_b_seconds
+///   ?7 length_seconds (caller computes = end_a - start_a)
+///   ?8 matched_text_sample (NULL in spec 023 wave)
+pub const INSERT_MATCH_SPAN_SQL: &str = r#"
+INSERT INTO match_spans
+    (comparison_id, span_index, start_a_seconds, end_a_seconds,
+     start_b_seconds, end_b_seconds, length_seconds, matched_text_sample,
+     baseline_subtracted, whitelisted)
+VALUES
+    (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0)
+"#;
+
+/// One row of the `match_spans` boundary input.
+///
+/// Carries only the columns the Rust worker writes in the spec 023
+/// wave; spec 011's `matched_text_sample` is NULL-filled and the
+/// `baseline_subtracted` / `whitelisted` flags are 0-filled by the
+/// prepared SQL (see [`INSERT_MATCH_SPAN_SQL`]). Defining the boundary
+/// struct here (rather than reusing `tube_scout_reuse::tier2::SpanInfo`)
+/// keeps `tube-scout-core` independent of the higher-level analysis
+/// crate — the caller in `tube-scout-reuse` constructs `MatchSpanRow`
+/// values from its richer `SpanInfo` instances at the call site.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchSpanRow {
+    /// Start timestamp on the A-side video (seconds).
+    pub start_a_seconds: f64,
+    /// End timestamp on the A-side video (seconds, exclusive).
+    pub end_a_seconds: f64,
+    /// Start timestamp on the B-side video (seconds).
+    pub start_b_seconds: f64,
+    /// End timestamp on the B-side video (seconds, exclusive).
+    pub end_b_seconds: f64,
+}
+
+/// Insert every row in `spans` into `match_spans` under the given
+/// `comparison_id`, inside the caller-provided transaction.
+///
+/// Rows are assigned a 0-based dense `span_index` derived from their
+/// position in the slice. `length_seconds` is computed as
+/// `end_a_seconds - start_a_seconds` per data-model.md §2 validation
+/// rule ("length_seconds ≈ end_a_seconds - start_a_seconds, tolerance
+/// 0.01s"). `matched_text_sample` is bound as SQL NULL — the spec 023
+/// wave defers caption sample re-lookup to Python post-processing
+/// (rust_worker.md §2.2 "Note on matched_text_sample"). `baseline_
+/// subtracted` and `whitelisted` are bound as literal `0` by the
+/// prepared SQL because Layers B + D are spec 024 surface
+/// (data-model.md §8).
+///
+/// Args:
+///     tx: open SQLite transaction that ALSO carries the parent
+///         `comparison_results` INSERT — the atomicity contract from
+///         rust_worker.md §2.3 requires a single transaction.
+///     comparison_id: FK into `comparison_results.id` (the AUTOINCREMENT
+///         PK on the v6/v7 comparison_results table).
+///     spans: span rows to persist; empty slice is a valid no-op.
+///
+/// Errors:
+///     Returns `Err` if the prepared statement cannot be created or any
+///     row fails to execute (FK violation, disk full, etc.). The error
+///     is wrapped with `anyhow::Context` carrying the span index that
+///     failed so the orchestrator's stderr message can pinpoint the
+///     bad row.
+pub fn insert_match_spans(
+    tx: &Transaction,
+    comparison_id: i64,
+    spans: &[MatchSpanRow],
+) -> Result<()> {
+    let mut stmt = tx
+        .prepare_cached(INSERT_MATCH_SPAN_SQL)
+        .context("prepare INSERT_MATCH_SPAN_SQL")?;
+    for (idx, span) in spans.iter().enumerate() {
+        let length = span.end_a_seconds - span.start_a_seconds;
+        stmt.execute(rusqlite::params![
+            comparison_id,
+            idx as i64,
+            span.start_a_seconds,
+            span.end_a_seconds,
+            span.start_b_seconds,
+            span.end_b_seconds,
+            length,
+            None::<String>,
+        ])
+        .with_context(|| {
+            format!("INSERT match_spans row (comparison_id={comparison_id}, span_index={idx})")
+        })?;
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
