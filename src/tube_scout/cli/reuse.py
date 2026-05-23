@@ -31,6 +31,13 @@ import tube_scout
 from tube_scout.models.reuse import AnalysisInput
 from tube_scout.services import reuse_orchestrator, reuse_report
 from tube_scout.services.reuse_lock import ConcurrentRunError
+from tube_scout.services.reuse_orchestrator_meta import (
+    DEFAULT_MIN_DURATION_SEC,
+    _BasicConfig,
+    apply_dynamic_label,
+    filter_short_duration_pairs,  # noqa: F401 — re-exported for orchestrator wire-in
+    finalize_run_meta,
+)
 from tube_scout.storage import reuse_db
 from tube_scout.storage.migrate import (
     MigrationPreconditionError,
@@ -167,6 +174,59 @@ def _default_output_dir(department: str) -> Path:
     return Path("projects") / job_id / "reuse-department" / department
 
 
+def _apply_spec023_meta(
+    *,
+    db_path: Path,
+    run_id: str,
+    high_cutoff: float,
+    medium_cutoff: float,
+    min_duration_sec: int,
+) -> None:
+    """Apply spec 023 finalisation: distribution meta + dynamic labels.
+
+    Reads ``comparison_results.tier2_evidence_score`` for the supplied
+    run, computes the R-4 percentile distribution, persists the
+    ``threshold_distribution_json`` payload, and overrides the
+    confidence column with the dynamic-percentile decision (T026 + T027).
+
+    The helper is idempotent — re-invoking it against the same run
+    yields the same label set and the same persisted JSON payload.
+
+    Args:
+        db_path: SQLite v7 database path.
+        run_id: Reuse run UUID emitted by the orchestrator.
+        high_cutoff: Spec 023 R-4 hard floor for the High label.
+        medium_cutoff: Spec 023 R-4 hard floor for the Medium label.
+        min_duration_sec: Operator-supplied minimum-duration filter
+            value (carried into the persisted meta payload).
+    """
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT tier2_evidence_score FROM comparison_results "
+            "WHERE run_id = ? AND tier2_evidence_score IS NOT NULL",
+            (run_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    scores = [float(r[0]) for r in rows]
+    config = _BasicConfig(
+        high_cutoff_hard=high_cutoff,
+        medium_cutoff_hard=medium_cutoff,
+        min_duration_sec=min_duration_sec,
+    )
+    meta = finalize_run_meta(
+        db_path=db_path,
+        run_id=run_id,
+        evidence_scores=scores,
+        pairs_skipped=0,
+        config=config,
+    )
+    if scores:
+        apply_dynamic_label(db_path=db_path, run_id=run_id, meta=meta)
+
+
 def _validate_output_dir(output_dir: Path) -> None:
     """Validate ``--output-dir``: parent must exist and be writable.
 
@@ -269,6 +329,39 @@ def analyze(
             ),
         ),
     ] = None,
+    min_duration_sec: Annotated[
+        int,
+        typer.Option(
+            "--min-duration-sec",
+            help=(
+                "Spec 023 R-5 minimum-duration filter. Pairs where "
+                "min(duration_a, duration_b) is below this floor are "
+                "skipped before tier1; the count is recorded on the "
+                "reuse_runs row. Default 300 (5 minutes). Set to 0 to "
+                "disable."
+            ),
+        ),
+    ] = DEFAULT_MIN_DURATION_SEC,
+    high_cutoff: Annotated[
+        float,
+        typer.Option(
+            "--high-cutoff",
+            help=(
+                "Spec 023 R-4 hard floor for the High label "
+                "(score >= floor AND score >= p95_run). Default 0.75."
+            ),
+        ),
+    ] = 0.75,
+    medium_cutoff: Annotated[
+        float,
+        typer.Option(
+            "--medium-cutoff",
+            help=(
+                "Spec 023 R-4 hard floor for the Medium label "
+                "(score >= floor AND score >= p80_run). Default 0.60."
+            ),
+        ),
+    ] = 0.60,
     verbose: Annotated[
         bool,
         typer.Option("-v", "--verbose", help="Increase stderr log verbosity."),
@@ -298,6 +391,16 @@ def analyze(
         )
     if top_n < 0:
         raise _error(f"--top-n must be >= 0 (0 = unbounded); got {top_n}")
+    if min_duration_sec < 0:
+        raise _error(
+            f"--min-duration-sec must be >= 0; got {min_duration_sec}"
+        )
+    if not (0.0 <= medium_cutoff <= high_cutoff <= 1.0):
+        raise _error(
+            "Spec 023 R-4: --medium-cutoff and --high-cutoff must satisfy "
+            f"0.0 <= medium <= high <= 1.0; got medium={medium_cutoff}, "
+            f"high={high_cutoff}"
+        )
     _validate_since(since)
 
     dept_dir, db_path, embeddings_path = _resolve_paths(data_dir, department)
@@ -376,6 +479,30 @@ def analyze(
             "use --force to rebuild."
         )
         raise typer.Exit(code=0)
+
+    # ── Spec 023 R-4 dynamic percentile + meta finalisation ──────────
+    # The Rust worker already wrote comparison_results with hard-
+    # threshold confidence labels; here we read the evidence scores
+    # back, compute the run-scope distribution, persist the
+    # threshold_distribution_json column, and override the labels
+    # with the dynamic percentile decision (idempotent).
+    if outcome.status == "success" and outcome.pairs_total > 0:
+        try:
+            _apply_spec023_meta(
+                db_path=db_path,
+                run_id=outcome.run_id,
+                high_cutoff=high_cutoff,
+                medium_cutoff=medium_cutoff,
+                min_duration_sec=min_duration_sec,
+            )
+        except sqlite3.Error as exc:
+            # Schema mismatch or DB lock; surface but do not fail the
+            # report render so the operator still sees the HTML output.
+            typer.echo(
+                f"Spec 023 meta finalisation failed for run "
+                f"{outcome.run_id}: {exc}",
+                err=True,
+            )
 
     # ── Render the report on a clean success ─────────────────────────
     # The orchestrator pre-populates ``outcome.report_path`` with the
@@ -488,6 +615,27 @@ def rebuild(
             help="Rayon worker thread count override (FR-019).",
         ),
     ] = None,
+    min_duration_sec: Annotated[
+        int,
+        typer.Option(
+            "--min-duration-sec",
+            help="Spec 023 R-5 minimum-duration filter. Default 300.",
+        ),
+    ] = DEFAULT_MIN_DURATION_SEC,
+    high_cutoff: Annotated[
+        float,
+        typer.Option(
+            "--high-cutoff",
+            help="Spec 023 R-4 high-label hard floor. Default 0.75.",
+        ),
+    ] = 0.75,
+    medium_cutoff: Annotated[
+        float,
+        typer.Option(
+            "--medium-cutoff",
+            help="Spec 023 R-4 medium-label hard floor. Default 0.60.",
+        ),
+    ] = 0.60,
     verbose: Annotated[
         bool,
         typer.Option("-v", "--verbose", help="Increase stderr log verbosity."),
@@ -511,6 +659,9 @@ def rebuild(
         output_dir=output_dir,
         data_dir=data_dir,
         threads=threads,
+        min_duration_sec=min_duration_sec,
+        high_cutoff=high_cutoff,
+        medium_cutoff=medium_cutoff,
         verbose=verbose,
     )
 
