@@ -21,10 +21,14 @@
 //!    fingerprints share no signal (spec 023 §R-2 / spec 022 Evidence 1).
 //!
 //! The blended evidence score uses an **equal-weight 50/50 mix** of the
-//! two signals when both are present, falls back to whichever signal IS
-//! present, and yields `0.0` when neither is available. This 50/50 mix
-//! is a defensible operational starting point — tune it via spec 011 /
-//! operator feedback rather than guessing.
+//! two signals — BOTH signals required; single-signal scores 0.0
+//! (spec 023 §R-3 / FR-A-3). A pair carrying only subtitle OR only
+//! fingerprint evidence is too weak to classify on its own (spec 022
+//! Evidence 2: single-fingerprint pairs landed in the High band via
+//! music/jingle false positives), and is demoted to Low so the
+//! operator can manually review it. This 50/50 mix is a defensible
+//! operational starting point — tune it via spec 011 / operator
+//! feedback rather than guessing.
 //!
 //! Confidence labelling follows data-model.md line 162-170 exactly:
 //! `>= 0.75 → High`, `>= 0.60 → Medium`, otherwise `Low`.
@@ -134,14 +138,16 @@ pub fn evaluate_pair(
 
 /// Blend subtitle and fingerprint scores into a single evidence score.
 ///
-/// Both present → equal-weight average. One present → that score
-/// passes through unchanged. Neither present → 0.0 (the orchestrator
-/// should not have routed such a pair to tier 2 — see module doc).
+/// AND policy (spec 023 §R-3 / FR-A-3): both present → equal-weight
+/// average; any other combination → 0.0. Single-signal pairs are
+/// demoted to Low so the operator can manually review them — without
+/// this, fingerprint-only matches drift into the High band on music /
+/// jingle overlap (spec 022 Evidence 2).
 fn blend(subtitle: Option<f64>, fingerprint: Option<f64>) -> f64 {
     match (subtitle, fingerprint) {
         (Some(s), Some(f)) => SUBTITLE_WEIGHT * s + FINGERPRINT_WEIGHT * f,
-        (Some(s), None) => s,
-        (None, Some(f)) => f,
+        (Some(_), None) => 0.0,
+        (None, Some(_)) => 0.0,
         (None, None) => 0.0,
     }
 }
@@ -334,10 +340,10 @@ fn fingerprint_align_score(a: &[u8], b: &[u8]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    //! Tier 2 unit contract:
+    //! Tier 2 unit contract (spec 023 AND-blend policy):
     //!
-    //! 1. Identical fingerprints + zero captions → score=1.0, High.
-    //! 2. Identical captions + zero fingerprints → score=1.0, High.
+    //! 1. Identical fingerprints + NO captions → score=0.0, Low (AND).
+    //! 2. Identical captions + NO fingerprints → score=0.0, Low (AND).
     //! 3. Identical on both signals → score=1.0, High.
     //! 4. Orthogonal captions + opposite fingerprints → score≈0.0, Low.
     //! 5. Half-overlapping signals → score in [0.60, 0.75), Medium.
@@ -362,7 +368,11 @@ mod tests {
     }
 
     #[test]
-    fn test_identical_fingerprints_zero_captions_yields_high_confidence() {
+    fn test_identical_fingerprints_zero_captions_yields_low_under_and_policy() {
+        // Spec 023 §R-3 AND policy: fingerprint-only pair → score 0.0,
+        // Low. Previously this case scored 1.0 / High under the
+        // single-signal pass-through blend (spec 022 Evidence 2 false
+        // positive path).
         let fp = vec![0xAB; 64];
         let side_a = SideInputs {
             captions: None,
@@ -374,16 +384,19 @@ mod tests {
         };
         let out = evaluate_pair(&pair_ab(), &side_a, &side_b).expect("tier2 ok");
         assert!(
-            (out.evidence_score - 1.0).abs() < 1e-9,
-            "identical fps should score 1.0, got {}",
+            out.evidence_score.abs() < 1e-9,
+            "single-fingerprint signal must score 0.0 under AND policy, got {}",
             out.evidence_score
         );
-        assert_eq!(out.confidence, ConfidenceLabel::High);
+        assert_eq!(out.confidence, ConfidenceLabel::Low);
         assert!(out.spans.is_empty(), "no captions ⇒ no spans");
     }
 
     #[test]
-    fn test_identical_captions_zero_fingerprints_yields_high_confidence() {
+    fn test_identical_captions_zero_fingerprints_yields_low_under_and_policy() {
+        // Spec 023 §R-3 AND policy: subtitle-only pair → score 0.0,
+        // Low. Spans are still emitted for operator review surface but
+        // the confidence label is demoted.
         let caps = vec![
             caption(0.0, 5.0, "machine learning is a field of study"),
             caption(5.0, 10.0, "neural networks learn from data"),
@@ -398,12 +411,12 @@ mod tests {
         };
         let out = evaluate_pair(&pair_ab(), &side_a, &side_b).expect("tier2 ok");
         assert!(
-            (out.evidence_score - 1.0).abs() < 1e-9,
-            "identical captions should score 1.0, got {}",
+            out.evidence_score.abs() < 1e-9,
+            "single-subtitle signal must score 0.0 under AND policy, got {}",
             out.evidence_score
         );
-        assert_eq!(out.confidence, ConfidenceLabel::High);
-        assert!(!out.spans.is_empty());
+        assert_eq!(out.confidence, ConfidenceLabel::Low);
+        assert!(!out.spans.is_empty(), "spans emitted for operator review");
     }
 
     #[test]
