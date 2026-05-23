@@ -1,10 +1,11 @@
-"""SQLite schema migration runners for spec 019 (v4 -> v5) and spec 022 (v5 -> v6).
+"""SQLite schema migration runners for spec 019/022/023 (v4 -> v5 -> v6 -> v7).
 
 This module hosts the Python runners that wrap the corresponding SQL files
-under ``src/tube_scout/storage/migrations/`` (``v5.sql`` and ``v6.sql``)
-with the pre-conditions, backup, and idempotency guards mandated by
-``specs/019-reuse-rust-worker/contracts/sqlite-schema.md`` §1, §3, §8 and
-``specs/022-runtime-stability-vocab-cleanup`` F13.
+under ``src/tube_scout/storage/migrations/`` (``v5.sql``, ``v6.sql``,
+``v7.sql``) with the pre-conditions, backup, and idempotency guards
+mandated by ``specs/019-reuse-rust-worker/contracts/sqlite-schema.md``
+§1, §3, §8, ``specs/022-runtime-stability-vocab-cleanup`` F13, and
+``specs/023-reuse-algorithm-trust/contracts/db_schema_v7.md``.
 
 The SQL files are the source of truth for the DDL; the runners exist
 because:
@@ -17,6 +18,10 @@ because:
   drop sequence wrapped in a transaction; the runner adds the
   idempotency stamp and the ``.v5.bak`` backup the SQL file itself
   cannot express.
+* v7: ``match_spans`` activation + ``reuse_runs.threshold_distribution_json``
+  ALTER. The runner's ``_schema_version`` SELECT gates the ALTER so a
+  re-run does not trip on a duplicate column, and writes ``.v6.bak``
+  before any DDL runs.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from pathlib import Path
 
 _V5_SQL_PATH = Path(__file__).parent / "migrations" / "v5.sql"
 _V6_SQL_PATH = Path(__file__).parent / "migrations" / "v6.sql"
+_V7_SQL_PATH = Path(__file__).parent / "migrations" / "v7.sql"
 
 # Spec 020 F-5: ``_schema_version`` (spec 011 authoritative form) replaces
 # the buggy ``schema_version`` (no-underscore) table spec 019 used to
@@ -500,6 +506,91 @@ def migrate_to_v6(db_path: Path) -> None:
             conn.execute(
                 "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
                 "VALUES ('spec-022', 'v1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+            )
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+
+
+def migrate_to_v7(db_path: Path) -> None:
+    """spec 023: activate match_spans + add reuse_runs.threshold_distribution_json.
+
+    Applies the additive DDL in ``v7.sql``: ``CREATE TABLE IF NOT EXISTS
+    match_spans`` (spec 011 권위 schema byte-identical) + ``idx_span_cmp``
+    index + ``ALTER TABLE reuse_runs ADD COLUMN
+    threshold_distribution_json TEXT``. Stamps ``_schema_version`` with
+    ``('spec-023', 'v1')`` after a successful COMMIT.
+
+    Unlike v6, there is no destructive DROP / rename-copy-drop step —
+    the SQL is pure additive. The runner therefore only needs to guard
+    the ALTER (which SQLite cannot express as ``IF NOT EXISTS``) via the
+    idempotent ``_schema_version`` SELECT below.
+
+    Boundary contract:
+
+    * Idempotent: if ``_schema_version`` already contains a
+      ``('spec-023', 'v1')`` row, the function returns immediately
+      without touching the schema or writing a backup.
+    * Tolerates a missing ``_schema_version`` table (e.g. a fresh DB
+      that never ran an earlier migration); the SQL file creates the
+      table ``IF NOT EXISTS`` before the stamp INSERT.
+    * Writes ``<db_path>.v6.bak`` (an out-of-band byte-identical copy)
+      before any DDL runs, mirroring the v6 runner's ``.v5.bak``
+      precedent so a manual rollback is always possible.
+
+    Args:
+        db_path: Filesystem path to the SQLite database to upgrade.
+
+    Raises:
+        FileNotFoundError: ``db_path`` does not exist on disk.
+        sqlite3.Error: An underlying SQLite execution failure occurred.
+    """
+    db_path = Path(db_path)
+    if not db_path.exists():
+        raise FileNotFoundError(f"Database file not found at {db_path}")
+
+    # Idempotent guard: if v7 stamp is already present, this is a no-op.
+    # A missing ``_schema_version`` table surfaces as
+    # ``OperationalError: no such table`` — that is a legitimate
+    # boundary case (fresh DB, never migrated) and must fall through to
+    # the migration body instead of crashing.
+    check_conn = sqlite3.connect(str(db_path))
+    try:
+        try:
+            row = check_conn.execute(
+                "SELECT 1 FROM _schema_version "
+                "WHERE spec='spec-023' AND version='v1'"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if row is not None:
+            return
+    finally:
+        check_conn.close()
+
+    # Out-of-band backup before any DDL (parity with the v6 runner's
+    # ``.v5.bak`` precedent). The ALTER TABLE ADD COLUMN is the only
+    # non-reversible step in v7.sql for an already-migrated DB; the
+    # backup ensures an operator can roll back manually.
+    backup_path = db_path.with_suffix(db_path.suffix + ".v6.bak")
+    shutil.copy2(db_path, backup_path)
+
+    # Apply v7.sql inside an explicit transaction (autocommit mode).
+    conn = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("BEGIN")
+        try:
+            sql_text = _V7_SQL_PATH.read_text(encoding="utf-8")
+            for stmt in _split_statements(sql_text):
+                conn.execute(stmt)
+            # Stamp the migration in the authoritative version table.
+            conn.execute(
+                "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
+                "VALUES ('spec-023', 'v1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
             )
             conn.execute("COMMIT")
         except BaseException:
