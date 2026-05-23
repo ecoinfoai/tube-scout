@@ -32,7 +32,11 @@ from tube_scout.models.reuse import AnalysisInput
 from tube_scout.services import reuse_orchestrator, reuse_report
 from tube_scout.services.reuse_lock import ConcurrentRunError
 from tube_scout.storage import reuse_db
-from tube_scout.storage.migrate import MigrationPreconditionError, migrate_to_v5
+from tube_scout.storage.migrate import (
+    MigrationPreconditionError,
+    migrate_to_v5,
+    migrate_to_v6,
+)
 
 __all__ = ["analyze", "app", "rebuild", "status"]
 
@@ -312,6 +316,10 @@ def analyze(
             f"ingest --department {department}` first, then re-run "
             "`tube-scout reuse analyze`."
         ) from None
+    try:
+        migrate_to_v6(db_path)
+    except MigrationPreconditionError:
+        pass  # comparison_results absent — v5 precondition already guarded above
 
     resolved_output_dir = (
         Path(output_dir) if output_dir is not None else _default_output_dir(department)
@@ -778,6 +786,10 @@ def _ensure_v5_or_graceful_exit(db_path: Path, department: str | None) -> bool:
             "v4 base tables, then re-run `reuse status`."
         )
         return False
+    try:
+        migrate_to_v6(db_path)
+    except MigrationPreconditionError:
+        pass  # comparison_results absent — tolerate gracefully in status path
     return True
 
 
