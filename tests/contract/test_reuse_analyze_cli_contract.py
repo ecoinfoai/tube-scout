@@ -63,7 +63,17 @@ def _make_department_dir(tmp_path: Path, alias: str = "nursing") -> Path:
     layout follows spec 020 F-4 권위 경로: SQLite at
     ``02_analyze/content/content_reuse.db``, embeddings parquet at
     ``02_analyze/reuse/embeddings.parquet``.
+
+    Spec 022 G-1 fix: the SQLite stub is bootstrapped to the v4
+    baseline (``_schema_version`` row ``(spec-013, v4, _)`` + the v4
+    required-table set) so that ``cli/reuse.py::analyze``'s idempotent
+    ``migrate_to_v5`` call from T014 finds a legitimised v4 DB and
+    advances cleanly instead of tripping ``MigrationPreconditionError``.
+    Source of truth for the FR-002 v4 stamp is unchanged — only the
+    fixture catches up with the new ingest contract.
     """
+    import sqlite3
+
     data_root = tmp_path / "data"
     dept_dir = data_root / alias
     content_dir = dept_dir / "02_analyze" / "content"
@@ -71,7 +81,63 @@ def _make_department_dir(tmp_path: Path, alias: str = "nursing") -> Path:
     content_dir.mkdir(parents=True)
     reuse_dir.mkdir(parents=True)
     # SQLite + embeddings parquet stubs (cli-commands.md §2 input checks).
-    (content_dir / "content_reuse.db").write_bytes(b"")
+    db_path = content_dir / "content_reuse.db"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        # Minimal v4 base: the seven tables ``migrate.py::_REQUIRED_V4_TABLES``
+        # checks before allowing the v5 advance. Column shapes are kept to
+        # the smallest viable surface; the contract tests stub the
+        # orchestrator with ``StubOrchestrator`` so the Rust worker never
+        # actually reads from these tables.
+        conn.executescript(
+            """
+            CREATE TABLE _schema_version (
+                spec TEXT PRIMARY KEY,
+                version TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );
+            CREATE TABLE comparison_results (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                video_a_id TEXT,
+                video_b_id TEXT
+            );
+            CREATE TABLE processing_status (
+                video_id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE audio_fingerprint (
+                video_id TEXT PRIMARY KEY,
+                fingerprint BLOB NOT NULL,
+                duration REAL NOT NULL,
+                extracted_at TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'fpcalc:1.6.0'
+            );
+            CREATE TABLE quality_results (
+                video_id TEXT PRIMARY KEY,
+                quality_score REAL
+            );
+            CREATE TABLE channel_metadata (
+                channel_id TEXT PRIMARY KEY,
+                channel_alias TEXT NOT NULL,
+                source TEXT NOT NULL,
+                ingested_at TEXT NOT NULL
+            );
+            CREATE TABLE video_metadata (
+                video_id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                source TEXT NOT NULL,
+                ingested_at TEXT NOT NULL
+            );
+            INSERT INTO _schema_version (spec, version, applied_at)
+                VALUES ('spec-013', 'v4', '2026-05-23T00:00:00+00:00');
+            PRAGMA user_version = 4;
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
     (reuse_dir / "embeddings.parquet").write_bytes(b"")
     return data_root
 
@@ -904,8 +970,51 @@ def _seed_reuse_runs(tmp_path: Path, runs: list[dict[str, object]]) -> Path:
                 applied_at TEXT NOT NULL,
                 PRIMARY KEY (spec, version)
             );
+            -- Spec 022 G-1: ``cli/reuse.py::status`` (T011) calls
+            -- ``migrate_to_v5`` on entry, which requires both the v4
+            -- spec stamp and the v4 required-table set even when the
+            -- DB is already short-circuited to v5. Stamp both specs
+            -- and add the minimal v4 base tables here so the migration
+            -- runner finds a legitimised baseline before re-discovering
+            -- the already-present ``reuse_runs`` table.
+            INSERT INTO _schema_version (spec, version, applied_at)
+                VALUES ('spec-013', 'v4', datetime('now'));
             INSERT INTO _schema_version (spec, version, applied_at)
                 VALUES ('spec-019', 'v1', datetime('now'));
+            CREATE TABLE comparison_results (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                video_a_id TEXT,
+                video_b_id TEXT
+            );
+            CREATE TABLE processing_status (
+                video_id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE audio_fingerprint (
+                video_id TEXT PRIMARY KEY,
+                fingerprint BLOB NOT NULL,
+                duration REAL NOT NULL,
+                extracted_at TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'fpcalc:1.6.0'
+            );
+            CREATE TABLE quality_results (
+                video_id TEXT PRIMARY KEY,
+                quality_score REAL
+            );
+            CREATE TABLE channel_metadata (
+                channel_id TEXT PRIMARY KEY,
+                channel_alias TEXT NOT NULL,
+                source TEXT NOT NULL,
+                ingested_at TEXT NOT NULL
+            );
+            CREATE TABLE video_metadata (
+                video_id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                source TEXT NOT NULL,
+                ingested_at TEXT NOT NULL
+            );
             CREATE TABLE reuse_runs (
                 run_id                  TEXT PRIMARY KEY,
                 department              TEXT NOT NULL,
