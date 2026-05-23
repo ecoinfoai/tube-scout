@@ -1051,6 +1051,16 @@ def migrate_to_v4(db_path: Path) -> None:
             cur = conn.cursor()
             for table, column, type_ in _V4_ALTER_COLUMNS:
                 _add_column_if_missing(cur, table, column, type_)
+            # Spec 022 FR-002 / spec 020 F-2: stamp the v4 baseline so a
+            # later migrate_to_v5 (spec 019) can tell a legitimised
+            # ingest path apart from a half-initialised DB. Without this
+            # row, fresh zero-base operators trip the precondition guard
+            # in migrate_to_v5 even though their DB is genuinely at v4.
+            conn.execute(
+                "INSERT OR IGNORE INTO _schema_version "
+                "(spec, version, applied_at) VALUES (?, ?, ?)",
+                ("spec-013", "v4", datetime.now(UTC).isoformat()),
+            )
             conn.execute("PRAGMA user_version = 4;")
     except Exception:
         raise

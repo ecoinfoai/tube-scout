@@ -32,6 +32,7 @@ from tube_scout.models.reuse import AnalysisInput
 from tube_scout.services import reuse_orchestrator, reuse_report
 from tube_scout.services.reuse_lock import ConcurrentRunError
 from tube_scout.storage import reuse_db
+from tube_scout.storage.migrate import MigrationPreconditionError, migrate_to_v5
 
 __all__ = ["analyze", "app", "rebuild", "status"]
 
@@ -295,6 +296,22 @@ def analyze(
     _validate_since(since)
 
     dept_dir, db_path, embeddings_path = _resolve_paths(data_dir, department)
+
+    # Spec 022 T014 / FR-002: bootstrap v5 schema on the fly so a fresh
+    # zero-base operator's first analyze call finds the reuse_runs table
+    # the orchestrator needs to claim a run_id against. Pre-v4 DBs hit
+    # the precondition guard inside ``migrate_to_v5`` — surface a one-
+    # line operator hint and exit 2 (analyze is *not* a read-only query
+    # so we keep the boundary-error exit code instead of the status
+    # command's exit 0).
+    try:
+        migrate_to_v5(db_path)
+    except MigrationPreconditionError:
+        raise _error(
+            f"Reuse schema is not yet at v5; run `tube-scout collect "
+            f"ingest --department {department}` first, then re-run "
+            "`tube-scout reuse analyze`."
+        ) from None
 
     resolved_output_dir = (
         Path(output_dir) if output_dir is not None else _default_output_dir(department)
@@ -667,6 +684,13 @@ def status(
             + "02_analyze/content/."
         )
 
+    # Spec 022 FR-002 + FR-003 (a): bootstrap the v5 schema on the fly so
+    # a fresh-from-ingest operator's first ``reuse status`` call lands on
+    # a populated reuse_runs table. ``migrate_to_v5`` is idempotent — a
+    # re-invocation against an already-v5 DB is a no-op.
+    if not _ensure_v5_or_graceful_exit(db_path, department):
+        return
+
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         runs = reuse_db.list_runs(
@@ -675,6 +699,23 @@ def status(
             run_id=run_id,
             limit=limit if run_id is None else 1,
         )
+    except sqlite3.OperationalError:
+        # Spec 022 FR-003 (c): legacy DB that carries a spec-019 stamp
+        # but is missing the reuse_runs table (mismatched migration
+        # state). Surface a one-line operator hint instead of crashing
+        # with a raw traceback.
+        conn.close()
+        _print_graceful(
+            f"reuse status: no reuse runs yet for "
+            f"{department!r}; run `tube-scout content embed --department "
+            f"{department}` then `tube-scout reuse analyze --department "
+            f"{department}`."
+            if department is not None
+            else "reuse status: no reuse runs yet; "
+                 "run `tube-scout content embed` then "
+                 "`tube-scout reuse analyze`."
+        )
+        return
     finally:
         conn.close()
 
@@ -682,6 +723,18 @@ def status(
         raise _error(
             f"No reuse run found with run_id={run_id!r}."
         )
+
+    # Spec 022 FR-003 (b): when the schema is at v5 but no runs exist
+    # yet (operator finished ingest + embed but hasn't run analyze
+    # itself), say so explicitly — an empty table cell otherwise reads
+    # like a silent failure.
+    if not runs and run_id is None:
+        _print_graceful(
+            f"reuse status: 0 runs for {department!r}."
+            if department is not None
+            else "reuse status: 0 runs."
+        )
+        return
 
     if format == "json":
         payload = [_run_to_dict(run) for run in runs]
@@ -692,6 +745,53 @@ def status(
         _render_status_detail(runs[0])
     else:
         _render_status_table(runs)
+
+
+def _ensure_v5_or_graceful_exit(db_path: Path, department: str | None) -> bool:
+    """Idempotently advance ``db_path`` to schema v5 or graceful-exit.
+
+    Spec 022 FR-002 / FR-003 (a). The reuse commands historically
+    assumed the operator had already run a v5-aware ingest path, but
+    fresh zero-base setups land here with only the v4 baseline. This
+    helper closes that gap: a successful upgrade returns ``True`` so
+    the caller proceeds; a ``MigrationPreconditionError`` (pre-v4 DB)
+    is converted to a one-line guidance message and ``False`` so the
+    caller can return cleanly with exit code 0.
+
+    Args:
+        db_path: SQLite path resolved from ``_find_status_db``.
+        department: Optional department alias used to personalise the
+            recovery hint.
+
+    Returns:
+        ``True`` when the DB is at (or has just reached) v5 and the
+        caller should continue; ``False`` when the caller must short-
+        circuit because the DB is still pre-v4.
+    """
+    try:
+        migrate_to_v5(db_path)
+    except MigrationPreconditionError:
+        suffix = f" --department {department}" if department is not None else ""
+        _print_graceful(
+            "reuse status: schema is not yet at v5; "
+            f"run `tube-scout collect ingest{suffix}` first to populate the "
+            "v4 base tables, then re-run `reuse status`."
+        )
+        return False
+    return True
+
+
+def _print_graceful(message: str) -> None:
+    """Print a single-line operator-facing yellow hint to stdout.
+
+    Args:
+        message: Message body without Rich markup. The helper wraps the
+            text with ``[yellow]…[/yellow]`` so it stands out from the
+            normal table output but stays grep-friendly.
+    """
+    from rich.console import Console  # noqa: PLC0415 — lazy by design
+
+    Console().print(f"[yellow]{message}[/yellow]")
 
 
 if __name__ == "__main__":  # pragma: no cover — module-level dispatcher

@@ -120,7 +120,12 @@ def stub_embed_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
         return Path("/tmp/embed-venv-fixture")
 
     def _fake_invoke_wrapper(
-        *, venv_path: Path, module: str, stdin_json: str, timeout: float
+        *,
+        venv_path: Path,
+        module: str,
+        stdin_json: str,
+        timeout: float,
+        env: dict[str, str] | None = None,
     ) -> dict[str, int]:
         payload = json.loads(stdin_json)
         return reuse_embed.build_embeddings(

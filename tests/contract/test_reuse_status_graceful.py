@@ -125,7 +125,7 @@ def test_status_graceful_on_zero_runs(tmp_path: Path) -> None:
     # Stamp spec-013 ourselves so migrate_to_v5 will advance the DB.
     conn = sqlite3.connect(str(db_path))
     conn.execute(
-        "INSERT INTO _schema_version (spec, version, applied_at) "
+        "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
         "VALUES ('spec-013', 'v4', '2026-05-23T00:00:00Z')"
     )
     conn.commit()
@@ -167,7 +167,7 @@ def test_status_graceful_on_missing_reuse_runs_table(tmp_path: Path) -> None:
     # short-circuit), but leave reuse_runs intentionally absent.
     conn = sqlite3.connect(str(db_path))
     conn.execute(
-        "INSERT INTO _schema_version (spec, version, applied_at) "
+        "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
         "VALUES ('spec-013', 'v4', '2026-05-23T00:00:00Z')"
     )
     conn.execute(
@@ -204,7 +204,7 @@ def test_status_renders_runs_when_present(tmp_path: Path) -> None:
     migrate_to_v4(db_path)
     conn = sqlite3.connect(str(db_path))
     conn.execute(
-        "INSERT INTO _schema_version (spec, version, applied_at) "
+        "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
         "VALUES ('spec-013', 'v4', '2026-05-23T00:00:00Z')"
     )
     conn.commit()
