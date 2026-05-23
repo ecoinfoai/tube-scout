@@ -1,6 +1,6 @@
 # tube-scout Development Guidelines
 
-Auto-generated from all feature plans. Last updated: 2026-05-22
+Auto-generated from all feature plans. Last updated: 2026-05-23
 
 ## Active Technologies
 - Python 3.11 + typer, rich, google-api-python-client, google-auth-oauthlib, youtube-transcript-api, pandas, polars, plotly, jinja2, pydantic v2, nbformat, anthropic (new), openai (new), statsmodels (new — ARIMA), prophet (new), transformers + torch (new — KoBERT/KoELECTRA) (002-v2-analytics-expansion)
@@ -34,6 +34,8 @@ Auto-generated from all feature plans. Last updated: 2026-05-22
 - SQLite v5(spec 019 도입, `_schema_version` 권위 채택으로 v5.sql 의 마이그레이션 layer 만 조정 — 스키마 자체 구조는 무변경). JSON atomic write (`departments.json` 권위, `channels.json` 한 release 호환). Parquet (spec 011 임베딩, 권위 위치 baseline `data/<dept>/02_analyze/reuse/embeddings.parquet` 보존). (020-cross-spec-integration-closure)
 - Python 3.11.x (CLAUDE.md `requires-python = ">=3.11,<3.12"` 명시 pin, spec 020 `c044711` 에서 도입). bash for `tests/shell/` regression scripts. + typer (CLI framework, multi-name `Option` 또는 hidden deprecated option + callback 패턴 사용). rich (이미 보유). pydantic v2 (registry 모델, 변경 없음). 신규 PyPI 의존성 0 건. (021-cli-vocabulary-consistency)
 - 본 spec 은 storage 무변경. registry (`departments.json`/`channels.json`), DB (`content_reuse.db`), Parquet (`embeddings.parquet`), JSON (`videos_meta.json`/`channel_meta.json`) 모두 *그대로 보존*. spec 022 의 후속 작업. (021-cli-vocabulary-consistency)
+- Python 3.11.x (CLAUDE.md `requires-python = + typer (CLI framework), rich (terminal UI), (022-runtime-stability-vocab-cleanup)
+- SQLite v1 (spec 020 F-2 unified 권위) + 격리 venv Parquet (022-runtime-stability-vocab-cleanup)
 
 - Python 3.11 + typer, rich, google-api-python-client, google-auth-oauthlib, youtube-transcript-api, pandas, polars, plotly, jinja2, statsmodels/prophet (001-lecture-video-analytics)
 
@@ -76,9 +78,9 @@ cd src [ONLY COMMANDS FOR ACTIVE TECHNOLOGIES][ONLY COMMANDS FOR ACTIVE TECHNOLO
 Python 3.11: Follow standard conventions
 
 ## Recent Changes
+- 022-runtime-stability-vocab-cleanup: Added Python 3.11.x (CLAUDE.md `requires-python = + typer (CLI framework), rich (terminal UI),
 - **0.6.2** (2026-05-23, spec 021 closure — CLI 어휘 일관성 wave): 학과 alias 를 받는 모든 CLI 명령의 `--channel` → `--department` rename + 0.6.2 한 release 동안 `--channel` deprecation alias 보존 (`(deprecated, removed in 0.7.0)` 마커 + stderr 한 줄 warning, `TUBE_SCOUT_NO_DEPRECATION_WARN=1` / `--quiet` suppress). `--channel-id` (YouTube channel ID) disambiguation — 5 surface (CLI help / env var help / OAuth 에러 / `tube-scout doctor` / quickstart + README) 에 단일 영문 표준 문구 `"YouTube channel ID (not a department alias)"` 를 byte-identical 로 적용 (FR-006/FR-007). FR-008 자동 정합 게이트 `tests/contract/test_cli_help_surface_consistency.py` 신설 — `scripts/*.sh` + `specs/*/quickstart.md` 안의 실행 가능 명령 라인 ↔ production `--help` 표면 정합을 머지 시점에 영구 차단, `<!-- speckit:deprecated-example -->` 마커로 옛 예시 보호. `docs/migration-channel-to-department.md` 1 페이지 산출 (옛↔새 명령 대응표 + 0.7.0 제거 일정 + 외부 자동화 점검 체크리스트). **신규 PyPI 0 건** — 기존 typer / rich / pydantic v2 surface 안에서 완결. *Out of Scope (spec 022 후보)*: DB 컬럼 `channel_id` rename, 환경변수 `TUBE_SCOUT_CHANNEL_ID_<ALIAS>` 변수명 rename, `channels.json` legacy registry 정식 제거, `--channel` deprecation alias 의 0.7.0 정식 제거.
 - **0.6.1** (2026-05-22, post-closure GPU 활용 개선): spec 020 closure 직후 실측 단계에서 발견된 5 항목 추가 fix. (a) doctor 의 옛 in-process ML probe (`_check_faster_whisper`, `_check_torch_cuda`) 제거 — 그 권유 메시지가 invariant §5 와 정면 충돌. (b) doctor 표면에 **ASR venv GPU / Embed venv GPU 기능 검사 행** 복원 — 격리 venv 안에서 subprocess 로 `torch.cuda.is_available()` + `ctranslate2.get_cuda_device_count()` 검사. (c) `pyproject.toml requires-python` 상한 명시 (`>=3.11,<3.12`) — uv 가 managed 3.14 venv 만드는 회귀 차단. (d) ASR wrapper `--input` argv optional 화 — `invoke_wrapper` 가 argv 전달 surface 가 없어 production 호출 시 100% fail 했던 버그 close. (e) `cli/collect.py` 의 dual-registry mismatch check 제거 — spec 020 F-1 단일 권위와 정합 + 옛 web.models.Department 옛 schema 의 Pydantic validation warning 제거. 후속: `unified_ingest` 의 piped-friendly per-video progress line (Rich Progress 가 `tee` 환경에서 비활성화되는 UX 문제 해소). 측정 신호: 10-video nursing 데이터셋에서 ASR + chromaprint 통합 16:30 / 15.34× realtime (RTX 3060 Laptop, int8_float16) — SC-006 PROVISIONALLY PASS (정식 Δ 측정은 T062 의 운영자 손).
-- 020-cross-spec-integration-closure (2026-05-21, closure): 5 zero-base cross-spec 결함(F-1~F-5) 정식 fix. F-1 `departments.json` 권위 + `channels.json` 1-release 호환 + legacy migration helper. F-2 `_schema_version` 권위 채택(SQLite v5). F-3 ASR/embed 격리 venv (`~/.cache/tube-scout/venvs/{asr,embed}` 서브프로세스 래퍼) + `tube-scout doctor` 의 main-venv leak probe. F-4 OAuth scope 사전 합집합 + isatty headless 가드. F-5 integration-gate.sh 0-byte 재현 + `bypass_count == 0` 게이트. Phase 1-8 code-complete (HEAD `e5ea538`), Phase 9 docs + closure board 커밋. **신규 invariant §5 main-venv ML leak** 추가 (아래 *Consistency Invariants* 참조). 신규 PyPI 0 건; venv 분리는 `uv sync --extra asr` / `--extra embed` 를 **별도 cache venv 2 개**에 적용하는 운영 패턴.
 
 
 <!-- MANUAL ADDITIONS START -->
