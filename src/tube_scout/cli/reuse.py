@@ -35,7 +35,7 @@ from tube_scout.services.reuse_orchestrator_meta import (
     DEFAULT_MIN_DURATION_SEC,
     _BasicConfig,
     apply_dynamic_label,
-    filter_short_duration_pairs,  # noqa: F401 — re-exported for orchestrator wire-in
+    filter_short_duration_pairs,
     finalize_run_meta,
 )
 from tube_scout.storage import reuse_db
@@ -181,6 +181,7 @@ def _apply_spec023_meta(
     high_cutoff: float,
     medium_cutoff: float,
     min_duration_sec: int,
+    pairs_skipped: int = 0,
 ) -> None:
     """Apply spec 023 finalisation: distribution meta + dynamic labels.
 
@@ -199,6 +200,11 @@ def _apply_spec023_meta(
         medium_cutoff: Spec 023 R-4 hard floor for the Medium label.
         min_duration_sec: Operator-supplied minimum-duration filter
             value (carried into the persisted meta payload).
+        pairs_skipped: Count of pairs the R-5 pre-tier1 filter dropped
+            (computed by :func:`_apply_min_duration_filter`). Surfaced
+            in ``threshold_distribution_json.pairs_skipped_short_duration``
+            so the operator can audit how many pairs the worker never
+            evaluated.
     """
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
@@ -220,11 +226,129 @@ def _apply_spec023_meta(
         db_path=db_path,
         run_id=run_id,
         evidence_scores=scores,
-        pairs_skipped=0,
+        pairs_skipped=pairs_skipped,
         config=config,
     )
     if scores:
         apply_dynamic_label(db_path=db_path, run_id=run_id, meta=meta)
+
+
+def _apply_min_duration_filter(
+    *,
+    db_path: Path,
+    embeddings_path: Path,
+    min_duration_sec: int,
+) -> tuple[int, Path]:
+    """Spec 023 R-5: drop short-duration videos from the embedding pool.
+
+    Reads ``video_metadata.duration_seconds``, enumerates the full nC2
+    pair set over the parquet pool, and hands the pair list to
+    :func:`filter_short_duration_pairs` for the authoritative skip
+    count. If at least one pair would be skipped, materialises a
+    *filtered* sidecar parquet next to the original (omitting any video
+    whose duration is known to be below ``min_duration_sec``) and
+    returns that path so the orchestrator hands it to the Rust worker
+    instead of the original.
+
+    The "drop the short videos" semantic is consistent with the helper's
+    accounting for the common operator dataset where ``video_metadata``
+    carries ``duration_seconds`` for every collected video. Videos
+    without a known duration pass through unchanged — both in the
+    helper's per-pair logic and in the sidecar parquet — so the spec
+    023 "no duration metadata" warning path remains observable.
+
+    Args:
+        db_path: SQLite v4/v5/v6/v7 database path. Only
+            ``video_metadata.duration_seconds`` is queried in read-only
+            mode.
+        embeddings_path: spec 011 / 023 embeddings parquet handed to
+            the Rust worker. Must already exist on disk; the boundary
+            check ran in :func:`_resolve_paths`.
+        min_duration_sec: R-5 hard floor in seconds. ``0`` disables
+            the filter entirely.
+
+    Returns:
+        Tuple ``(pairs_skipped, effective_embeddings_path)``. If no
+        pairs would be skipped, returns ``(0, embeddings_path)``
+        unchanged. Otherwise returns the absolute path to the freshly-
+        written sidecar parquet.
+
+    Raises:
+        sqlite3.Error: Surfaced when ``video_metadata.duration_seconds``
+            is absent (e.g. a fixture that pre-dates spec 013's
+            ``video_metadata`` column set). The caller is expected to
+            translate this to a degraded "filter unavailable" warning
+            rather than abort the analyze.
+    """
+    # Lazy import: polars is heavy and only the analyze path needs it.
+    import polars as pl  # noqa: PLC0415
+
+    from tube_scout.storage import parquet_store  # noqa: PLC0415
+
+    if min_duration_sec <= 0:
+        return (0, embeddings_path)
+
+    df = parquet_store.read_parquet(embeddings_path)
+    if df is None or "video_id" not in df.columns:
+        return (0, embeddings_path)
+    pool_video_ids: list[str] = df["video_id"].to_list()
+    if not pool_video_ids:
+        return (0, embeddings_path)
+    pool_set = set(pool_video_ids)
+
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT video_id, duration_seconds FROM video_metadata "
+            "WHERE duration_seconds IS NOT NULL"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    video_meta: dict[str, float] = {
+        vid: float(dur) for vid, dur in rows if vid in pool_set
+    }
+    if not video_meta:
+        return (0, embeddings_path)
+
+    # Enumerate the full nC2 pair set (canonical sort order so the
+    # generated pair list is deterministic across runs). For incremental
+    # mode the worker uses a subset of these pairs, so this count is the
+    # *upper bound* on pairs touching a short-duration video — which is
+    # the worst-case operator audit signal we want to surface anyway.
+    sorted_ids = sorted(pool_set)
+
+    class _Pair:
+        __slots__ = ("a", "b")
+
+        def __init__(self, a: str, b: str) -> None:
+            self.a = a
+            self.b = b
+
+    all_pairs: list[_Pair] = [
+        _Pair(a, b)
+        for i, a in enumerate(sorted_ids)
+        for b in sorted_ids[i + 1:]
+    ]
+
+    _kept_pairs, skipped = filter_short_duration_pairs(
+        all_pairs, video_meta, min_duration_sec
+    )
+
+    if skipped == 0:
+        return (0, embeddings_path)
+
+    # Identify the videos that must be excluded from the worker's view:
+    # any video whose KNOWN duration is below the floor. (Videos without
+    # duration metadata stay in — the helper's pass-through rule.)
+    short_ids = {
+        vid for vid, dur in video_meta.items() if dur < float(min_duration_sec)
+    }
+    filtered_df = df.filter(~pl.col("video_id").is_in(list(short_ids)))
+
+    sidecar_path = embeddings_path.with_name("embeddings.filtered.parquet")
+    parquet_store.write_parquet(sidecar_path, filtered_df)
+    return (skipped, sidecar_path)
 
 
 def _validate_output_dir(output_dir: Path) -> None:
@@ -450,13 +574,38 @@ def analyze(
     except ValidationError as exc:
         raise _error(f"Invalid analyze input: {exc}") from None
 
+    # ── Spec 023 R-5: pre-tier1 minimum-duration filter ──────────────
+    # Drop short-duration videos from the embedding pool BEFORE the
+    # worker enumerates pairs, so tier1 / tier2 never see them. The
+    # exact skip count is computed via :func:`filter_short_duration_pairs`
+    # and flows through to ``threshold_distribution_json`` below.
+    pairs_skipped_count: int = 0
+    effective_embeddings_path: Path = embeddings_path
+    try:
+        pairs_skipped_count, effective_embeddings_path = (
+            _apply_min_duration_filter(
+                db_path=db_path,
+                embeddings_path=embeddings_path,
+                min_duration_sec=min_duration_sec,
+            )
+        )
+    except sqlite3.Error as exc:
+        # Production DB missing ``duration_seconds`` (e.g. pre-spec-013
+        # fixture). Degrade gracefully — the filter is a defense-in-
+        # depth control, not a precondition for the analyze itself.
+        typer.echo(
+            f"Spec 023 R-5 filter unavailable ({exc}); proceeding without "
+            "minimum-duration filtering.",
+            err=True,
+        )
+
     # ── Dispatch to orchestrator (which owns the Rust subprocess) ────
     effective_threads = threads if threads is not None else os.cpu_count()
     try:
         outcome = reuse_orchestrator.run_analyze(
             analysis_input,
             db_path=db_path,
-            embeddings_path=embeddings_path,
+            embeddings_path=effective_embeddings_path,
             project_dir=dept_dir,
             repo_root=_resolve_repo_root(),
             threads=effective_threads,
@@ -485,8 +634,13 @@ def analyze(
     # threshold confidence labels; here we read the evidence scores
     # back, compute the run-scope distribution, persist the
     # threshold_distribution_json column, and override the labels
-    # with the dynamic percentile decision (idempotent).
-    if outcome.status == "success" and outcome.pairs_total > 0:
+    # with the dynamic percentile decision (idempotent). We also fire
+    # the helper when ``pairs_skipped_count > 0`` so the R-5 audit
+    # signal survives even when every kept pair was rejected by the
+    # cosine + fingerprint thresholds (``pairs_total == 0``).
+    if outcome.status == "success" and (
+        outcome.pairs_total > 0 or pairs_skipped_count > 0
+    ):
         try:
             _apply_spec023_meta(
                 db_path=db_path,
@@ -494,6 +648,7 @@ def analyze(
                 high_cutoff=high_cutoff,
                 medium_cutoff=medium_cutoff,
                 min_duration_sec=min_duration_sec,
+                pairs_skipped=pairs_skipped_count,
             )
         except sqlite3.Error as exc:
             # Schema mismatch or DB lock; surface but do not fail the
