@@ -35,6 +35,7 @@ Schema notes:
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -88,14 +89,17 @@ def build_dept_mini(root: Path) -> Path:
     data_root = root / "data"
     content_dir = data_root / DEPT_ALIAS / "02_analyze" / "content"
     reuse_dir = data_root / DEPT_ALIAS / "02_analyze" / "reuse"
+    transcripts_dir = data_root / DEPT_ALIAS / "02_analyze" / "transcripts"
     content_dir.mkdir(parents=True, exist_ok=True)
     reuse_dir.mkdir(parents=True, exist_ok=True)
+    transcripts_dir.mkdir(parents=True, exist_ok=True)
 
     db_path = content_dir / "content_reuse.db"
     parquet_path = reuse_dir / "embeddings.parquet"
 
     _seed_v4_then_migrate(db_path)
     _write_embeddings_parquet(parquet_path)
+    _write_duplicate_pair_captions(transcripts_dir)
 
     return data_root
 
@@ -206,6 +210,38 @@ def _write_embeddings_parquet(path: Path) -> None:
         },
     )
     df.write_parquet(path)
+
+
+def _write_duplicate_pair_captions(transcripts_dir: Path) -> None:
+    """Materialise identical caption JSONs for ``vid_2`` and ``vid_4``.
+
+    The Rust worker loads ``02_analyze/transcripts/<video_id>.json`` via
+    ``main.rs::load_captions_for_pool``. Spec 023 R-3 / FR-A-3's blend AND
+    policy demands BOTH a non-empty subtitle signal AND a non-empty
+    fingerprint signal before evidence_score can exceed 0 — without
+    captions seeded, the duplicate pair lands at score=0.0 even though
+    cosine=1.0 and hamming=0. Seeding identical captions here pushes the
+    subtitle score to 1.0 (segment Jaccard ≥ 0.6 over identical text +
+    contiguous spans), so the blended evidence_score reaches 1.0 and the
+    pair is labeled ``confidence='high'``.
+
+    Caption shape mirrors ``rust/crates/tube-scout-reuse/src/tier2.rs``
+    ``CaptionSegment`` (``start_sec``, ``end_sec``, ``text``).
+    """
+    a, b = DUPLICATE_PAIR
+    segments = [
+        {"start_sec": 0.0, "end_sec": 5.0,
+         "text": "machine learning is a field of study"},
+        {"start_sec": 5.0, "end_sec": 10.0,
+         "text": "neural networks learn from labeled training data"},
+        {"start_sec": 10.0, "end_sec": 15.0,
+         "text": "gradient descent minimises the loss function"},
+        {"start_sec": 15.0, "end_sec": 20.0,
+         "text": "regularisation helps avoid overfitting the model"},
+    ]
+    payload = json.dumps(segments)
+    (transcripts_dir / f"{a}.json").write_text(payload, encoding="utf-8")
+    (transcripts_dir / f"{b}.json").write_text(payload, encoding="utf-8")
 
 
 def _embedding_for(video_id: str) -> list[float]:
