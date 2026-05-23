@@ -780,7 +780,10 @@ def _check_content_reuse_v7_stamp() -> _CheckResult:
         return _CheckResult(
             label,
             _WARN,
-            "no content_reuse.db found under data/ — run `tube-scout collect ingest` first",
+            (
+                "no content_reuse.db found under data/ — "
+                "run `tube-scout collect ingest` first"
+            ),
         )
 
     missing: list[str] = []
@@ -878,8 +881,9 @@ def _check_embeddings_chunked_schema() -> _CheckResult:
             label,
             _FAIL,
             (
-                f"{len(legacy)}/{len(parquets)} department(s) on legacy flat schema "
-                f"({', '.join(legacy[:3])}) — run `tube-scout content embed --department <alias>`"
+                f"{len(legacy)}/{len(parquets)} department(s) on legacy flat "
+                f"schema ({', '.join(legacy[:3])}) — run "
+                "`tube-scout content embed --department <alias>`"
             ),
         )
     return _CheckResult(
