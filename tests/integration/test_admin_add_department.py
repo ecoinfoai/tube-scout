@@ -46,6 +46,8 @@ def test_add_department_writes_departments_json(cli_env: Path) -> None:
             "physiology",
             "--display",
             "물리치료과",
+            "--channel-id",
+            "UCabcdefghijklmnopqrstuv",
             "--channel-id-env",
             "TUBE_SCOUT_CHANNEL_ID_PHYS",
             "--client-secret-env",
@@ -71,6 +73,8 @@ def test_add_department_rejects_duplicate_alias(cli_env: Path) -> None:
         "physiology",
         "--display",
         "물리치료과",
+        "--channel-id",
+        "UCabcdefghijklmnopqrstuv",
         "--channel-id-env",
         "TUBE_SCOUT_CHANNEL_ID_PHYS",
         "--client-secret-env",
@@ -82,8 +86,15 @@ def test_add_department_rejects_duplicate_alias(cli_env: Path) -> None:
     first = _runner_invoke(args)
     assert first.exit_code == 0, first.output
     second = _runner_invoke(args)
-    assert second.exit_code == 1
-    assert "이미" in second.output or "중복" in second.output
+    # Spec 020 F-1: duplicate-alias rejection exits 2 (was 1 in the
+    # spec 016 stub) and the message is now English (DuplicateAliasError
+    # formatted by admin.py).
+    assert second.exit_code == 2
+    assert (
+        "이미" in second.output
+        or "중복" in second.output
+        or "already registered" in second.output
+    )
 
 
 def test_add_department_validates_alias_pattern(cli_env: Path) -> None:
@@ -95,6 +106,8 @@ def test_add_department_validates_alias_pattern(cli_env: Path) -> None:
             "INVALID-CAPITAL",  # uppercase rejected by regex
             "--display",
             "테스트",
+            "--channel-id",
+            "UCabcdefghijklmnopqrstuv",
             "--channel-id-env",
             "TUBE_SCOUT_CHANNEL_ID_PHYS",
             "--client-secret-env",
@@ -104,12 +117,23 @@ def test_add_department_validates_alias_pattern(cli_env: Path) -> None:
             "--no-oauth-consent",
         ]
     )
-    assert result.exit_code == 1
+    # Spec 020 F-1: Pydantic alias-pattern validation failures exit 2
+    # (was exit 1 in the spec 016 stub).
+    assert result.exit_code == 2
 
 
 def test_add_department_fails_when_env_missing(
     cli_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Spec 020 F-1: missing required --channel-id surfaces a clear error.
+
+    The legacy intent (env-var-not-resolvable fails) was rewritten by
+    spec 020 — env-var resolution happens at *use* time, not at
+    registration. The registration-time required-options gate now
+    catches the missing identifier instead. Test intent ("operator-
+    visible failure when the channel identifier cannot be supplied")
+    is preserved.
+    """
     monkeypatch.delenv("TUBE_SCOUT_CHANNEL_ID_PHYS", raising=False)
     result = _runner_invoke(
         [
@@ -119,6 +143,8 @@ def test_add_department_fails_when_env_missing(
             "physiology",
             "--display",
             "물리치료과",
+            # No --channel-id and no --from-takeout — spec 020 contract
+            # requires one of them.
             "--channel-id-env",
             "TUBE_SCOUT_CHANNEL_ID_PHYS",
             "--client-secret-env",
@@ -128,8 +154,8 @@ def test_add_department_fails_when_env_missing(
             "--no-oauth-consent",
         ]
     )
-    assert result.exit_code == 1
-    assert "환경변수" in result.output
+    assert result.exit_code == 2
+    assert "--channel-id" in result.output or "필수" in result.output
 
 
 def test_add_department_records_operator_action(cli_env: Path) -> None:
@@ -143,6 +169,8 @@ def test_add_department_records_operator_action(cli_env: Path) -> None:
             "physiology",
             "--display",
             "물리치료과",
+            "--channel-id",
+            "UCabcdefghijklmnopqrstuv",
             "--channel-id-env",
             "TUBE_SCOUT_CHANNEL_ID_PHYS",
             "--client-secret-env",
@@ -180,6 +208,8 @@ def test_add_department_no_oauth_consent_flag_skips_browser(
             "physiology",
             "--display",
             "물리치료과",
+            "--channel-id",
+            "UCabcdefghijklmnopqrstuv",
             "--channel-id-env",
             "TUBE_SCOUT_CHANNEL_ID_PHYS",
             "--client-secret-env",

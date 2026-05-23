@@ -95,19 +95,25 @@ class TestAdminFlowEndToEnd:
     """End-to-end test for the multi-channel admin workflow."""
 
     def test_auth_registry_roundtrip(self, tokens_dir: Path) -> None:
-        """Test that channel registration persists correctly."""
+        """Test that channel registration persists correctly.
+
+        Spec 020 F-1 alias pattern: ^[a-z][a-z0-9\\-]{0,30}[a-z0-9]$ —
+        Korean aliases (e.g. '간호학과') are rejected by the unified
+        DepartmentEntry validator. Use the ASCII slug ``nursing`` while
+        preserving the round-trip persistence intent.
+        """
         reg = ChannelRegistration(
-            alias="간호학과",
+            alias="nursing",
             channel_id="UCxxxxxxxxxxxxxxxxxxxxxx",
             channel_name="부산보건대 간호학과",
             registered_at="2026-04-04T12:00:00",
             last_used_at="2026-04-04T12:00:00",
-            token_path=str(tokens_dir / "간호학과.json"),
+            token_path=str(tokens_dir / "nursing.json"),
         )
-        save_registry(tokens_dir, {"간호학과": reg})
+        save_registry(tokens_dir, {"nursing": reg})
         loaded = load_registry(tokens_dir)
-        assert "간호학과" in loaded
-        assert loaded["간호학과"].channel_id == "UCxxxxxxxxxxxxxxxxxxxxxx"
+        assert "nursing" in loaded
+        assert loaded["nursing"].channel_id == "UCxxxxxxxxxxxxxxxxxxxxxx"
 
     def test_output_creation_and_data_storage(
         self,
