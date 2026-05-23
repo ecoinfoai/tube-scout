@@ -93,11 +93,22 @@ def test_ensure_asr_venv_force_resync(
     venv.mkdir()
     monkeypatch.setattr(isolated_venv, "ASR_VENV_PATH", venv)
 
-    with patch("subprocess.run", return_value=_make_completed(returncode=0)) as mocked_run:
+    # Spec 022 T015/T016: the atomic-swap install lays the new venv
+    # down at ``<path>.new`` first, then renames into place. The unit
+    # test stub for ``_run_uv_sync`` has to mirror that filesystem
+    # effect because ``os.rename`` requires the source to exist.
+    def _fake_install(venv_path: Path, _extra: str) -> None:
+        venv_path.mkdir(parents=True, exist_ok=True)
+        (venv_path / "pyvenv.cfg").write_text("# fake\n", encoding="utf-8")
+
+    monkeypatch.setattr(isolated_venv, "_run_uv_sync", _fake_install)
+    with patch("subprocess.run", return_value=_make_completed(returncode=0)):
         result = isolated_venv.ensure_asr_venv(force_resync=True)
 
     assert result == venv
-    assert mocked_run.call_count == 1
+    assert (venv / "pyvenv.cfg").exists(), (
+        "force_resync must leave the new venv at the canonical path"
+    )
 
 
 def test_ensure_asr_venv_raises_on_uv_failure(

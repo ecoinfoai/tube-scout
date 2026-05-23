@@ -21,9 +21,13 @@ underlying message.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
+import shutil
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -78,11 +82,90 @@ def _run_uv_sync(venv_path: Path, extra: str) -> None:
         )
 
 
+@contextlib.contextmanager
+def _venv_lock(name: str) -> Iterator[None]:
+    """Acquire an exclusive lock on ``~/.cache/tube-scout/venvs/.lock-{name}``.
+
+    Spec 022 FR-004. Two parallel ``ensure_*_venv`` callers must not
+    race on the same swap target. The lock is held for the duration of
+    the install + rename window; the file itself stays on disk between
+    runs because removing it would race with a concurrent acquirer.
+
+    Args:
+        name: Logical venv name — ``"asr"`` or ``"embed"``. Used as the
+            lock filename suffix so the two venvs do not block each
+            other.
+
+    Yields:
+        ``None``. Use as a ``with`` statement around the install +
+        atomic swap window.
+    """
+    cache_root = ASR_VENV_PATH.parent
+    cache_root.mkdir(parents=True, exist_ok=True)
+    lock_path = cache_root / f".lock-{name}"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _atomic_resync(venv_path: Path, extra: str) -> None:
+    """Run ``uv sync`` into a tmp dir and atomically swap it into place.
+
+    Spec 022 FR-004 / T016. The previous venv is preserved at
+    ``<venv_path>.prev`` so an operator can roll back manually after a
+    failed sentence-transformers / faster-whisper upgrade; the in-flight
+    install lives at ``<venv_path>.new`` and is removed on any failure
+    so the canonical ``<venv_path>`` survives untouched.
+
+    Args:
+        venv_path: Target venv path (e.g. :data:`EMBED_VENV_PATH`).
+        extra: Optional-dependency extra name passed to ``uv sync``.
+
+    Raises:
+        RuntimeError: ``uv sync`` failed; the original venv at
+            ``<venv_path>`` is untouched and ``<venv_path>.new`` is
+            cleaned up before re-raising.
+    """
+    new_path = venv_path.with_suffix(venv_path.suffix + ".new")
+    prev_path = venv_path.with_suffix(".prev")
+    # Clear any leftover from a prior failed attempt.
+    if new_path.exists():
+        shutil.rmtree(new_path)
+
+    try:
+        _run_uv_sync(new_path, extra)
+    except Exception:
+        # The new install never reached a usable state; drop the partial
+        # tree and let the caller see the original ``<venv_path>`` as
+        # the authoritative venv (rollback contract).
+        if new_path.exists():
+            shutil.rmtree(new_path)
+        raise
+
+    # Swap window — both renames are file-system metadata ops on POSIX
+    # so the only failure mode is missing parent / cross-device. The
+    # parent is the same cache dir for both names, so this is safe.
+    if prev_path.exists():
+        shutil.rmtree(prev_path)
+    if venv_path.exists():
+        os.rename(venv_path, prev_path)
+    os.rename(new_path, venv_path)
+
+
 def ensure_asr_venv(*, force_resync: bool = False) -> Path:
     """Ensure the ASR isolated venv exists at :data:`ASR_VENV_PATH`.
 
     Idempotent — no-op when the directory exists and ``force_resync``
-    is False.
+    is False. When ``force_resync`` is True the swap is atomic: a fresh
+    venv is built at ``<path>.new``, the existing ``<path>`` is moved to
+    ``<path>.prev`` so the operator can roll back manually, and the
+    fresh venv takes its place (spec 022 FR-004).
 
     Args:
         force_resync: Force a fresh ``uv sync`` even when the venv
@@ -93,22 +176,32 @@ def ensure_asr_venv(*, force_resync: bool = False) -> Path:
         Absolute path to the venv directory.
 
     Raises:
-        RuntimeError: uv invocation failed; stderr forwarded.
+        RuntimeError: uv invocation failed; stderr forwarded. The
+            original ``<path>`` survives untouched.
     """
     if ASR_VENV_PATH.exists() and not force_resync:
         return ASR_VENV_PATH
-    _run_uv_sync(ASR_VENV_PATH, "asr")
+    with _venv_lock("asr"):
+        if ASR_VENV_PATH.exists() and force_resync:
+            _atomic_resync(ASR_VENV_PATH, "asr")
+        else:
+            _run_uv_sync(ASR_VENV_PATH, "asr")
     return ASR_VENV_PATH
 
 
 def ensure_embed_venv(*, force_resync: bool = False) -> Path:
     """Ensure the caption-embedding isolated venv exists.
 
-    Mirror of :func:`ensure_asr_venv` for the ``[embed]`` extra.
+    Mirror of :func:`ensure_asr_venv` for the ``[embed]`` extra; the
+    atomic-swap + ``<path>.prev`` rollback contract is identical.
     """
     if EMBED_VENV_PATH.exists() and not force_resync:
         return EMBED_VENV_PATH
-    _run_uv_sync(EMBED_VENV_PATH, "embed")
+    with _venv_lock("embed"):
+        if EMBED_VENV_PATH.exists() and force_resync:
+            _atomic_resync(EMBED_VENV_PATH, "embed")
+        else:
+            _run_uv_sync(EMBED_VENV_PATH, "embed")
     return EMBED_VENV_PATH
 
 
