@@ -20,9 +20,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from unittest.mock import patch
 
-import pytest
 from typer.testing import CliRunner
 
 from tube_scout.cli.reuse import app as reuse_app

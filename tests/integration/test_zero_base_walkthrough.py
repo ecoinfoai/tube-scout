@@ -21,7 +21,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-import typer
 from typer.testing import CliRunner
 
 from tube_scout.cli.content import content_app

@@ -16,7 +16,6 @@ and must fail until the env override is applied.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -25,7 +24,6 @@ import pytest
 from typer.testing import CliRunner
 
 from tube_scout.cli.content import content_app
-
 
 runner = CliRunner()
 

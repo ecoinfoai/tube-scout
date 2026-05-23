@@ -27,7 +27,6 @@ from pathlib import Path
 
 import pytest
 
-
 # ---------------------------------------------------------------------------
 # Test helper — fake subprocess wrapping a single .run callable.
 # Mirrors `_FakeSubprocess` in test_doctor_runtime_consistency.py so the
