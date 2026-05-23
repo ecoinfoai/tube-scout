@@ -13,7 +13,12 @@
 //! 2. **Fingerprint alignment** — sliding-window hamming distance over
 //!    the chromaprint blob; the shorter slice slides byte-by-byte across
 //!    the longer one and the minimum hamming wins. The score is
-//!    `1.0 - min_hamming / (8 * max(len_a, len_b))`.
+//!    `1.0 - min_hamming / (8 * min(len_a, len_b))`. The denominator is
+//!    `min_len`, not `max_len`, because the mathematical maximum of the
+//!    sliding-window hamming is `8 * min_len` (every bit of the shorter
+//!    slice can differ from its overlap). Using `max_len` would inflate
+//!    short-vs-long pairs into the High band even when the two
+//!    fingerprints share no signal (spec 023 §R-2 / spec 022 Evidence 1).
 //!
 //! The blended evidence score uses an **equal-weight 50/50 mix** of the
 //! two signals when both are present, falls back to whichever signal IS
@@ -309,18 +314,21 @@ fn sliding_hamming(a: &[u8], b: &[u8]) -> u64 {
 
 /// Fingerprint alignment score in `[0.0, 1.0]`.
 ///
-/// Defined as `1.0 - sliding_hamming / (8 * max(len_a, len_b))`. The
-/// denominator is the theoretical maximum hamming over the longer
-/// slice (every bit different in every byte). Identical fingerprints
-/// yield 1.0; maximally different fingerprints of equal length yield
-/// ~0.0.
+/// Defined as `1.0 - sliding_hamming / (8 * min(len_a, len_b))`. The
+/// denominator is the theoretical maximum sliding-window hamming over
+/// the *shorter* slice (every bit of the shorter slice differs from
+/// its overlap). Identical fingerprints yield 1.0; maximally different
+/// fingerprints yield 0.0 regardless of length disparity. Spec 023
+/// §R-2 / FR-A-1: `min_len` is required for length-invariant scoring
+/// — the prior `max_len` formulation inflated short-vs-long pairs
+/// into the High band (spec 022 Evidence 1).
 fn fingerprint_align_score(a: &[u8], b: &[u8]) -> f64 {
-    let max_len = a.len().max(b.len());
-    if max_len == 0 {
+    let min_len = a.len().min(b.len());
+    if min_len == 0 {
         return 0.0;
     }
     let dist = sliding_hamming(a, b) as f64;
-    let max_bits = (8 * max_len) as f64;
+    let max_bits = (8 * min_len) as f64;
     (1.0 - dist / max_bits).clamp(0.0, 1.0)
 }
 
