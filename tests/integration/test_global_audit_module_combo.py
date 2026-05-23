@@ -590,11 +590,17 @@ class TestMC7AuthTokenRefresh:
         assert call_count == 3
 
     def test_registry_load_save_roundtrip(self, tmp_path: Path) -> None:
-        """Channel registry save -> load preserves all data."""
+        """Channel registry save -> load preserves all data.
+
+        Spec 020 F-1 alias pattern: ``^[a-z][a-z0-9\\-]{0,30}[a-z0-9]$``.
+        The original Korean alias '\uac04\ud638\ud559\uacfc' is rejected by the unified
+        DepartmentEntry validator, so we use the ASCII slug ``nursing``
+        which preserves the round-trip intent.
+        """
         from tube_scout.models.config import ChannelRegistration
         from tube_scout.services.auth import load_registry, save_registry
 
-        dept = "\uac04\ud638\ud559\uacfc"
+        dept = "nursing"
         reg = {
             dept: ChannelRegistration(
                 alias=dept,

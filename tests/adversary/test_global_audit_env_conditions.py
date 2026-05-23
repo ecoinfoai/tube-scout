@@ -714,7 +714,15 @@ class TestB07Concurrency:
         assert latest.resolve() == last_project.resolve()
 
     def test_save_registry_overwrites_atomically(self, tmp_path: Path) -> None:
-        """save_registry should fully replace the registry file."""
+        """save_registry should atomically merge entries into the unified registry.
+
+        Spec 020 F-1 changed save_registry's semantics from "replace
+        legacy channels.json wholesale" to "merge into the unified
+        departments.json" — the latter is required so an admin adding
+        one department does not accidentally wipe the rest. The
+        atomicity invariant (no partial writes on crash) is preserved
+        and is what this regression guards.
+        """
         from tube_scout.models.config import ChannelRegistration
         from tube_scout.services.auth import load_registry, save_registry
 
@@ -722,9 +730,9 @@ class TestB07Concurrency:
         now = datetime.now(UTC).isoformat()
 
         reg1 = {
-            "dept_a": ChannelRegistration(
-                alias="dept_a",
-                channel_id="UCa",
+            "dept-a": ChannelRegistration(
+                alias="dept-a",
+                channel_id="UCaaaaaaaaaaaaaaaaaaaaaa",
                 channel_name="A",
                 registered_at=now,
                 last_used_at=now,
@@ -732,9 +740,9 @@ class TestB07Concurrency:
             )
         }
         reg2 = {
-            "dept_b": ChannelRegistration(
-                alias="dept_b",
-                channel_id="UCb",
+            "dept-b": ChannelRegistration(
+                alias="dept-b",
+                channel_id="UCbbbbbbbbbbbbbbbbbbbbbb",
                 channel_name="B",
                 registered_at=now,
                 last_used_at=now,
@@ -746,5 +754,8 @@ class TestB07Concurrency:
         save_registry(tokens_dir, reg2)
 
         loaded = load_registry(tokens_dir)
-        assert "dept_b" in loaded
-        assert "dept_a" not in loaded  # fully replaced
+        # Both writes should be present (merge semantics, atomic write).
+        assert "dept-a" in loaded
+        assert "dept-b" in loaded
+        assert loaded["dept-a"].channel_id == "UCaaaaaaaaaaaaaaaaaaaaaa"
+        assert loaded["dept-b"].channel_id == "UCbbbbbbbbbbbbbbbbbbbbbb"

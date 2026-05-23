@@ -140,27 +140,27 @@ class TestWrongChannelAliasAttacker:
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
         reg1 = ChannelRegistration(
-            alias="간호학과",
-            channel_id="UCold_channel",
+            alias="nursing",
+            channel_id="UColdoldoldoldoldoldoldX",
             channel_name="Old Name",
             registered_at="2026-01-01T00:00:00",
             last_used_at="2026-01-01T00:00:00",
             token_path=str(tokens_dir / "old.json"),
         )
         reg2 = ChannelRegistration(
-            alias="간호학과",
-            channel_id="UCnew_channel",
+            alias="nursing",
+            channel_id="UCnewnewnewnewnewnewnewX",
             channel_name="New Name",
             registered_at="2026-04-01T00:00:00",
             last_used_at="2026-04-01T00:00:00",
             token_path=str(tokens_dir / "new.json"),
         )
-        registry = {"간호학과": reg1}
+        registry = {"nursing": reg1}
         save_registry(tokens_dir, registry)
-        registry["간호학과"] = reg2
+        registry["nursing"] = reg2
         save_registry(tokens_dir, registry)
         loaded = load_registry(tokens_dir)
-        assert loaded["간호학과"].channel_id == "UCnew_channel"
+        assert loaded["nursing"].channel_id == "UCnewnewnewnewnewnewnewX"
 
 
 # ============================================================
@@ -179,28 +179,59 @@ class TestCorruptRegistryAttacker:
             load_registry(tokens_dir)
 
     def test_missing_required_fields_raises(self, tmp_path: Path) -> None:
-        """channels.json with missing required fields must raise."""
+        """channels.json with missing required fields must raise.
+
+        Spec 020 F-1: legacy channels.json migration into the unified
+        departments.json refuses non-TTY operation when required fields
+        (channel_id / display_name / secret_env_var) are missing, raising
+        ``RegistryMigrationError`` *before* per-row Pydantic validation
+        gets a chance to fire. Either error class satisfies the test
+        intent ("malformed legacy data surfaces a clear failure").
+        """
+        from tube_scout.services.registry_legacy_migration import (
+            RegistryMigrationError,
+        )
+
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
         channels_file = tokens_dir / "channels.json"
+        # Use an alias not seeded by the conftest autouse fixture so the
+        # migration layer does not short-circuit via the idempotent skip
+        # path (line ~168 of registry_legacy_migration.py).
         data = {
-            "간호학과": {
-                "alias": "간호학과",
+            "corrupt-missing-fields": {
+                "alias": "corrupt-missing-fields",
                 # Missing channel_id, channel_name, etc.
             }
         }
         channels_file.write_text(json.dumps(data), encoding="utf-8")
-        with pytest.raises(ValidationError):
+        with pytest.raises((ValidationError, RegistryMigrationError)):
             load_registry(tokens_dir)
 
     def test_wrong_type_channel_id(self, tmp_path: Path) -> None:
-        """Integer channel_id (coerced to string without UC prefix) must raise."""
+        """Integer channel_id (coerced to string without UC prefix) must raise.
+
+        Spec 020 F-1: legacy channels.json migration validates channel_id
+        is a string starting with ``UC`` *before* full Pydantic
+        validation; an integer channel_id therefore now surfaces as
+        ``RegistryMigrationError`` (still mentioning channel_id) rather
+        than ``ValidationError``. Either class satisfies the intent
+        ("type-mismatched channel_id is rejected with an actionable
+        message").
+        """
+        from tube_scout.services.registry_legacy_migration import (
+            RegistryMigrationError,
+        )
+
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
         channels_file = tokens_dir / "channels.json"
+        # Use a unique alias (not seeded by the conftest autouse fixture)
+        # so the migration layer does not short-circuit via idempotent
+        # skip (line ~168 of registry_legacy_migration.py).
         data = {
-            "간호학과": {
-                "alias": "간호학과",
+            "corrupt-int-id": {
+                "alias": "corrupt-int-id",
                 "channel_id": 12345,
                 "channel_name": "Test",
                 "registered_at": "2026-04-01T00:00:00",
@@ -209,8 +240,12 @@ class TestCorruptRegistryAttacker:
             }
         }
         channels_file.write_text(json.dumps(data), encoding="utf-8")
-        # Pydantic coerces int to str "12345", which fails UC prefix validation
-        with pytest.raises(ValidationError, match="channel_id"):
+        # Pydantic coerces int to str "12345", which fails UC prefix validation;
+        # the migration layer raises before Pydantic gets a chance.
+        with pytest.raises(
+            (ValidationError, RegistryMigrationError),
+            match="channel_id",
+        ):
             load_registry(tokens_dir)
 
     def test_empty_file_raises(self, tmp_path: Path) -> None:

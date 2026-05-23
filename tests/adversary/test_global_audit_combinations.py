@@ -56,7 +56,7 @@ class TestCombo01NewStaffWrongToken:
         reg = {
             "nursing": ChannelRegistration(
                 alias="nursing",
-                channel_id="UCnurse",
+                channel_id="UCnurse00000000000000000",
                 channel_name="nursing",
                 registered_at=now,
                 last_used_at=now,
@@ -69,7 +69,7 @@ class TestCombo01NewStaffWrongToken:
         assert "nursing" in registry
         assert "physio" not in registry
         # Using wrong alias should fail clearly
-        assert registry["nursing"].channel_id == "UCnurse"
+        assert registry["nursing"].channel_id == "UCnurse00000000000000000"
 
     def test_channel_id_mismatch_detection(self, tmp_path: Path) -> None:
         """Config channel_id != token's channel_id should be detectable."""
@@ -80,9 +80,9 @@ class TestCombo01NewStaffWrongToken:
         save_registry(
             tokens_dir,
             {
-                "dept_a": ChannelRegistration(
-                    alias="dept_a",
-                    channel_id="UCa",
+                "dept-a": ChannelRegistration(
+                    alias="dept-a",
+                    channel_id="UCaaaaaaaaaaaaaaaaaaaaaa",
                     channel_name="A",
                     registered_at=now,
                     last_used_at=now,
@@ -93,12 +93,15 @@ class TestCombo01NewStaffWrongToken:
 
         config = AppConfig(
             channels=[
-                ChannelConfig(channel_id="UCb_different", professor_name="홍길동")
+                ChannelConfig(
+                    channel_id="UCbbbbbbbbbbbbbbbbbbbbbb",
+                    professor_name="홍길동",
+                )
             ],
         )
         registry = load_registry(tokens_dir)
         # The channel_id in config doesn't match the registered one
-        assert config.channels[0].channel_id != registry["dept_a"].channel_id
+        assert config.channels[0].channel_id != registry["dept-a"].channel_id
 
     def test_unregistered_alias_raises_key_error(self, tmp_path: Path) -> None:
         """Attempting auth with non-existent alias should raise KeyError."""

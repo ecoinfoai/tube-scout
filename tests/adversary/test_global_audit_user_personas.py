@@ -442,7 +442,7 @@ class TestA05WrongPermissionsTA:
         tokens_dir.mkdir()
         reg = ChannelRegistration(
             alias="nursing",
-            channel_id="UCnurse123",
+            channel_id="UCnurse00000000000000000",
             channel_name="간호학과 채널",
             registered_at=datetime.now(UTC).isoformat(),
             last_used_at=datetime.now(UTC).isoformat(),
@@ -466,13 +466,13 @@ class TestA05WrongPermissionsTA:
         assert len(result) == 0
 
     def test_mixed_case_alias_lookup(self, tmp_path: Path) -> None:
-        """Alias lookup must be exact: '간호학과' is not equal to '간호 학과'."""
+        """Alias lookup must be exact: 'nursing' is not equal to 'nursing-other'."""
         from tube_scout.services.auth import load_registry, save_registry
 
         tokens_dir = tmp_path / "tokens"
         reg = ChannelRegistration(
             alias="nursing",
-            channel_id="UCnurse123",
+            channel_id="UCnurse00000000000000000",
             channel_name="nursing",
             registered_at=datetime.now(UTC).isoformat(),
             last_used_at=datetime.now(UTC).isoformat(),
@@ -482,8 +482,8 @@ class TestA05WrongPermissionsTA:
 
         registry = load_registry(tokens_dir)
         assert "nursing" in registry
-        assert "간호 학과" not in registry
-        assert "UCnurse123" not in registry
+        assert "nursing-other" not in registry
+        assert "UCnurse00000000000000000" not in registry
 
     def test_update_last_used_for_nonexistent_alias(self, tmp_path: Path) -> None:
         """Updating last_used for non-registered alias should raise KeyError."""
