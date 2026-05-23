@@ -333,7 +333,7 @@ def apply_dynamic_label(
     conn = sqlite3.connect(str(db_path))
     try:
         rows: list[tuple[Any, ...]] = conn.execute(
-            "SELECT comparison_id, tier2_evidence_score "
+            "SELECT id, tier2_evidence_score "
             "FROM comparison_results "
             "WHERE run_id = ? AND tier2_evidence_score IS NOT NULL",
             (run_id,),
@@ -361,7 +361,7 @@ def apply_dynamic_label(
         with conn:
             conn.executemany(
                 "UPDATE comparison_results SET confidence = ? "
-                "WHERE comparison_id = ?",
+                "WHERE id = ?",
                 updates,
             )
     finally:

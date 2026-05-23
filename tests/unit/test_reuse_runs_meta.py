@@ -57,7 +57,7 @@ def _make_db(tmp_path: Path) -> Path:
               (run_id, department, mode, started_at, status)
               VALUES ('run-1', 'nursing', 'full', '2026-05-24T00:00:00', 'running');
             CREATE TABLE comparison_results (
-                comparison_id          INTEGER PRIMARY KEY,
+                id                     INTEGER PRIMARY KEY,
                 run_id                 TEXT NOT NULL,
                 tier2_evidence_score   REAL,
                 confidence             TEXT
@@ -76,7 +76,7 @@ def _seed_pairs(db_path: Path, scores: list[float]) -> None:
     try:
         for i, s in enumerate(scores):
             conn.execute(
-                "INSERT INTO comparison_results (comparison_id, run_id, "
+                "INSERT INTO comparison_results (id, run_id, "
                 "tier2_evidence_score, confidence) VALUES (?, 'run-1', ?, 'low')",
                 (i + 1, s),
             )
@@ -124,15 +124,15 @@ def test_dynamic_label_high_threshold(tmp_path: Path) -> None:
     apply_dynamic_label(db_path=db_path, run_id="run-1", meta=meta)
     conn = sqlite3.connect(str(db_path))
     try:
-        # Highest-scoring row (comparison_id=20, score=0.95) should be HIGH.
+        # Highest-scoring row (id=20, score=0.95) should be HIGH.
         top = conn.execute(
             "SELECT confidence FROM comparison_results "
-            "WHERE comparison_id=?",
+            "WHERE id=?",
             (20,),
         ).fetchone()
         # A mid-range row should remain low (under hard cutoff).
         mid = conn.execute(
-            "SELECT confidence FROM comparison_results WHERE comparison_id=?",
+            "SELECT confidence FROM comparison_results WHERE id=?",
             (1,),
         ).fetchone()
     finally:
@@ -220,7 +220,7 @@ def test_apply_dynamic_label_idempotent(tmp_path: Path) -> None:
         first_pass = [
             row[0]
             for row in conn.execute(
-                "SELECT confidence FROM comparison_results ORDER BY comparison_id"
+                "SELECT confidence FROM comparison_results ORDER BY id"
             ).fetchall()
         ]
     finally:
@@ -231,7 +231,7 @@ def test_apply_dynamic_label_idempotent(tmp_path: Path) -> None:
         second_pass = [
             row[0]
             for row in conn.execute(
-                "SELECT confidence FROM comparison_results ORDER BY comparison_id"
+                "SELECT confidence FROM comparison_results ORDER BY id"
             ).fetchall()
         ]
     finally:
