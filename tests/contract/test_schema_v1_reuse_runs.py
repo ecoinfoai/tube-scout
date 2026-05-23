@@ -25,55 +25,28 @@ import pytest
 from typer.testing import CliRunner
 
 from tube_scout.cli.reuse import app as reuse_app
-from tube_scout.storage.content_db import migrate_to_v3, migrate_to_v4
+from tube_scout.storage.content_db import (
+    ContentDB,
+    migrate_to_v2,
+    migrate_to_v3,
+    migrate_to_v4,
+)
 
 runner = CliRunner()
 
 
 def _bootstrap_v2(db_path: Path) -> None:
-    """Hand-roll a minimal spec 011 v2 baseline.
+    """Lay down the spec 011 v2 baseline using the production migration.
 
-    The real ``migrate_to_v2`` expects an already-initialised ContentDB
-    which transitively imports heavy modules — we sidestep that here
-    because the contract assertions only need the v4 surface.
+    Spec 022 F13 carry-over: the previous hand-rolled stub omitted the
+    spec 011 columns (``professor``, ``i6_*``, ``matching_mode`` …) and
+    tripped ``cli/reuse.py``'s chained ``migrate_to_v6`` with
+    ``OperationalError: no such column: professor``. Replay
+    ``ContentDB + migrate_to_v2`` so the resulting table carries the
+    full spec 011 column surface that v6.sql expects.
     """
-    conn = sqlite3.connect(str(db_path))
-    try:
-        conn.executescript(
-            """
-            CREATE TABLE processing_status (
-                video_id TEXT PRIMARY KEY,
-                channel_id TEXT NOT NULL,
-                status TEXT NOT NULL,
-                error_message TEXT,
-                updated_at TEXT
-            );
-            CREATE TABLE fingerprint_hashes (
-                video_id TEXT PRIMARY KEY,
-                hash BLOB NOT NULL
-            );
-            CREATE TABLE comparison_results (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                source_video_id TEXT,
-                target_video_id TEXT,
-                similarity REAL,
-                matching_mode TEXT
-            );
-            CREATE TABLE quality_results (
-                video_id TEXT PRIMARY KEY,
-                quality_score REAL
-            );
-            CREATE TABLE _schema_version (
-                spec TEXT PRIMARY KEY,
-                version TEXT NOT NULL,
-                applied_at TEXT NOT NULL
-            );
-            """
-        )
-        conn.execute("PRAGMA user_version = 2")
-        conn.commit()
-    finally:
-        conn.close()
+    ContentDB(db_path).close()
+    migrate_to_v2(db_path)
 
 
 @pytest.fixture

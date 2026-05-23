@@ -24,51 +24,28 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from tube_scout.cli.reuse import app as reuse_app
-from tube_scout.storage.content_db import migrate_to_v3, migrate_to_v4
+from tube_scout.storage.content_db import migrate_to_v2, migrate_to_v3, migrate_to_v4
 from tube_scout.storage.migrate import migrate_to_v5
 
 runner = CliRunner()
 
 
 def _bootstrap_v2(db_path: Path) -> None:
-    """Hand-roll the minimal v2 baseline that ``migrate_to_v3`` accepts."""
-    conn = sqlite3.connect(str(db_path))
-    try:
-        conn.executescript(
-            """
-            CREATE TABLE processing_status (
-                video_id TEXT PRIMARY KEY,
-                channel_id TEXT NOT NULL,
-                status TEXT NOT NULL,
-                error_message TEXT,
-                updated_at TEXT
-            );
-            CREATE TABLE fingerprint_hashes (
-                video_id TEXT PRIMARY KEY,
-                hash BLOB NOT NULL
-            );
-            CREATE TABLE comparison_results (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                source_video_id TEXT,
-                target_video_id TEXT,
-                similarity REAL,
-                matching_mode TEXT
-            );
-            CREATE TABLE quality_results (
-                video_id TEXT PRIMARY KEY,
-                quality_score REAL
-            );
-            CREATE TABLE _schema_version (
-                spec TEXT PRIMARY KEY,
-                version TEXT NOT NULL,
-                applied_at TEXT NOT NULL
-            );
-            """
-        )
-        conn.execute("PRAGMA user_version = 2")
-        conn.commit()
-    finally:
-        conn.close()
+    """Lay down the spec 011 v2 baseline using the production migration.
+
+    Spec 022 F13 carry-over: the previous hand-rolled stub created a
+    ``comparison_results`` table missing the spec 011 columns
+    (``professor``, ``matching_mode``, ``i6_*`` …). ``cli/reuse.py``'s
+    chained ``migrate_to_v6`` call then tripped
+    ``OperationalError: no such column: professor`` because the v6 SELECT
+    references the full spec 011 column surface. Replay the production
+    v1 → v2 path instead (ContentDB lays down v1; ``migrate_to_v2`` adds
+    the spec 011 columns + ``match_spans`` + ``_schema_version``).
+    """
+    from tube_scout.storage.content_db import ContentDB  # noqa: PLC0415
+
+    ContentDB(db_path).close()
+    migrate_to_v2(db_path)
 
 
 def _make_dept(tmp_path: Path) -> tuple[Path, Path]:
