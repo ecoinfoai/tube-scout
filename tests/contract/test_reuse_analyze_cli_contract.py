@@ -64,15 +64,25 @@ def _make_department_dir(tmp_path: Path, alias: str = "nursing") -> Path:
     ``02_analyze/content/content_reuse.db``, embeddings parquet at
     ``02_analyze/reuse/embeddings.parquet``.
 
-    Spec 022 G-1 fix: the SQLite stub is bootstrapped to the v4
-    baseline (``_schema_version`` row ``(spec-013, v4, _)`` + the v4
-    required-table set) so that ``cli/reuse.py::analyze``'s idempotent
-    ``migrate_to_v5`` call from T014 finds a legitimised v4 DB and
-    advances cleanly instead of tripping ``MigrationPreconditionError``.
-    Source of truth for the FR-002 v4 stamp is unchanged — only the
-    fixture catches up with the new ingest contract.
+    Spec 022 F13 carry-over: the previous hand-rolled "minimal v4"
+    bootstrap (only ``id, video_a_id, video_b_id`` on
+    ``comparison_results``) trips ``migrate_to_v6`` (spec 022 rename-
+    copy-drop) because v6.sql's SELECT references the full spec 011 /
+    013 column set (``source_video_id``, ``matching_mode``,
+    ``professor_id``, ``i6_*``/``i7_*``/``i8_*``, ``audio_fp_*`` …).
+    Replay the production migration chain instead — ``ContentDB`` lays
+    down the spec 011 base shape, ``migrate_to_v2`` adds the spec 011
+    columns + ``match_spans``, ``migrate_to_v3`` adds
+    ``audio_fingerprint``, ``migrate_to_v4`` finishes the v4 baseline
+    (and stamps ``_schema_version`` with ``(spec-013, v4, _)``). The
+    CLI then advances v5 → v6 → v7 cleanly.
     """
-    import sqlite3
+    from tube_scout.storage.content_db import (
+        ContentDB,
+        migrate_to_v2,
+        migrate_to_v3,
+        migrate_to_v4,
+    )
 
     data_root = tmp_path / "data"
     dept_dir = data_root / alias
@@ -80,66 +90,31 @@ def _make_department_dir(tmp_path: Path, alias: str = "nursing") -> Path:
     reuse_dir = dept_dir / "02_analyze" / "reuse"
     content_dir.mkdir(parents=True)
     reuse_dir.mkdir(parents=True)
-    # SQLite + embeddings parquet stubs (cli-commands.md §2 input checks).
     db_path = content_dir / "content_reuse.db"
-    conn = sqlite3.connect(str(db_path))
-    try:
-        # Minimal v4 base: the seven tables ``migrate.py::_REQUIRED_V4_TABLES``
-        # checks before allowing the v5 advance. Column shapes are kept to
-        # the smallest viable surface; the contract tests stub the
-        # orchestrator with ``StubOrchestrator`` so the Rust worker never
-        # actually reads from these tables.
-        conn.executescript(
-            """
-            CREATE TABLE _schema_version (
-                spec TEXT PRIMARY KEY,
-                version TEXT NOT NULL,
-                applied_at TEXT NOT NULL
-            );
-            CREATE TABLE comparison_results (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                video_a_id TEXT,
-                video_b_id TEXT
-            );
-            CREATE TABLE processing_status (
-                video_id TEXT PRIMARY KEY,
-                channel_id TEXT NOT NULL,
-                status TEXT NOT NULL
-            );
-            CREATE TABLE audio_fingerprint (
-                video_id TEXT PRIMARY KEY,
-                fingerprint BLOB NOT NULL,
-                duration REAL NOT NULL,
-                extracted_at TEXT NOT NULL,
-                source TEXT NOT NULL DEFAULT 'fpcalc:1.6.0'
-            );
-            CREATE TABLE quality_results (
-                video_id TEXT PRIMARY KEY,
-                quality_score REAL
-            );
-            CREATE TABLE channel_metadata (
-                channel_id TEXT PRIMARY KEY,
-                channel_alias TEXT NOT NULL,
-                source TEXT NOT NULL,
-                ingested_at TEXT NOT NULL
-            );
-            CREATE TABLE video_metadata (
-                video_id TEXT PRIMARY KEY,
-                channel_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                source TEXT NOT NULL,
-                ingested_at TEXT NOT NULL
-            );
-            INSERT INTO _schema_version (spec, version, applied_at)
-                VALUES ('spec-013', 'v4', '2026-05-23T00:00:00+00:00');
-            PRAGMA user_version = 4;
-            """
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    (reuse_dir / "embeddings.parquet").write_bytes(b"")
+    ContentDB(db_path).close()
+    migrate_to_v2(db_path)
+    migrate_to_v3(db_path)
+    migrate_to_v4(db_path)
+    _write_empty_embeddings_parquet(reuse_dir / "embeddings.parquet")
     return data_root
+
+
+def _write_empty_embeddings_parquet(path: Path) -> None:
+    """Write a 0-row but well-formed Parquet stub at ``path``.
+
+    Spec 023 R-5 added ``_apply_min_duration_filter`` which calls
+    ``polars.read_parquet`` against the embeddings file before the
+    orchestrator stub is reached. A zero-byte placeholder trips polars
+    with ``ComputeError('parquet: File out of specification')`` and
+    breaks every contract test that goes through ``analyze``. Writing a
+    real (but empty) Parquet with the columns the filter expects keeps
+    the fixture stub semantics intact while satisfying the new reader.
+    """
+    import polars as pl  # noqa: PLC0415
+
+    pl.DataFrame(
+        schema={"video_id": pl.Utf8, "embedding": pl.List(pl.Float32)}
+    ).write_parquet(path)
 
 
 def _runner() -> CliRunner:
@@ -937,12 +912,15 @@ def test_since_propagates_to_orchestrator_audit_inputs(tmp_path: Path) -> None:
 # `reuse_db.list_runs` unit tests planned in T073.
 
 def _seed_reuse_runs(tmp_path: Path, runs: list[dict[str, object]]) -> Path:
-    """Materialise a minimal v5 reuse.db with operator-supplied rows.
+    """Materialise a v5 reuse.db with operator-supplied rows.
 
-    Schema fields are restricted to what ``reuse status`` needs to read
-    per cli-commands.md §1.2: run_id, department, mode, status,
-    started_at, ended_at, cosine_threshold, fp_distance_threshold,
-    reason, resumable, total_pairs_planned, total_pairs_completed.
+    Spec 022 F13 carry-over: replay the production migration chain
+    (ContentDB → v2 → v3 → v4 → v5) so the resulting DB carries the
+    full spec 011/013/019 column surface that ``migrate_to_v6`` /
+    ``migrate_to_v7`` (called by ``cli/reuse.py::status``) expect on
+    re-entry. The hand-rolled minimal v5 baseline previously here only
+    carried ``(id, video_a_id, video_b_id)`` on ``comparison_results``,
+    which now trips v6's rename-copy SELECT.
 
     Args:
         tmp_path: Test-scoped temp directory.
@@ -951,6 +929,14 @@ def _seed_reuse_runs(tmp_path: Path, runs: list[dict[str, object]]) -> Path:
     Returns:
         Path to the data root containing the seeded department.
     """
+    from tube_scout.storage.content_db import (
+        ContentDB,
+        migrate_to_v2,
+        migrate_to_v3,
+        migrate_to_v4,
+    )
+    from tube_scout.storage.migrate import migrate_to_v5
+
     department = "nursing"
     data_root = tmp_path / "data"
     content_dir = data_root / department / "02_analyze" / "content"
@@ -958,82 +944,16 @@ def _seed_reuse_runs(tmp_path: Path, runs: list[dict[str, object]]) -> Path:
     content_dir.mkdir(parents=True)
     reuse_dir.mkdir(parents=True)
     db_path = content_dir / "content_reuse.db"
-    (reuse_dir / "embeddings.parquet").write_bytes(b"")
+    _write_empty_embeddings_parquet(reuse_dir / "embeddings.parquet")
+
+    ContentDB(db_path).close()
+    migrate_to_v2(db_path)
+    migrate_to_v3(db_path)
+    migrate_to_v4(db_path)
+    migrate_to_v5(db_path)
 
     conn = sqlite3.connect(str(db_path))
     try:
-        conn.executescript(
-            """
-            CREATE TABLE _schema_version (
-                spec       TEXT NOT NULL,
-                version    TEXT NOT NULL,
-                applied_at TEXT NOT NULL,
-                PRIMARY KEY (spec, version)
-            );
-            -- Spec 022 G-1: ``cli/reuse.py::status`` (T011) calls
-            -- ``migrate_to_v5`` on entry, which requires both the v4
-            -- spec stamp and the v4 required-table set even when the
-            -- DB is already short-circuited to v5. Stamp both specs
-            -- and add the minimal v4 base tables here so the migration
-            -- runner finds a legitimised baseline before re-discovering
-            -- the already-present ``reuse_runs`` table.
-            INSERT INTO _schema_version (spec, version, applied_at)
-                VALUES ('spec-013', 'v4', datetime('now'));
-            INSERT INTO _schema_version (spec, version, applied_at)
-                VALUES ('spec-019', 'v1', datetime('now'));
-            CREATE TABLE comparison_results (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                video_a_id TEXT,
-                video_b_id TEXT
-            );
-            CREATE TABLE processing_status (
-                video_id TEXT PRIMARY KEY,
-                channel_id TEXT NOT NULL,
-                status TEXT NOT NULL
-            );
-            CREATE TABLE audio_fingerprint (
-                video_id TEXT PRIMARY KEY,
-                fingerprint BLOB NOT NULL,
-                duration REAL NOT NULL,
-                extracted_at TEXT NOT NULL,
-                source TEXT NOT NULL DEFAULT 'fpcalc:1.6.0'
-            );
-            CREATE TABLE quality_results (
-                video_id TEXT PRIMARY KEY,
-                quality_score REAL
-            );
-            CREATE TABLE channel_metadata (
-                channel_id TEXT PRIMARY KEY,
-                channel_alias TEXT NOT NULL,
-                source TEXT NOT NULL,
-                ingested_at TEXT NOT NULL
-            );
-            CREATE TABLE video_metadata (
-                video_id TEXT PRIMARY KEY,
-                channel_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                source TEXT NOT NULL,
-                ingested_at TEXT NOT NULL
-            );
-            CREATE TABLE reuse_runs (
-                run_id                  TEXT PRIMARY KEY,
-                department              TEXT NOT NULL,
-                mode                    TEXT NOT NULL,
-                since_ts                TEXT,
-                cosine_threshold        REAL NOT NULL,
-                fp_distance_threshold   INTEGER NOT NULL,
-                started_at              TEXT NOT NULL,
-                ended_at                TEXT,
-                status                  TEXT NOT NULL,
-                reason                  TEXT,
-                resumable               INTEGER NOT NULL DEFAULT 0,
-                total_pairs_planned     INTEGER,
-                total_pairs_completed   INTEGER,
-                excluded_videos_count   INTEGER NOT NULL DEFAULT 0,
-                worker_exit_code        INTEGER
-            );
-            """
-        )
         for run in runs:
             conn.execute(
                 """
