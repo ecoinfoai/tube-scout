@@ -17,6 +17,7 @@ import sqlite3
 from pathlib import Path
 
 _V5_SQL_PATH = Path(__file__).parent / "migrations" / "v5.sql"
+_V6_SQL_PATH = Path(__file__).parent / "migrations" / "v6.sql"
 
 # Spec 020 F-5: ``_schema_version`` (spec 011 authoritative form) replaces
 # the buggy ``schema_version`` (no-underscore) table spec 019 used to
@@ -388,3 +389,89 @@ def _column_exists(
         "SELECT name FROM pragma_table_info(?)", (table,)
     ).fetchall()
     return any(row[0] == column for row in rows)
+
+
+_V6_PRECONDITION_MESSAGE = (
+    "comparison_results table is absent. Run `tube-scout collect ingest "
+    "--department <alias>` first to populate the v4+ schema (spec 011/013), "
+    "then retry."
+)
+
+
+def migrate_to_v6(db_path: Path) -> None:
+    """spec 022 F13: remove legacy UNIQUE(source_video_id, target_video_id).
+
+    The spec 011-era table-level UNIQUE on ``(source_video_id,
+    target_video_id)`` conflicts with the spec 019 multi-run design: a
+    second ``--force`` run for the same pair (different ``run_id``)
+    raises an unhandled ``IntegrityError`` because the Rust worker's
+    ``ON CONFLICT(run_id, video_a_id, video_b_id) DO UPDATE`` only
+    catches the per-run UNIQUE index, not the legacy table-level one.
+
+    The migration renames the existing table, recreates it without the
+    legacy constraint (all 43 columns preserved byte-identical), copies
+    all rows, drops the rename target, and recreates all indexes.
+
+    Idempotent: if ``_schema_version`` already contains a
+    ``('spec-022', 'v1')`` row, the function returns immediately without
+    touching the schema.
+
+    Args:
+        db_path: Filesystem path to the SQLite database to upgrade.
+
+    Raises:
+        FileNotFoundError: ``db_path`` does not exist on disk.
+        MigrationPreconditionError: The ``comparison_results`` table is
+            absent from the database (pre-ingest state).
+        sqlite3.Error: An underlying SQLite execution failure occurred.
+    """
+    db_path = Path(db_path)
+    if not db_path.exists():
+        raise FileNotFoundError(f"Database file not found at {db_path}")
+
+    # Idempotent guard: if v6 stamp is already present, this is a no-op.
+    check_conn = sqlite3.connect(str(db_path))
+    try:
+        row = check_conn.execute(
+            "SELECT 1 FROM _schema_version "
+            "WHERE spec='spec-022' AND version='v1'"
+        ).fetchone()
+        if row is not None:
+            return
+    finally:
+        check_conn.close()
+
+    # Precondition: comparison_results must exist.
+    pre_conn = sqlite3.connect(str(db_path))
+    try:
+        tables = {
+            r[0]
+            for r in pre_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "comparison_results" not in tables:
+            raise MigrationPreconditionError(_V6_PRECONDITION_MESSAGE)
+    finally:
+        pre_conn.close()
+
+    # Apply v6.sql inside an explicit transaction (autocommit mode).
+    conn = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("BEGIN")
+        try:
+            sql_text = _V6_SQL_PATH.read_text(encoding="utf-8")
+            for stmt in _split_statements(sql_text):
+                conn.execute(stmt)
+            # Stamp the migration in the authoritative version table.
+            conn.execute(
+                "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
+                "VALUES ('spec-022', 'v1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+            )
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()

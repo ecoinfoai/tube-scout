@@ -50,8 +50,7 @@ CREATE TABLE IF NOT EXISTS comparison_results (
     review_status TEXT NOT NULL DEFAULT 'UNREVIEWED',
     reviewed_at TEXT,
     reviewed_by TEXT,
-    created_at TEXT NOT NULL,
-    UNIQUE(source_video_id, target_video_id)
+    created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_cr_grade ON comparison_results(grade);
 CREATE INDEX IF NOT EXISTS idx_cr_review ON comparison_results(review_status);
