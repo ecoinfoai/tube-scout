@@ -69,7 +69,7 @@ def _seed_db(tmp_path: Path) -> tuple[Path, int]:
     )
     pair_id = cur.lastrowid
     cur.execute(
-        "INSERT INTO professor_pool (professor_id, display_name, registered_at, registered_by) "
+        "INSERT INTO professor_pool (professor_id, display_name, created_at, created_by) "
         "VALUES (?, ?, ?, ?)",
         ("prof-park", "Park", now, "ops"),
     )

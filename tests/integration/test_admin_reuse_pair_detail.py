@@ -466,8 +466,8 @@ async def test_phrase_whitelist_insert_visible_to_next_analyze(admin_env: Path) 
     # Seed a professor row so the FK has a target if PRAGMA enforces it.
     conn = sqlite3.connect(str(db_path))
     conn.execute(
-        "INSERT INTO professor_pool (professor_id, display_name, registered_at, "
-        "registered_by) VALUES (?, ?, ?, ?)",
+        "INSERT INTO professor_pool (professor_id, display_name, created_at, "
+        "created_by) VALUES (?, ?, ?, ?)",
         ("prof-park", "Park", datetime.now(UTC).isoformat(), "ops"),
     )
     conn.commit()
@@ -512,8 +512,8 @@ async def test_baseline_seed_insert(admin_env: Path) -> None:
     db_path, _ = _seed_db(admin_env / "state")
     conn = sqlite3.connect(str(db_path))
     conn.execute(
-        "INSERT INTO professor_pool (professor_id, display_name, registered_at, "
-        "registered_by) VALUES (?, ?, ?, ?)",
+        "INSERT INTO professor_pool (professor_id, display_name, created_at, "
+        "created_by) VALUES (?, ?, ?, ?)",
         ("prof-park", "Park", datetime.now(UTC).isoformat(), "ops"),
     )
     conn.commit()
