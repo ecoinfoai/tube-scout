@@ -147,6 +147,17 @@ Total: **5 tests** (Combo01 *empty_channels_json_all_aliases_fail* + Combo08 *to
 | 46 | `tests/unit/test_admin_add_department.py::TestAddDepartmentMissingRequiredOption::test_partial_legacy_env_options_rejected` | F1 | B | Same |
 | 47 | `tests/unit/test_admin_add_department.py::TestAddDepartmentLegacyCompat::test_legacy_display_still_accepted` | F1 | B | Same |
 | 48 | `tests/unit/test_admin_add_department.py::TestAddDepartmentDuplicateAlias::test_duplicate_alias_exits_two` | F1 | B | Same |
+| 49 | `tests/integration/test_zero_base_simulation.py::TestStepInvocation::test_step_commands_match_quickstart_byte_for_byte` | F10 | B | Align expected argv with `scripts/integration-gate.sh:225` (add `--takeout-dir takeouts/<dept>/` to STEP 2) — `--ignore` 옵션으로 base baseline 에서 누락됨 |
+
+---
+
+### F10 — scripts/integration-gate.sh argv drift (test-side; B, post-hoc addition)
+
+**Tests (1)**: `tests/integration/test_zero_base_simulation.py::TestStepInvocation::test_step_commands_match_quickstart_byte_for_byte`.
+
+**Root cause**: classification 시 closure 세션이 `--ignore=tests/integration/test_zero_base_simulation.py` 옵션을 사용해 baseline 에 누락. 본 test 는 `integration-gate.sh` 의 shim log argv 를 검증하는 자동 정합 게이트 (spec 021 FR-008 의 zero-base 시뮬 surface). expected argv 의 STEP 2 가 `["collect", "ingest", "--department", "nursing"]` 였으나, `scripts/integration-gate.sh:225` 의 권위는 `--takeout-dir ${TAKEOUT_DIR}` 까지 항상 전달 (line 87 의 default `takeouts/${DEPARTMENT}/`). spec 021 era 의 결정이라 spec 022 wave 회귀 아님 — *base `fbbdbcb` 시점에 이미 RED* (단 다른 원인 `ModuleNotFoundError: No module named 'tube_scout'` 로 mask 되어 있었음).
+
+**Recommended category**: **B**. test expected 의 STEP 2 row 를 script 권위 반영하도록 갱신 — 1 file 1 commit. fix commit: `2da5409 test(integration): align test_step_commands expected with integration-gate.sh:225 (spec 022 F10)`.
 
 ---
 
@@ -155,11 +166,11 @@ Total: **5 tests** (Combo01 *empty_channels_json_all_aliases_fail* + Combo08 *to
 | Category | Count | Drift families |
 |---|---|---|
 | **A** — production-blocker (source fix) | **0** | — |
-| **B** — test-side stale (test fix) | **48** | F1 (17) + F2 (10) + F3 (5) + F4 (8) + F5 (1) + F6 (1) + F7 (1) + F8 (1) + F9 (4) |
+| **B** — test-side stale (test fix) | **49** | F1 (17) + F2 (10) + F3 (5) + F4 (8) + F5 (1) + F6 (1) + F7 (1) + F8 (1) + F9 (4) + F10 (1) |
 | **C** — deprecated (xfail/skip marker) | **0** | — |
-| **Total** | **48** | 9 |
+| **Total** | **49** | 10 |
 
-Spec 022 estimate was (A) 5 / (B) 25 / (C) 11; **actual is (A) 0 / (B) 48 / (C) 0**. All 48 failures are spec 020/017/018/019 cutover drift inside test fixtures and helper code — no test in the carry-over set asserts a contract production currently violates, and no test asserts behavior the project has *removed*. Every failing test still has a meaningful intent that can be preserved by updating its inputs / patch path / seed layout to the post-cutover authority.
+Spec 022 estimate was (A) 5 / (B) 25 / (C) 11; **actual is (A) 0 / (B) 49 / (C) 0**. All 48 failures are spec 020/017/018/019 cutover drift inside test fixtures and helper code — no test in the carry-over set asserts a contract production currently violates, and no test asserts behavior the project has *removed*. Every failing test still has a meaningful intent that can be preserved by updating its inputs / patch path / seed layout to the post-cutover authority.
 
 ---
 

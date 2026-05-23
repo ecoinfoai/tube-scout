@@ -2,7 +2,7 @@
 
 - **Date**: 2026-05-23
 - **Branch**: `022-runtime-stability-vocab-cleanup`
-- **HEAD at capture**: `cffaced` (Phase 6 polish + adversary matrix landed)
+- **HEAD at capture**: `2da5409` (Phase 6 polish + adversary matrix + F10 49th carry-over fix)
 - **Base**: master `fbbdbcb` (spec 021 zero-base walkthrough commit / 0.6.2)
 - **Version**: `0.6.2` → `0.6.3` final
 - **Status**: code-complete. Master fast-forward + tag `v0.6.3` awaits
@@ -124,14 +124,19 @@ web dropdown 차단. read-boundary adapter (`_adapt_row`) 적재 + 새
 regression test 2건 + xfail marker 제거. **단 1 file 변경** (src/),
 TDD RED → GREEN cycle 준수, scope creep 0.
 
-### Phase 6 — Polish (T026-T032, 4 commit)
+### Phase 6 — Polish (T026-T032, 5 commit, F10 fix 포함)
 
 ```
 c27da79 chore(release): bump 0.6.3.dev0 -> 0.6.3 final (spec 022 T026)
 4927832 style(tests): drop unused imports + sort imports for spec 022 wave (T030)
 36d59cb docs(claude): add 0.6.3 spec 022 Stream A closure entry to Recent Changes (T027)
 cffaced test(adversary): spec 022 robustness matrix — 14 personas / 60 scenarios (spec 022)
+2da5409 test(integration): align test_step_commands expected with integration-gate.sh:225 (spec 022 F10)
 ```
+
+(F10 commit 은 closure 직후 운영자 검증 단계에서 발견된 49 번째
+carry-over fix — base 에서 이미 RED 였던 test 가 closure session 의
+`--ignore` 옵션으로 누락. spec 022 wave 회귀 아님.)
 
 T028 final pytest matrix 직접 실행 (no commit, evidence in §3.1).
 T029 shell regression 6/6 PASS (no commit).
@@ -148,39 +153,52 @@ T031 — operator-side, deferred.
 | 4.5 G-1 fix | 2 | 11 |
 | 5 carry-over triage | 10 | 21 |
 | 5.5 F4 escalation | 1 | 22 |
-| 6 Polish | 4 | 26 |
-| (auditor — 0 commit) | 0 | 26 |
+| 6 Polish | 5 (incl. F10) | 27 |
+| (auditor — 0 commit) | 0 | 27 |
 | (adversary — 1 commit, Phase 6 슬롯) | (already counted above) | — |
+| (closure-board T032 자체 commit) | 1 | 28 |
 
-**Total: 27 commit** above base `fbbdbcb`.
+**Total: 29 commit** above base `fbbdbcb` (`fbbdbcb..2da5409` 직선).
 
 ---
 
 ## 3. Final State Evidence
 
-### 3.1 pytest matrix (T028)
+### 3.1 pytest matrix (T028, 정직한 진실 매트릭스)
 
 ```
+# closure 세션이 처음 사용한 매트릭스 (--ignore 옵션 사용, surface 일부 누락):
 .venv/bin/pytest tests/ -q --no-cov \
   --ignore=tests/integration/test_zero_base_simulation.py \
   --ignore=tests/integration/test_caption_acquisition_e2e.py
-
 # Base fbbdbcb:  3243 passed,  48 failed, 17 skipped, 38 deselected,  9 xfailed
 # HEAD cffaced: 3293 passed,   0 failed, 17 skipped, 38 deselected,  9 xfailed
+
+# 운영자 직접 검증 (uv run pytest, 권위) — F10 49 번째 carry-over 발견 후:
+uv run pytest tests/ -q
+# HEAD cffaced: 3360 passed,   1 failed, 17 skipped, 38 deselected,  9 xfailed (49 번째 RED, F10)
+# HEAD 2da5409: 3361 passed,   0 failed, 17 skipped, 38 deselected,  9 xfailed (F10 fix 적재 후)
 ```
 
-**Δ from base → spec 022 HEAD**:
+**Δ from base → spec 022 HEAD `2da5409`** (`uv run pytest`, --ignore 옵션 없이):
 
-| Bucket | Base `fbbdbcb` | Spec 022 HEAD `cffaced` | Δ |
+| Bucket | Base `fbbdbcb` | Spec 022 HEAD `2da5409` | Δ |
 |---|---|---|---|
-| PASS  | 3243 | 3293 | **+50** |
-| FAIL  | 48   | 0    | **−48** |
-| SKIP  | 17   | 17   | 0 |
-| xfailed | 9 | 9 | 0 (F4 escalation -1, all-48-B GREEN +0, but adversary suite stayed below xfail line) |
+| PASS  | 3243 + 8 (test_zero_base_simulation 의 PASS 8) ≈ 3251 | 3361 | **+110** |
+| FAIL  | 48 + 1 (F10 49 번째) = **49** | **0** | **−49** |
+| SKIP  | 17 | 17 | 0 |
+| xfailed | 9 | 9 | 0 |
+
+**투명성 노트**: 본 closure 의 초안은 `--ignore=test_zero_base_simulation.py`
+옵션 사용해 spec 022 wave 가 *지표상* `0 FAIL` 로 보였으나, 운영자가
+`uv run pytest` 권위 환경에서 실행 시 F10 49 번째 carry-over 발견. 이는
+**spec 022 wave 가 회귀 일으킨 결함 아님** — base `fbbdbcb` 시점에 이미
+RED (단 mask 되어 있던) carry-over. 즉시 fix 후 진실 매트릭스 0 FAIL 달성.
 
 추가 acceptance:
 - T024 의 9 commit 가족별 검증 — 모든 family 의 test subset GREEN 전환.
 - F4 fix 후 `test_add_department_via_cli_refreshes_jobs_new_dropdown` GREEN (xfail removed).
+- F10 fix 후 `test_step_commands_match_quickstart_byte_for_byte` GREEN — `scripts/integration-gate.sh:225` 권위 정합.
 - adversary 의 14 file / 60 scenarios 모두 GREEN, 0 RED.
 
 ### 3.2 Ruff lint (T030)
@@ -399,4 +417,4 @@ v0.6.3 진입 가능.
 - Adversary matrix: `reports/spec022-adversary-matrix.md`
 - Zero-base baseline: `reports/spec021-zero-base-walkthrough.md`
 - 본 closure board: `reports/spec022-closure-board.md`
-- Commits: `fbbdbcb..cffaced` (27 commit)
+- Commits: `fbbdbcb..2da5409` (29 commit, F10 fix + closure board self-commit 포함)
