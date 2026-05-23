@@ -160,18 +160,27 @@ ebb10fd docs(services): scrub dead pointer in reuse_review docstring
 13 GREEN tests. `services/reuse_review.py` + 3 신규 POST endpoint + static
 HTML report 의 review_status 기반 visual demotion (FR-C-9).
 
-### Phase 6 — Closure Protocol Meta (T059-T062, 본 phase 3-4 commit)
+### Phase 6 — Closure Protocol Meta (T059-T062, 4-5 commit)
 
 ```
-(예정) docs(reports): create spec 023 closure board (T059)
-(예정) docs(reports): create closure board template (T060)
-(예정) docs(reports): authority reconciliation matrix (T061)
-(예정) docs(reports): T062 test sweep evidence (or merged)
+4ad7b40 docs(reports): create spec 023 closure board (T059)
+2bbdb74 docs(reports): create closure board template with 3 NON-NEGOTIABLE gates (T060)
+bcc8434 docs(reports): authority reconciliation matrix vs spec 011 권위 (T061)
+e8dfbff style(tests): ruff cleanup on spec 023 test files (F401, UP017)
+(예정)   docs(reports): T062 master baseline Δ + closure board final update
 ```
 
 본 Phase 6 = 메타 산출물 (closure board + 영구 template + 권위 정합 매트릭스
-+ test sweep 증거). 운영자 sign-off cell ⬜ 보존 — *operator acceptance 시점*
-에 ✅ + 1-line 직접 적재.
++ ruff 클린 + T062 test sweep 증거 + master baseline Δ). 운영자 sign-off cell
+⬜ 보존 — *operator acceptance 시점* 에 ✅ + 1-line 직접 적재.
+
+T062 sweep evidence:
+- spec 023 HEAD `ebb10fd`: `tail` log at `/tmp/.../tasks/bfr3inuci.output` (last
+  3 lines: `62 failed, 2644 passed, 10 skipped, 34 deselected, 6 xfailed, 3
+  warnings in 253.12s`).
+- master baseline `d9abbc3`: `tail` log at `/tmp/.../tasks/bwtas2kn9.output`
+  (last 3 lines: `58 failed, 2507 passed, 19 skipped, 34 deselected, 6 xfailed,
+  3 warnings in 223.33s`).
 
 ### Phase 합계
 
@@ -185,10 +194,10 @@ HTML report 의 review_status 기반 visual demotion (FR-C-9).
 | 4-A Rust match_spans INSERT | 3 | 27 |
 | 4-B Python admin UI + narrative | 9 | 36 |
 | 5 US3 review workflow | 6 | 42 |
-| 6 Closure meta (본 phase) | 3-4 | **45-46** |
+| 6 Closure meta (본 phase) | 4-5 | **46-47** |
 
-**Total ≈ 45-46 commit** above base `d9abbc3` (closure meta self-commit
-포함 추정).
+**Total ≈ 46-47 commit** above base `d9abbc3` (closure meta self-commits
+T059/T060/T061 + ruff cleanup + T062 update = 5 commit 의 wave 종결).
 
 ---
 
@@ -205,12 +214,16 @@ uv run pytest tests/unit tests/integration tests/contract --no-cov -q -ra
 
 T062 결과 (HEAD `ebb10fd` + Phase 6 docs-only quickstart 마커 fix 적용 후):
 
-| Bucket | spec 023 HEAD | master baseline `d9abbc3` | Δ |
-|---|---|---|---|
-| PASS  | 2644 | _baseline sweep 진행 — 본 row 적재 시 갱신_ | _T062 자동 기록 (신규 RED 0 기대)_ |
-| FAIL  | 62 | _baseline sweep 진행_ | _T062 자동 기록_ |
-| SKIP  | 10 | _baseline sweep 진행_ | _T062 자동 기록_ |
-| xfailed | 6 | _baseline sweep 진행_ | _T062 자동 기록_ |
+| Bucket | spec 023 HEAD `ebb10fd` | master baseline `d9abbc3` | Δ | Note |
+|---|---|---|---|---|
+| PASS  | 2644 | 2507 | **+137** | spec 023 신규 GREEN 47+ test + worker_protocol 9 test (master SKIP → spec 023 PASS 5 / FAIL 4) + 기타 spec 023 routes / models / orchestrator GREEN |
+| FAIL  | 62 | 58 | **+4** | 4 worker_protocol test 가 master 에서는 worker binary 부재로 SKIP → spec 023 cargo build 가 binary 생성하여 latent `phase=done` line 결함 surface 노출 (spec 019 era issue, spec 023 회귀 아님) |
+| SKIP  | 10 | 19 | **−9** | 9 worker_protocol test 가 SKIP 해제 (binary 빌드됨) — net SKIP 감소 |
+| xfailed | 6 | 6 | 0 | 변경 없음 (spec 022 baseline 보존) |
+
+**Δ 결론**: PASS +137 (47+ 신규 GREEN + 9 SKIP→실행 전환 중 5 PASS) /
+FAIL +4 (전부 worker_protocol latent issue surface 노출 — spec 023 회귀 아님,
+spec 019 era 결함이 cargo build 통해 가시화).
 
 **Pre-existing failures (knowingly carried — spec 022 carry-over inventory 동일)**:
 
@@ -253,11 +266,14 @@ carry-over* 또는 *master baseline 의 동일 surface*. spec 023 wave 가 회�
 
 ```
 uv run ruff check .
-# Expected: All checks passed!
 ```
 
-Phase 4-B (`c718f0a style: ruff cleanup`) 가 spec 023 신규 src/ 파일에 대해
-선제 cleanup 완료 — 본 Phase 6 시점에 *추가 ruff 위반 0* 기대.
+| Category | Count |
+|---|---|
+| Spec 023 신규 src/ 위반 | **0** (Phase 4-B `c718f0a` 선제 cleanup) |
+| Spec 023 신규 tests/ 위반 | **0** (Phase 6 `e8dfbff` post-Phase 5 cleanup — 3 issue auto-fixed: F401 + 2 UP017) |
+| Pre-existing spec 020 src/ E501 carry-over (admin.py:272 / registry_legacy_migration.py:78,173 / registry_writer.py:270) | 4 (spec 022 closure §5 carry-over 8 — *out of spec 023 scope*) |
+| **Spec 023 wave 신규 ruff 위반** | **0** |
 
 ### 3.3 Rust cargo test
 
