@@ -236,8 +236,13 @@ def test_process_audio_transcript_json_written(tmp_path: Path) -> None:
     from tube_scout.cli.main import app
 
     runner = CliRunner()
+    # Spec 020 F-3 invariant §5: ASR runs in an isolated venv subprocess.
+    # The collect.py code path here calls ``transcribe_via_isolated_venv``,
+    # not the in-process ``transcribe_audio`` (which would re-introduce
+    # the main-venv torch leak F-3 closed). Patch the production-actual
+    # call site.
     with patch("tube_scout.services.audio_extract.extract_wav_16k_mono", side_effect=fake_extract_wav), \
-         patch("tube_scout.services.asr.transcribe_audio", return_value=asr_result), \
+         patch("tube_scout.services.asr.transcribe_via_isolated_venv", return_value=asr_result), \
          patch("tube_scout.services.audio_fingerprint.extract_chromaprint_fingerprint", return_value=(b"\x00" * 4, 1.0)), \
          patch("tube_scout.storage.content_db.insert_audio_fingerprint"):
         runner.invoke(app, [
