@@ -680,27 +680,49 @@ class TestConcurrencyChaosAgent:
         assert run1.exists()
         assert run2.exists()
 
-    def test_old_format_registry_extra_fields(self, tmp_path: Path) -> None:
-        """Registry with extra unknown fields from future version should load."""
+    def test_old_format_registry_extra_fields(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Registry with extra unknown fields from future version should load.
+
+        Spec 020 F-1 moved the authority to unified departments.json
+        (CONFIG_DIR), and the legacy-channels.json migration refuses
+        non-TTY operation when display_name / secret_env_var are
+        missing. To preserve this test's "extra fields are silently
+        ignored" intent under the new contract, we pre-seed
+        ``departments.json`` directly (Pydantic's default
+        ``extra="ignore"`` semantics on DepartmentEntry handles the
+        forward-compat behavior the spec 005 mental model originally
+        tested via channels.json).
+        """
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        monkeypatch.setenv("TUBE_SCOUT_CONFIG_DIR", str(config_dir))
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
-        channels_file = tokens_dir / "channels.json"
+        departments_file = config_dir / "departments.json"
+        # ASCII alias to satisfy spec 020 F-1 pattern; extra fields
+        # ("new_v5_field" / "analytics_enabled") simulate a forward-compat row.
         data = {
-            "간호학과": {
-                "alias": "간호학과",
-                "channel_id": "UCtest123456789012345678",
-                "channel_name": "Test Channel",
-                "registered_at": "2026-04-01T00:00:00",
-                "last_used_at": "2026-04-01T00:00:00",
-                "token_path": "/tmp/token.json",
-                "new_v5_field": "should be ignored",
-                "analytics_enabled": True,
-            }
+            "departments": [
+                {
+                    "alias": "nursing-extra",
+                    "display_name": "Test Channel",
+                    "channel_id": "UCtest123456789012345678",
+                    "secret_env_var": "TUBE_SCOUT_NURSING_EXTRA_TOKEN",
+                    "created_at": "2026-04-01T00:00:00+00:00",
+                    "updated_at": "2026-04-01T00:00:00+00:00",
+                    "new_v5_field": "should be ignored",
+                    "analytics_enabled": True,
+                }
+            ]
         }
-        channels_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        departments_file.write_text(
+            json.dumps(data, ensure_ascii=False), encoding="utf-8"
+        )
         loaded = load_registry(tokens_dir)
-        assert "간호학과" in loaded
-        assert loaded["간호학과"].channel_id == "UCtest123456789012345678"
+        assert "nursing-extra" in loaded
+        assert loaded["nursing-extra"].channel_id == "UCtest123456789012345678"
 
     def test_old_format_parsed_title_missing_optional_fields(self) -> None:
         """ParsedTitle from old serialized data with missing optionals should load."""
