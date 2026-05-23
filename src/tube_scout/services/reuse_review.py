@@ -3,8 +3,8 @@
 Spec 023 Phase 5 US3 — single source of truth for review state
 transitions, phrase whitelist registration, and baseline corpus seed
 registration. Per Constitution Principle IV, the admin web UI POST
-handlers + any future ``tube-scout reuse review`` CLI command share
-this module so the state machine is enforced in one place.
+handlers + any future ``reuse review`` CLI command share this module
+so the state machine is enforced in one place.
 
 Boundary contract:
     - Inputs validated at the service entry point (boundary §3.2.1).
