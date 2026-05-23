@@ -1,13 +1,22 @@
-"""SQLite schema migration runner for spec 019 (v4 -> v5).
+"""SQLite schema migration runners for spec 019 (v4 -> v5) and spec 022 (v5 -> v6).
 
-This module hosts the Python runner that wraps
-``src/tube_scout/storage/migrations/v5.sql`` with the pre-conditions,
-backup, and idempotency guards mandated by
-``specs/019-reuse-rust-worker/contracts/sqlite-schema.md`` §1, §3, §8.
+This module hosts the Python runners that wrap the corresponding SQL files
+under ``src/tube_scout/storage/migrations/`` (``v5.sql`` and ``v6.sql``)
+with the pre-conditions, backup, and idempotency guards mandated by
+``specs/019-reuse-rust-worker/contracts/sqlite-schema.md`` §1, §3, §8 and
+``specs/022-runtime-stability-vocab-cleanup`` F13.
 
-The SQL file is the source of truth for the DDL; this runner exists
-because SQLite's ``ALTER TABLE ADD COLUMN`` does not support
-``IF NOT EXISTS`` and therefore is not safely re-runnable on its own.
+The SQL files are the source of truth for the DDL; the runners exist
+because:
+
+* v5: SQLite's ``ALTER TABLE ADD COLUMN`` does not support
+  ``IF NOT EXISTS`` and therefore is not safely re-runnable on its own.
+* v6: SQLite cannot ``DROP CONSTRAINT`` on a table-level UNIQUE in place,
+  so removal of the legacy
+  ``UNIQUE(source_video_id, target_video_id)`` requires a rename-copy-
+  drop sequence wrapped in a transaction; the runner adds the
+  idempotency stamp and the ``.v5.bak`` backup the SQL file itself
+  cannot express.
 """
 
 from __future__ import annotations
@@ -410,11 +419,20 @@ def migrate_to_v6(db_path: Path) -> None:
 
     The migration renames the existing table, recreates it without the
     legacy constraint (all 43 columns preserved byte-identical), copies
-    all rows, drops the rename target, and recreates all indexes.
+    all rows, drops the rename target, recreates all indexes, and
+    ensures the authoritative ``_schema_version`` table exists.
 
-    Idempotent: if ``_schema_version`` already contains a
-    ``('spec-022', 'v1')`` row, the function returns immediately without
-    touching the schema.
+    Boundary contract:
+
+    * Idempotent: if ``_schema_version`` already contains a
+      ``('spec-022', 'v1')`` row, the function returns immediately
+      without touching the schema.
+    * Tolerates a missing ``_schema_version`` table (e.g. a fresh DB
+      that never ran an earlier migration); the SQL file creates the
+      table ``IF NOT EXISTS`` before the stamp INSERT.
+    * Writes ``<db_path>.v5.bak`` (an out-of-band byte-identical copy)
+      before any destructive DDL runs, mirroring the v5 runner's
+      ``.v4.bak`` precedent so a manual rollback is always possible.
 
     Args:
         db_path: Filesystem path to the SQLite database to upgrade.
@@ -422,7 +440,9 @@ def migrate_to_v6(db_path: Path) -> None:
     Raises:
         FileNotFoundError: ``db_path`` does not exist on disk.
         MigrationPreconditionError: The ``comparison_results`` table is
-            absent from the database (pre-ingest state).
+            absent from the database (pre-ingest state). A missing
+            ``_schema_version`` table alone is *not* a precondition
+            failure — the runner creates it.
         sqlite3.Error: An underlying SQLite execution failure occurred.
     """
     db_path = Path(db_path)
@@ -430,12 +450,19 @@ def migrate_to_v6(db_path: Path) -> None:
         raise FileNotFoundError(f"Database file not found at {db_path}")
 
     # Idempotent guard: if v6 stamp is already present, this is a no-op.
+    # A missing ``_schema_version`` table surfaces as
+    # ``OperationalError: no such table`` — that is a legitimate
+    # boundary case (fresh DB, never migrated) and must fall through to
+    # the precondition check instead of crashing.
     check_conn = sqlite3.connect(str(db_path))
     try:
-        row = check_conn.execute(
-            "SELECT 1 FROM _schema_version "
-            "WHERE spec='spec-022' AND version='v1'"
-        ).fetchone()
+        try:
+            row = check_conn.execute(
+                "SELECT 1 FROM _schema_version "
+                "WHERE spec='spec-022' AND version='v1'"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = None
         if row is not None:
             return
     finally:
@@ -454,6 +481,11 @@ def migrate_to_v6(db_path: Path) -> None:
             raise MigrationPreconditionError(_V6_PRECONDITION_MESSAGE)
     finally:
         pre_conn.close()
+
+    # Out-of-band backup before any destructive DDL (parity with the v5
+    # runner's ``.v4.bak`` precedent).
+    backup_path = db_path.with_suffix(db_path.suffix + ".v5.bak")
+    shutil.copy2(db_path, backup_path)
 
     # Apply v6.sql inside an explicit transaction (autocommit mode).
     conn = sqlite3.connect(str(db_path), isolation_level=None)

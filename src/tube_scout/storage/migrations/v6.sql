@@ -165,7 +165,17 @@ DROP TABLE _v5_comparison_results;
 -- 5) Re-enable foreign keys.
 PRAGMA foreign_keys = ON;
 
--- 6) Recreate all indexes that existed on comparison_results.
+-- 6) Ensure the authoritative ``_schema_version`` table exists so the
+--    Python runner's stamp INSERT cannot trip on a fresh DB that never
+--    ran an earlier migration (Important Issue 1 boundary tightening).
+--    Spec 020 F-5 mandates the single-column-PK ``spec`` form.
+CREATE TABLE IF NOT EXISTS _schema_version (
+    spec       TEXT PRIMARY KEY,
+    version    TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+);
+
+-- 7) Recreate all indexes that existed on comparison_results.
 CREATE INDEX IF NOT EXISTS idx_cr_grade
     ON comparison_results(grade);
 

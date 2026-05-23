@@ -378,3 +378,69 @@ def test_migrate_v6_missing_table_raises(tmp_path: Path) -> None:
     assert "comparison_results" in str(exc_info.value).lower(), (
         f"error message should mention comparison_results, got: {exc_info.value!r}"
     )
+
+
+def test_migrate_v6_tolerates_missing_schema_version(tmp_path: Path) -> None:
+    """A DB with comparison_results but no _schema_version migrates cleanly.
+
+    Important Issue 1 boundary contract: the idempotency guard must not
+    crash on a fresh / hand-rolled DB whose ``_schema_version`` table has
+    not been created yet. The runner proceeds to the precondition check
+    and applies v6 normally, creating ``_schema_version`` along the way
+    so the final stamp INSERT succeeds.
+    """
+    db = tmp_path / "no_schema_version.db"
+    conn = sqlite3.connect(str(db))
+    try:
+        # No _schema_version table at all — only the v5 reuse_runs +
+        # comparison_results shape (with the legacy UNIQUE).
+        conn.executescript(
+            f"""
+            {_REUSE_RUNS_DDL};
+            {_COMPARISON_RESULTS_DDL};
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Must NOT raise — proceed through migration.
+    migrate_to_v6(db)
+
+    # Verify v6 was applied: legacy UNIQUE gone + spec-022 stamp present.
+    ddl = _get_comparison_results_ddl(db)
+    assert "UNIQUE(source_video_id, target_video_id)" not in ddl, (
+        "legacy UNIQUE must be removed even when _schema_version was absent"
+    )
+    conn = sqlite3.connect(str(db))
+    try:
+        rows = conn.execute(
+            "SELECT spec, version FROM _schema_version "
+            "WHERE spec='spec-022' AND version='v1'"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == 1, (
+        f"_schema_version must contain exactly 1 spec-022 v1 row, got {len(rows)}"
+    )
+
+
+def test_migrate_v6_creates_v5_backup_file(v5_db: Path) -> None:
+    """A ``<db>.v5.bak`` file is written before destructive DDL runs."""
+    backup = v5_db.with_suffix(v5_db.suffix + ".v5.bak")
+    assert not backup.exists(), "pre-condition: no stale backup present"
+
+    pre_bytes = v5_db.read_bytes()
+
+    migrate_to_v6(v5_db)
+
+    assert backup.exists(), (
+        f"expected backup file {backup} to exist after migrate_to_v6"
+    )
+    header = backup.read_bytes()[:16]
+    assert header.startswith(b"SQLite format 3"), (
+        f"backup file is not a SQLite database: header={header!r}"
+    )
+    assert backup.read_bytes() == pre_bytes, (
+        "backup must be a byte-identical copy of the pre-migration DB"
+    )
