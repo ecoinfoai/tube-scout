@@ -58,7 +58,7 @@ def _isolated_tokens_dir(
     tmp_path_factory: pytest.TempPathFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Path:
-    """Auto-isolate the OAuth tokens directory per test.
+    """Auto-isolate the OAuth tokens directory + unified registry per test.
 
     Spec 009 introduced a hard registry check (resolve_channel_alias) on
     every collect command. Without isolation, tests inherit the dev's
@@ -67,12 +67,25 @@ def _isolated_tokens_dir(
     TUBE_SCOUT_TOKENS_DIR at a fresh tmp dir AND pre-registers a
     "nursing" alias so existing tests that rely on a single registered
     alias (auto-select branch) or on alias="nursing" continue to work.
+
+    Spec 022 T024 F3 follow-up: spec 020 F-1 moved the registry
+    authority to ``<TUBE_SCOUT_CONFIG_DIR>/departments.json``. Tests
+    that call ``save_registry()`` (the legacy compat shim) now write
+    to the unified registry — so without isolating CONFIG_DIR per
+    test, any test that touches ``save_registry`` pollutes every
+    downstream test's view of the registry. Isolate CONFIG_DIR here
+    and pre-seed ``departments.json`` with the same ``nursing`` row
+    (in the spec 020 DepartmentEntry shape) so legacy-mental-model
+    tests continue to see a single registered alias.
     """
     import json
     from datetime import UTC, datetime
 
     tokens_dir = tmp_path_factory.mktemp("tube_scout_tokens")
     monkeypatch.setenv("TUBE_SCOUT_TOKENS_DIR", str(tokens_dir))
+
+    config_dir = tmp_path_factory.mktemp("tube_scout_config")
+    monkeypatch.setenv("TUBE_SCOUT_CONFIG_DIR", str(config_dir))
 
     now = datetime.now(UTC).isoformat()
     registry = {
@@ -87,6 +100,26 @@ def _isolated_tokens_dir(
     }
     (tokens_dir / "channels.json").write_text(json.dumps(registry), encoding="utf-8")
     (tokens_dir / "nursing.json").write_text("{}", encoding="utf-8")
+
+    # Pre-seed unified departments.json with the same "nursing" row so
+    # ``load_registry()`` returns the alias without needing the legacy
+    # migration path (which refuses non-TTY operation when
+    # display_name/secret_env_var are missing).
+    unified = {
+        "departments": [
+            {
+                "alias": "nursing",
+                "display_name": "Test Channel",
+                "channel_id": "UCxxxxxxxxxxxxxxxxxxxxxx",
+                "secret_env_var": "TUBE_SCOUT_NURSING_CLIENT_SECRET",
+                "created_at": now,
+                "updated_at": now,
+            }
+        ]
+    }
+    (config_dir / "departments.json").write_text(
+        json.dumps(unified), encoding="utf-8"
+    )
     return tokens_dir
 
 
