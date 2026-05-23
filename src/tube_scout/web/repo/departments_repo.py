@@ -33,6 +33,59 @@ from tube_scout.web.paths import get_config_dir
 _FILENAME = "departments.json"
 
 
+def _adapt_row(entry: dict[str, Any]) -> dict[str, Any]:
+    """Adapt a ``departments.json`` row to the spec 008 ``Department`` shape.
+
+    Spec 020 made ``tube_scout.models.department.DepartmentEntry``
+    (``alias`` / ``display_name`` / ``channel_id`` / ``secret_env_var`` /
+    ``created_at`` / ``updated_at`` / ``legacy_channels_json_migrated_at``)
+    the authoritative shape of ``departments.json``, but this web repo
+    still hydrates rows into the legacy spec 008 ``Department`` model
+    (``alias`` / ``display_name`` / ``channel_id_env`` /
+    ``client_secret_env`` / ``api_key_env`` / ``registered_at`` /
+    ``last_used_at``). Without this adapter, every CLI-written row
+    raises ``ValidationError('registered_at: Field required')`` on web
+    load (spec 022 T024 F4).
+
+    The mapping is intentionally lossy for fields the consumers do not
+    read: web routes and templates only consume ``.alias`` and
+    ``.display_name`` from ``Department``, so dropping
+    ``channel_id`` / ``secret_env_var`` / ``updated_at`` /
+    ``legacy_channels_json_migrated_at`` is invisible at runtime.
+
+    Args:
+        entry: A single row decoded from ``departments.json``. May be in
+            either spec 008 shape (``registered_at`` present) or spec 020
+            shape (``created_at`` present).
+
+    Returns:
+        A dict in spec 008 ``Department`` shape, ready for
+        ``Department.model_validate(...)``. Spec 020 rows are mapped via
+        ``created_at`` → ``registered_at`` with the spec-008-only env-var
+        fields defaulted to ``None``; legacy spec 008 rows are returned
+        unchanged (detected by ``registered_at`` key presence).
+
+    Notes:
+        Carry-over for spec 023: ``cli/admin.py:{570,574,589,596,858,894}``
+        and ``cli/collect.py:2543`` still read ``.channel_id_env`` /
+        ``.client_secret_env`` / ``.api_key_env``, which are ``None`` for
+        spec 020 rows. Those call sites are stale since the spec 020
+        cutover and need their own fix.
+    """
+    if "registered_at" in entry:
+        # Already in spec 008 shape — pass through unchanged.
+        return entry
+    return {
+        "alias": entry.get("alias"),
+        "display_name": entry.get("display_name"),
+        "channel_id_env": None,
+        "client_secret_env": None,
+        "api_key_env": None,
+        "registered_at": entry.get("created_at"),
+        "last_used_at": None,
+    }
+
+
 class DuplicateAliasError(ValueError):
     """Raised when the operator attempts to add a duplicate alias."""
 
@@ -142,8 +195,9 @@ class DepartmentsRepo:
             )
         rows = []
         for entry in entries:
+            adapted = _adapt_row(entry)
             try:
-                rows.append(Department.model_validate(entry))
+                rows.append(Department.model_validate(adapted))
             except ValidationError:
                 # Constitution II: do not silently drop invalid rows; surface to
                 # caller so the operator sees the malformed entry immediately.

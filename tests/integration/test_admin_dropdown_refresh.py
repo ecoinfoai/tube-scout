@@ -43,20 +43,6 @@ def cli_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return tmp_path
 
 
-@pytest.mark.xfail(
-    reason=(
-        "spec 022 T024 F4 — adding --channel-id makes the CLI step succeed, "
-        "but the dropdown still fails because src/tube_scout/web/models.Department "
-        "(registered_at) and src/tube_scout/models/department.DepartmentEntry "
-        "(created_at/updated_at) are two unreconciled views of the same "
-        "departments.json file. The web DepartmentsRepo._load_from_disk "
-        "raises ValidationError('registered_at: Field required') on rows "
-        "written by registry_writer.add_entry. This is a production gap "
-        "(missing schema adapter), not a test-side staleness; xfailed here "
-        "to surface to the lead per T024 escalation protocol."
-    ),
-    strict=False,
-)
 async def test_add_department_via_cli_refreshes_jobs_new_dropdown(
     cli_env: Path,
 ) -> None:
