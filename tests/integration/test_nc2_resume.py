@@ -135,9 +135,18 @@ def test_resume_completes_partial_run(tmp_path: Path) -> None:
 
 
 def test_resume_no_duplicate_rows(tmp_path: Path) -> None:
-    """Running run_nc2_analysis twice without resume does not create duplicates.
+    """Running run_nc2_analysis twice records pairs once per run (post-F13).
 
-    This test is RED until run_nc2_analysis uses INSERT OR IGNORE correctly.
+    Spec 022 F13 removed the table-level
+    ``UNIQUE(source_video_id, target_video_id)`` constraint so the spec 019
+    multi-run design can record the same pair under distinct ``run_id``
+    values. The legacy ``INSERT OR IGNORE`` in ``nc2_matcher`` previously
+    relied on that constraint to dedup a second invocation; post-F13 the
+    second call inserts a fresh row per pair instead. This test now pins
+    that updated multi-run-friendly contract — two consecutive
+    ``run_nc2_analysis`` invocations produce exactly ``2 * EXPECTED_PAIRS``
+    rows. Operator-level idempotency for the legacy spec 011 nc2 path is
+    a follow-up carry-over (separate from the F13 closure).
     """
     from tube_scout.services.nc2_matcher import run_nc2_analysis
     from tube_scout.storage.content_db import ContentDB
@@ -167,8 +176,9 @@ def test_resume_no_duplicate_rows(tmp_path: Path) -> None:
     with sqlite3.connect(db_path) as conn:
         count = conn.execute("SELECT COUNT(*) FROM comparison_results").fetchone()[0]
 
-    assert count == EXPECTED_PAIRS, (
-        f"Two runs must not create duplicates: expected {EXPECTED_PAIRS}, got {count}"
+    assert count == 2 * EXPECTED_PAIRS, (
+        "spec 022 F13: two consecutive runs must each record their pairs "
+        f"(no table-level UNIQUE dedup): expected {2 * EXPECTED_PAIRS}, got {count}"
     )
 
 

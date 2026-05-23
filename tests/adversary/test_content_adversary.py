@@ -145,18 +145,37 @@ class TestConcurrentDBAccess:
         assert result["status"] == "collected"
 
     def test_duplicate_comparison_pair(self, tmp_path: Path) -> None:
+        # Spec 022 F13: the legacy UNIQUE(source_video_id, target_video_id)
+        # constraint was intentionally removed so the spec 019 multi-run
+        # design can record the same pair across distinct run_ids. The
+        # per-run uniqueness is now enforced by the partial UNIQUE index
+        # idx_comparison_results_unique_pair_per_run on
+        # (run_id, video_a_id, video_b_id) only. A second insert with the
+        # spec 011 pair-naming convention therefore SUCCEEDS and produces
+        # two rows. The previous assertion (expecting IntegrityError) is
+        # the F13 stale contract and is replaced by the row-count check
+        # below. See specs/022-runtime-stability-vocab-cleanup F13.
         db = ContentDB(tmp_path / "test.db")
         db.insert_comparison(
             source_video_id="v1", target_video_id="v2",
             professor="Kim", course="Math", week=1, session=1,
             year_from=2025, year_to=2026,
         )
-        with pytest.raises(sqlite3.IntegrityError):
-            db.insert_comparison(
-                source_video_id="v1", target_video_id="v2",
-                professor="Kim", course="Math", week=1, session=1,
-                year_from=2025, year_to=2026,
-            )
+        db.insert_comparison(
+            source_video_id="v1", target_video_id="v2",
+            professor="Kim", course="Math", week=1, session=1,
+            year_from=2025, year_to=2026,
+        )
+        with sqlite3.connect(str(tmp_path / "test.db")) as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM comparison_results "
+                "WHERE source_video_id = ? AND target_video_id = ?",
+                ("v1", "v2"),
+            ).fetchone()[0]
+        assert count == 2, (
+            "spec 022 F13: duplicate (source_video_id, target_video_id) "
+            f"inserts must coexist; got {count} rows"
+        )
 
 
 class TestChangeRateEdgeCases:
