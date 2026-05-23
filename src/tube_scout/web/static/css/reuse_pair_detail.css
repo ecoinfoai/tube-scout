@@ -1,0 +1,129 @@
+/* Spec 023 admin reuse pair detail page styles (T044).
+ *
+ * Minimal styling layered over app.css. The page is operator-facing
+ * and lives under /admin/, so the visual palette mirrors the existing
+ * spec 008 admin surfaces without introducing a new design system.
+ */
+
+.pair-header {
+  margin-bottom: 1rem;
+}
+
+.pair-header h2 {
+  margin: 0 0 0.25rem 0;
+  font-size: 1.4rem;
+}
+
+.pair-header .pair-meta {
+  color: #555;
+  font-size: 0.95rem;
+}
+
+section.raw-signals,
+section.blend-decision,
+section.match-spans,
+section.fingerprint-align,
+section.layer-attribution,
+section.narrative,
+section.review-workflow,
+section.export {
+  margin: 1.25rem 0;
+  padding: 0.75rem 1rem;
+  background: #fff;
+  border: 1px solid #e2e2e2;
+  border-radius: 6px;
+}
+
+section h3 {
+  margin: 0 0 0.5rem 0;
+  font-size: 1.05rem;
+  border-bottom: 1px solid #eee;
+  padding-bottom: 0.25rem;
+}
+
+section table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+section table th,
+section table td {
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid #f0f0f0;
+  text-align: left;
+  vertical-align: top;
+  font-size: 0.92rem;
+}
+
+section table th {
+  width: 16rem;
+  color: #444;
+  font-weight: 600;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-radius: 12px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.badge-high {
+  background: #fde0e1;
+  color: #a00b1c;
+}
+
+.badge-medium {
+  background: #fff1c1;
+  color: #946600;
+}
+
+.badge-low {
+  background: #e0ecf8;
+  color: #1f4d7b;
+}
+
+.badge-demoted {
+  background: #ddd;
+  color: #444;
+  margin-left: 0.4rem;
+}
+
+.warning {
+  background: #fff4e5;
+  border-left: 3px solid #d99b2c;
+  padding: 0.35rem 0.6rem;
+  margin: 0.5rem 0;
+}
+
+.note {
+  color: #666;
+  font-size: 0.88rem;
+}
+
+.export-links {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.export-links li {
+  margin: 0.2rem 0;
+}
+
+.export-links a {
+  display: inline-block;
+  padding: 0.25rem 0.6rem;
+  background: #f3f6fa;
+  border: 1px solid #c4d2e2;
+  border-radius: 4px;
+  text-decoration: none;
+  color: #1f4d7b;
+}
+
+.export-links a:hover {
+  background: #e3edf8;
+}
