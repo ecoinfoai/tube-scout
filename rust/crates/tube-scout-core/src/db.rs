@@ -95,6 +95,7 @@ ON CONFLICT(run_id, video_a_id, video_b_id) DO UPDATE SET
     span_info_json = excluded.span_info_json,
     confidence = excluded.confidence,
     evaluated_at = excluded.evaluated_at
+RETURNING id
 "#;
 
 /// Upsert a row in `reuse_checkpoints` so that exactly one row per

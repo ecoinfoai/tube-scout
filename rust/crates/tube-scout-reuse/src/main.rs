@@ -29,8 +29,8 @@ use clap::Parser;
 use rusqlite::Connection;
 
 use tube_scout_core::db::{
-    open_writable, DELETE_CHECKPOINT, INSERT_COMPARISON_RESULT, UPDATE_RUN_PROGRESS,
-    UPDATE_RUN_TERMINAL,
+    insert_match_spans, open_writable, MatchSpanRow, DELETE_CHECKPOINT,
+    INSERT_COMPARISON_RESULT, UPDATE_RUN_PROGRESS, UPDATE_RUN_TERMINAL,
 };
 use tube_scout_core::parquet_io::{load_embeddings, EmbeddingsMatrix};
 use tube_scout_core::types::{ConfidenceLabel, Pair};
@@ -39,7 +39,7 @@ use tube_scout_reuse::checkpoint::Checkpoint;
 use tube_scout_reuse::pair_iter::PairIterator;
 use tube_scout_reuse::progress::{Phase, ProgressEmitter, WorkerSummary};
 use tube_scout_reuse::tier1::{self, Tier1Evaluation};
-use tube_scout_reuse::tier2::{self, CaptionSegment, SideInputs, Tier2Outcome};
+use tube_scout_reuse::tier2::{self, CaptionSegment, SideInputs, SpanInfo, Tier2Outcome};
 
 /// One pair's outcome accumulated in the batch before commit.
 ///
@@ -655,19 +655,41 @@ fn commit_batch(
                 }
                 None => (None, None, None),
             };
-            insert_stmt
-                .execute(rusqlite::params![
-                    run_id,
-                    pair.a,
-                    pair.b,
-                    cosine_score,
-                    fp_hamming,
-                    evidence_score,
-                    span_json,
-                    confidence_str,
-                    now,
-                ])
-                .context("INSERT comparison_results row")?;
+            // The spec 022 F12 INSERT uses `ON CONFLICT … DO UPDATE …
+            // RETURNING id` so we recover the autoincrement PK of the
+            // row (whether freshly INSERTed or UPDATEd on a re-run).
+            // `last_insert_rowid()` would be wrong on the UPDATE branch
+            // — RETURNING is the contract that survives both branches.
+            let comparison_id: i64 = insert_stmt
+                .query_row(
+                    rusqlite::params![
+                        run_id,
+                        pair.a,
+                        pair.b,
+                        cosine_score,
+                        fp_hamming,
+                        evidence_score,
+                        span_json,
+                        confidence_str,
+                        now,
+                    ],
+                    |row| row.get::<_, i64>(0),
+                )
+                .context("INSERT comparison_results row (RETURNING id)")?;
+
+            // Spec 023 R-7 (rust_worker.md §2.3): match_spans rows live
+            // inside the SAME transaction as their parent
+            // comparison_results row so a partial flush cannot orphan
+            // span rows. The spec 019 `span_info_json` column is left
+            // populated above as a transitional cache (data-model.md
+            // §8 — removal deferred to spec 024).
+            if let Some(outcome) = &commit.tier2 {
+                if !outcome.spans.is_empty() {
+                    let span_rows = match_spans_from_tier2(&outcome.spans);
+                    insert_match_spans(&tx, comparison_id, &span_rows)
+                        .context("INSERT match_spans rows for pair")?;
+                }
+            }
         }
 
         Checkpoint::commit(&tx, run_id, last_pair_idx)
@@ -949,6 +971,26 @@ fn load_captions_for_pool(
         }
     }
     out
+}
+
+/// Adapt the tier-2 `SpanInfo` slice into the `MatchSpanRow` boundary
+/// shape consumed by `tube_scout_core::db::insert_match_spans`.
+///
+/// The tier-2 struct carries a `token_count` field used for downstream
+/// scoring; the `match_spans` table does not store it (the v7 schema
+/// only persists the 4 time fields + the length + the two boolean
+/// flags + the optional text sample). Conversion here keeps the boundary
+/// surface narrow per data-model.md §2.
+fn match_spans_from_tier2(spans: &[SpanInfo]) -> Vec<MatchSpanRow> {
+    spans
+        .iter()
+        .map(|s| MatchSpanRow {
+            start_a_seconds: s.start_a,
+            end_a_seconds: s.end_a,
+            start_b_seconds: s.start_b,
+            end_b_seconds: s.end_b,
+        })
+        .collect()
 }
 
 /// Enumerate videos that lack *both* a fingerprint and captions.
