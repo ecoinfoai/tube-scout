@@ -54,13 +54,40 @@ pub fn open_writable(db_path: &Path) -> Result<Connection> {
 /// Upsert a row in `comparison_results` keyed by `(run_id, video_a_id,
 /// video_b_id)`, binding the 7 new spec 019 columns (data-model.md
 /// §"Comparison Result").
+// Spec 022 F12 — schema unification compatibility layer.
+//
+// spec 020's `_schema_version` consolidation preserved both spec 011's
+// legacy analysis columns (`source_video_id`/`target_video_id` NOT NULL,
+// `i1_hash_match` NOT NULL, `created_at` NOT NULL, `matching_mode` NOT
+// NULL DEFAULT 'M-default') *and* spec 019's worker columns
+// (`video_a_id`/`video_b_id` + tier1/tier2/confidence). The Rust worker
+// originally bound only the spec 019 columns, so the NOT NULL
+// constraints on the spec 011 columns fired at commit time with
+// "comparison_results.source_video_id NOT NULL constraint failed".
+//
+// This INSERT mirrors `?2`/`?3` into both column families so a single
+// transaction satisfies both spec 011 readers (`reporting/professor_nc2.py`)
+// and spec 019 readers (`services/reuse_report.py`, the HTML templates).
+// `?9` (the worker's `evaluated_at` ISO timestamp) is mirrored to
+// `created_at` so spec 011 readers see a non-NULL row-creation time.
+// `i1_hash_match` and `matching_mode` carry literal NOT NULL defaults
+// that match the spec 011 contract — the spec 019 worker does not
+// produce hash-match or matching-mode signals, and downstream spec 023
+// enrichment is the long-term home for those columns.
+//
+// Cross-Spec Boundary: this is a B-3 boundary modification (the Rust
+// worker SQL changes), documented in `reports/spec022-closure-board.md`
+// §1. The worker binary still runs the spec 019 algorithm verbatim;
+// only the persistence layer's compatibility surface is widened.
 pub const INSERT_COMPARISON_RESULT: &str = r#"
 INSERT INTO comparison_results (
     run_id, video_a_id, video_b_id,
+    source_video_id, target_video_id,
     tier1_cosine_score, tier1_fp_hamming,
     tier2_evidence_score, span_info_json, confidence,
-    evaluated_at
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+    evaluated_at, created_at,
+    i1_hash_match, matching_mode
+) VALUES (?1, ?2, ?3, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, 0, 'M-default')
 ON CONFLICT(run_id, video_a_id, video_b_id) DO UPDATE SET
     tier1_cosine_score = excluded.tier1_cosine_score,
     tier1_fp_hamming = excluded.tier1_fp_hamming,
