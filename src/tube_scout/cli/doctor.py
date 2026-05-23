@@ -742,6 +742,153 @@ def _check_main_venv_leak() -> _CheckResult:
     )
 
 
+def _iter_content_reuse_dbs(data_root: object | None = None) -> list[object]:
+    """Enumerate ``data/*/02_analyze/content/content_reuse.db`` paths.
+
+    Spec 023 T064: doctor surface advertises spec 023 v7 migration
+    progress across every department present on disk. Returns an empty
+    list when ``data/`` is absent (e.g. fresh checkout) so the probes
+    short-circuit to ``N/A`` rather than FAIL.
+
+    Args:
+        data_root: Override for the data root (Path-like). Defaults to
+            ``./data`` relative to ``Path.cwd()``.
+
+    Returns:
+        Sorted list of ``Path`` objects to existing ``content_reuse.db``
+        files (may be empty).
+    """
+    from pathlib import Path  # noqa: PLC0415
+
+    root = Path(str(data_root)) if data_root is not None else Path("data")
+    if not root.is_dir():
+        return []
+    return sorted(root.glob("*/02_analyze/content/content_reuse.db"))
+
+
+def _check_content_reuse_v7_stamp() -> _CheckResult:
+    """Verify each ``content_reuse.db`` carries the spec 023 v7 stamp.
+
+    Spec 023 T064: PASS when every discovered database has a row
+    ``('spec-023', 'v1')`` in ``_schema_version``. Runs in milliseconds
+    (single ``SELECT 1`` per file, no model load, no GPU). Returns N/A
+    when no databases are present on disk (fresh checkout / pre-ingest).
+    """
+    dbs = _iter_content_reuse_dbs()
+    label = "SQLite v7 stamp"
+    if not dbs:
+        return _CheckResult(
+            label,
+            _WARN,
+            "no content_reuse.db found under data/ — run `tube-scout collect ingest` first",
+        )
+
+    missing: list[str] = []
+    errors: list[str] = []
+    for db_path in dbs:
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            try:
+                row = conn.execute(
+                    "SELECT 1 FROM _schema_version "
+                    "WHERE spec='spec-023' AND version='v1'"
+                ).fetchone()
+            finally:
+                conn.close()
+        except sqlite3.OperationalError as exc:
+            errors.append(f"{db_path.name}: {exc}")
+            continue
+        if row is None:
+            missing.append(str(db_path.parent.parent.parent.name))
+
+    if errors:
+        return _CheckResult(
+            label,
+            _FAIL,
+            f"DB error: {errors[0]}",
+            "; ".join(errors),
+        )
+    if missing:
+        return _CheckResult(
+            label,
+            _FAIL,
+            (
+                f"{len(missing)}/{len(dbs)} department(s) missing v7 stamp "
+                f"({', '.join(missing[:3])}) — run `tube-scout reuse analyze`"
+            ),
+        )
+    return _CheckResult(
+        label,
+        _PASS,
+        f"('spec-023', 'v1') stamp present in {len(dbs)} department(s)",
+    )
+
+
+def _check_embeddings_chunked_schema() -> _CheckResult:
+    """Verify ``embeddings.parquet`` carries the spec 023 chunked schema.
+
+    Spec 023 T064: PASS when every discovered embedding parquet file has
+    a ``chunk_index`` column (chunked + max-pool encoding, R-1). FAIL on
+    legacy flat schema (one row per video). Runs in milliseconds via
+    ``polars.read_parquet_schema`` (no data read, no GPU).
+    """
+    from pathlib import Path  # noqa: PLC0415
+
+    label = "Embedding chunked schema"
+    data_root = Path("data")
+    if not data_root.is_dir():
+        return _CheckResult(
+            label,
+            _WARN,
+            "no data/ directory — run `tube-scout collect ingest` first",
+        )
+
+    parquets = sorted(data_root.glob("*/02_analyze/reuse/embeddings.parquet"))
+    if not parquets:
+        return _CheckResult(
+            label,
+            _WARN,
+            "no embeddings.parquet found — run `tube-scout content embed` first",
+        )
+
+    try:
+        import polars as pl  # noqa: PLC0415
+    except ImportError as exc:
+        return _CheckResult(
+            label,
+            _FAIL,
+            f"polars import failed: {exc}",
+        )
+
+    legacy: list[str] = []
+    for pq in parquets:
+        try:
+            schema = pl.read_parquet_schema(pq)
+        except Exception as exc:  # noqa: BLE001 - report whatever polars raises
+            return _CheckResult(
+                label,
+                _FAIL,
+                f"Parquet read error on {pq.name}: {exc}",
+            )
+        if "chunk_index" not in schema:
+            legacy.append(str(pq.parent.parent.parent.name))
+
+    if legacy:
+        return _CheckResult(
+            label,
+            _FAIL,
+            (
+                f"{len(legacy)}/{len(parquets)} department(s) on legacy flat schema "
+                f"({', '.join(legacy[:3])}) — run `tube-scout content embed --department <alias>`"
+            ),
+        )
+    return _CheckResult(
+        label,
+        _PASS,
+        f"chunk_index column present in {len(parquets)} department(s)",
+    )
+
+
 def _run_checks(*, verbose: bool) -> list[_CheckResult]:
     return [
         _check_python(),
@@ -757,6 +904,8 @@ def _run_checks(*, verbose: bool) -> list[_CheckResult]:
         _check_embed_venv_heavy(),
         _check_main_venv_leak(),
         _check_channel_id_env_hint(),
+        _check_content_reuse_v7_stamp(),
+        _check_embeddings_chunked_schema(),
     ]
 
 
