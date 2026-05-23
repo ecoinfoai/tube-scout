@@ -22,8 +22,6 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-import pytest
-
 from tube_scout.models.reuse_v2 import ThresholdDistribution
 from tube_scout.services.reuse_orchestrator_meta import (
     apply_dynamic_label,

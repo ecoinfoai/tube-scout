@@ -18,7 +18,7 @@ new model classes, which is the RED signal required by Constitution §4.1
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
@@ -371,7 +371,7 @@ class TestPairDetail:
     ) -> None:
         d = dict(valid_pair_detail_dict)
         d["review_status"] = "CONFIRMED_DUPLICATE"
-        d["reviewed_at"] = datetime(2026, 5, 24, 12, 0, tzinfo=timezone.utc)
+        d["reviewed_at"] = datetime(2026, 5, 24, 12, 0, tzinfo=UTC)
         d["reviewed_by"] = "admin"
         d["visually_demoted"] = True
         model = PairDetail(**d)
@@ -391,7 +391,7 @@ class TestPairDetail:
     ) -> None:
         d = dict(valid_pair_detail_dict)
         d["review_status"] = "FALSE_POSITIVE"
-        d["reviewed_at"] = datetime(2026, 5, 24, 12, 0, tzinfo=timezone.utc)
+        d["reviewed_at"] = datetime(2026, 5, 24, 12, 0, tzinfo=UTC)
         d["reviewed_by"] = "admin"
         d["visually_demoted"] = False  # should be True
         with pytest.raises(ValidationError):
