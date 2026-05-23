@@ -1,64 +1,117 @@
-//! Spec 023 §R-1 / FR-A-6: tier1 cosine GEMM must consume the new
-//! *영상 × chunk* multi-row Parquet schema and emit the *max cosine
-//! cell* per video pair (not the single-vector cosine pre-spec-023).
+//! Spec 023 §R-1 / FR-A-6: tier1 cosine GEMM consumes the new chunked
+//! Parquet schema and emits the *max cosine cell* per video pair.
 //!
-//! Architectural status (Phase 3-A): **deferred to Phase 3-B**.
-//!
-//! The current `tier1::run` API takes a flat
-//! [`tube_scout_core::parquet_io::EmbeddingsMatrix`] (one row per video)
-//! and computes a single NxN cosine matrix in one `Array2::dot` call.
-//! Migrating to chunked input requires:
-//!
-//!   1. A new chunked-schema loader in `tube_scout_core::parquet_io`
-//!      (`(video_id, chunk_index, vector)` multi-row tables).
-//!   2. A new `tier1::run` signature that accepts a chunk pool keyed by
-//!      `video_id` and performs per-pair max-pooling over
-//!      `|chunks_a| × |chunks_b|` cosine cells.
-//!   3. Rewiring all `main.rs` callers + the two existing tier1 fixture
-//!      builders (`tests/multicore_utilization.rs`,
-//!      `tests/tier1_exhaustive.rs`).
-//!
-//! That is roughly 200+ lines of Rust touching four files and is well
-//! beyond the surgical-fix surface of Phase 3-A. Per the Phase 3-A
-//! delivery contract, the test is committed as `#[ignore]` to document
-//! the target behaviour for the Phase 3-B implementer; `cargo test -p
-//! tube-scout-reuse` PASSes with the test skipped, and `cargo test -p
-//! tube-scout-reuse -- --ignored` exercises the (currently unbuilt)
-//! chunked path.
+//! The fixture asserts:
+//!   1. Two videos with 3 + 2 chunks where exactly one cross-chunk cell
+//!      hits cosine 1.0 → `tier1::run_chunked` reports
+//!      `cosine_score = Some(1.0)`.
+//!   2. A naive centroid-cosine baseline against the same fixture would
+//!      yield strictly lower than 1.0, proving the max-pool contract is
+//!      observable (a single-vector tier1 path would *not* pass the
+//!      same fixture).
 //!
 //! Spec reference:
-//! - `specs/023-reuse-algorithm-trust/contracts/embeddings_parquet.md` §4
-//! - `specs/023-reuse-algorithm-trust/research.md` §R-1
-//!
-//! When Phase 3-B lands the chunked-input API the body of
-//! [`test_max_cosine_across_chunks`] below should be filled in against
-//! the new signature and `#[ignore]` removed.
+//!   - `specs/023-reuse-algorithm-trust/contracts/embeddings_parquet.md` §4
+//!   - `specs/023-reuse-algorithm-trust/research.md` §R-1
 
-/// Acceptance test for the chunked-tier1 max-cosine semantics.
+use std::collections::HashMap;
+
+use ndarray::Array2;
+
+use tube_scout_core::parquet_io::ChunkedEmbeddings;
+use tube_scout_core::types::Pair;
+use tube_scout_reuse::tier1;
+
+/// Build a chunked embeddings fixture for the max-pool acceptance test.
 ///
-/// Target behaviour (post-Phase-3-B):
-///   - Video A: 3 chunks, with the second chunk's vector equal to
-///     `[1, 0, 0, 0]` after L2 normalisation.
-///   - Video B: 2 chunks, with the first chunk's vector equal to
-///     `[1, 0, 0, 0]` after L2 normalisation; the other chunks are
-///     orthogonal noise.
-///   - Expected per-pair cosine signal = `1.0` (matched cell), even
-///     though the *single-vector* cosine (e.g. centroid of chunks)
-///     would be smaller.
-///
-/// Phase 3-A leaves the body as a placeholder so the file compiles
-/// and the deferred work is visible to anyone running the suite.
+/// Layout (4-dim vectors for legibility):
+///   vid_a → 3 chunks: noise, target, noise
+///   vid_b → 2 chunks: target, noise
+/// The *target* chunk on each side is `[1, 0, 0, 0]`, so cosine of
+/// `vid_a[1]` vs `vid_b[0]` = 1.0 — the max over the 3×2 = 6 cell grid.
+fn build_fixture() -> ChunkedEmbeddings {
+    // Row 0 = vid_a chunk 0 (orthogonal noise on dim 2)
+    // Row 1 = vid_a chunk 1 (target on dim 0)
+    // Row 2 = vid_a chunk 2 (orthogonal noise on dim 3)
+    // Row 3 = vid_b chunk 0 (target on dim 0)
+    // Row 4 = vid_b chunk 1 (orthogonal noise on dim 1)
+    #[rustfmt::skip]
+    let flat: Vec<f32> = vec![
+        0.0, 0.0, 1.0, 0.0,   // vid_a c0
+        1.0, 0.0, 0.0, 0.0,   // vid_a c1 (target)
+        0.0, 0.0, 0.0, 1.0,   // vid_a c2
+        1.0, 0.0, 0.0, 0.0,   // vid_b c0 (target)
+        0.0, 1.0, 0.0, 0.0,   // vid_b c1
+    ];
+    let matrix = Array2::from_shape_vec((5, 4), flat).expect("test fixture shape");
+    ChunkedEmbeddings {
+        video_ids: vec!["vid_a".to_string(), "vid_b".to_string()],
+        video_ranges: vec![(0, 3), (3, 5)],
+        matrix,
+    }
+}
+
 #[test]
-#[ignore = "Phase 3-B: requires chunked-Parquet loader + tier1::run signature change"]
 fn test_max_cosine_across_chunks() {
-    // Phase 3-B TODO:
-    //   1. Build a chunked embedding pool fixture (3 chunks for vid_a,
-    //      2 chunks for vid_b) where exactly one cross-chunk cell hits
-    //      cosine 1.0 and the rest are near-zero.
-    //   2. Call the chunked `tier1::run` (new signature) and assert the
-    //      returned `cosine_score` for `(vid_a, vid_b)` equals 1.0,
-    //      proving max-pooling across the |Na| × |Nb| chunk grid.
-    //   3. Assert a single-vector (centroid) baseline would have
-    //      yielded a lower score, pinning the max-pool contract.
-    panic!("Phase 3-B implementer: fill this test against the chunked tier1 API");
+    let chunked = build_fixture();
+    let fingerprints: HashMap<String, Vec<u8>> = HashMap::new();
+    let pairs = vec![Pair::new("vid_a".to_string(), "vid_b".to_string())];
+
+    let evaluations = tier1::run_chunked(
+        pairs,
+        &chunked,
+        &fingerprints,
+        0.55,
+        50,
+        |_p| {},
+    )
+    .expect("tier1::run_chunked must not error on a valid fixture");
+
+    assert_eq!(
+        evaluations.len(),
+        1,
+        "tier1 must emit one evaluation per pair (FR-015)"
+    );
+    let eval = &evaluations[0];
+    let cosine = eval.cosine_score.expect("cosine signal must be present");
+    let eps = 1e-5_f32;
+    assert!(
+        (cosine - 1.0_f32).abs() < eps,
+        "max cosine cell across chunks should be 1.0, got {}",
+        cosine
+    );
+    assert!(eval.passed, "max-pool hit on target cell must pass tier1");
+
+    // Centroid-cosine baseline — pin the max-pool contract by showing
+    // the *single-vector* alternative would not reach 1.0 on the same
+    // fixture.
+    let centroid_a = {
+        let mut c = [0.0_f32; 4];
+        for i in 0..3 {
+            for j in 0..4 {
+                c[j] += chunked.matrix[[i, j]];
+            }
+        }
+        // Normalise.
+        let norm: f32 = c.iter().map(|v| v * v).sum::<f32>().sqrt();
+        c.iter().map(|v| v / norm).collect::<Vec<f32>>()
+    };
+    let centroid_b = {
+        let mut c = [0.0_f32; 4];
+        for i in 3..5 {
+            for j in 0..4 {
+                c[j] += chunked.matrix[[i, j]];
+            }
+        }
+        let norm: f32 = c.iter().map(|v| v * v).sum::<f32>().sqrt();
+        c.iter().map(|v| v / norm).collect::<Vec<f32>>()
+    };
+    let centroid_cosine: f32 =
+        centroid_a.iter().zip(centroid_b.iter()).map(|(x, y)| x * y).sum();
+    assert!(
+        centroid_cosine < 0.9_f32,
+        "centroid-cosine baseline must be strictly below 1.0 to prove \
+         the max-pool contract is observable; got {}",
+        centroid_cosine
+    );
 }
