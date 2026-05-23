@@ -14,15 +14,20 @@ from tube_scout.services.audit_writer import (
 )
 
 
-def test_stage_fieldnames_has_8_entries() -> None:
-    """STAGE_FIELDNAMES must include the 8 spec 013 stages plus spec 017 additions."""
+def test_stage_fieldnames_has_known_stages() -> None:
+    """STAGE_FIELDNAMES must include the 8 spec 013 + 2 spec 017 + 1 spec 019 stages."""
     spec013_keys = {
         "takeout_ingest", "audio_extract", "transcripts", "fingerprint",
         "normalize", "analyze", "report", "kb_export",
     }
     spec017_keys = {"ingest_orchestrator", "source_video_cleanup"}
-    assert set(STAGE_FIELDNAMES.keys()) == spec013_keys | spec017_keys
-    assert len(STAGE_FIELDNAMES) == len(spec013_keys) + len(spec017_keys)
+    spec019_keys = {"reuse_analyze"}
+    assert set(STAGE_FIELDNAMES.keys()) == (
+        spec013_keys | spec017_keys | spec019_keys
+    )
+    assert len(STAGE_FIELDNAMES) == (
+        len(spec013_keys) + len(spec017_keys) + len(spec019_keys)
+    )
 
 
 def test_append_row_unknown_stage_logged_not_raised(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
