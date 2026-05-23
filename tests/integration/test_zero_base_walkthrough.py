@@ -25,7 +25,12 @@ from typer.testing import CliRunner
 
 from tube_scout.cli.content import content_app
 from tube_scout.cli.reuse import app as reuse_app
-from tube_scout.storage.content_db import migrate_to_v3, migrate_to_v4
+from tube_scout.storage.content_db import (
+    ContentDB,
+    migrate_to_v2,
+    migrate_to_v3,
+    migrate_to_v4,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -139,52 +144,17 @@ def patched_subprocess() -> Iterator[MagicMock]:
 
 
 def _bootstrap_v2(db_path: Path) -> None:
-    """Create a minimal v2 baseline so ``migrate_to_v3`` accepts the DB.
+    """Lay down the spec 011 v2 baseline via the production migration.
 
-    The v2 baseline mirrors the spec 011 form: processing_status +
-    comparison_results + quality_results + ``_schema_version``. The
-    real ``migrate_to_v2`` runner expects an already-initialised DB so
-    we hand-roll the bare minimum here, then rely on the production
-    migrators to upgrade to v3 / v4.
+    Spec 022 F13 carry-over: the previous hand-rolled stub omitted the
+    spec 011 columns on ``comparison_results`` (``professor``, ``i6_*``,
+    ``matching_mode`` …) and broke ``cli/reuse.py``'s chained
+    ``migrate_to_v6`` with ``OperationalError: no such column:
+    professor``. Replay the production v1 → v2 chain so the resulting
+    baseline carries the full spec 011 column surface.
     """
-    conn = sqlite3.connect(str(db_path))
-    try:
-        conn.executescript(
-            """
-            CREATE TABLE processing_status (
-                video_id TEXT PRIMARY KEY,
-                channel_id TEXT NOT NULL,
-                status TEXT NOT NULL,
-                error_message TEXT,
-                updated_at TEXT
-            );
-            CREATE TABLE fingerprint_hashes (
-                video_id TEXT PRIMARY KEY,
-                hash BLOB NOT NULL
-            );
-            CREATE TABLE comparison_results (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                source_video_id TEXT,
-                target_video_id TEXT,
-                similarity REAL,
-                matching_mode TEXT
-            );
-            CREATE TABLE quality_results (
-                video_id TEXT PRIMARY KEY,
-                quality_score REAL
-            );
-            CREATE TABLE _schema_version (
-                spec TEXT PRIMARY KEY,
-                version TEXT NOT NULL,
-                applied_at TEXT NOT NULL
-            );
-            INSERT INTO _schema_version VALUES ('spec-011', 'v1', '2026-05-23T00:00:00Z');
-            """
-        )
-        conn.execute("PRAGMA user_version = 2")
-        conn.commit()
-    finally:
-        conn.close()
+    ContentDB(db_path).close()
+    migrate_to_v2(db_path)
 
 
 @pytest.mark.gpu

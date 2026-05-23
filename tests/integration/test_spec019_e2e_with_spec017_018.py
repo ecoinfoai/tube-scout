@@ -170,15 +170,12 @@ def _materialise_spec018_persistence(
             "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
             "VALUES ('spec-018', 'v1', datetime('now'))"
         )
-        conn.execute("DROP TABLE IF EXISTS comparison_results")
-        conn.execute(
-            "CREATE TABLE comparison_results ("
-            "    video_a_id           TEXT NOT NULL,"
-            "    video_b_id           TEXT NOT NULL,"
-            "    i2_cosine_similarity REAL,"
-            "    audio_fp_hamming     INTEGER"
-            ")"
-        )
+        # Spec 022 F13 carry-over: the post-v4 / post-v6 schema needs
+        # the full spec 011 column surface (``source_video_id``,
+        # ``matching_mode``, ``created_at``, …) so the chained v6
+        # rename-copy SELECT and the Rust worker's INSERT both succeed.
+        # Do NOT drop comparison_results here — preserve whatever shape
+        # the existing v4 ingest left behind.
         now_iso_fp = datetime.now(UTC).isoformat()
         for video_id in video_ids:
             conn.execute(

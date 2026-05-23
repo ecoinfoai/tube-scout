@@ -33,6 +33,12 @@ from pathlib import Path
 
 import pytest
 
+from tube_scout.storage.content_db import (
+    ContentDB,
+    migrate_to_v2,
+    migrate_to_v3,
+    migrate_to_v4,
+)
 from tube_scout.storage.migrate import migrate_to_v5
 
 # Module-scoped run identifier — must already exist in ``reuse_runs``
@@ -113,64 +119,20 @@ def worker_binary() -> Path:
 
 
 def _seed_v4_schema(db_path: Path) -> None:
-    """Lay down the minimal v4 schema accepted by :func:`migrate_to_v5`.
+    """Lay down the canonical v4 schema accepted by :func:`migrate_to_v5`.
 
-    Mirrors the seed pattern in ``tests/unit/test_reuse_db.py``: only the
-    tables and columns the v5 boundary check (``MigrationPreconditionError``)
-    looks at are created — enough for the migration to succeed.
+    Spec 022 F13 carry-over: replay the production migration chain
+    (``ContentDB`` + ``migrate_to_v2`` + ``migrate_to_v3`` +
+    ``migrate_to_v4``) so the resulting baseline carries the spec 011 /
+    013 ``comparison_results`` columns the Rust worker's
+    ``INSERT INTO comparison_results`` SQL requires (``source_video_id``,
+    ``target_video_id``, ``i1_hash_match``, ``created_at``,
+    ``matching_mode``).
     """
-    conn = sqlite3.connect(str(db_path))
-    try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(
-            """
-            CREATE TABLE _schema_version (
-                spec       TEXT NOT NULL,
-                version    TEXT NOT NULL,
-                applied_at TEXT NOT NULL,
-                PRIMARY KEY (spec, version)
-            );
-            INSERT INTO _schema_version (spec, version, applied_at)
-                VALUES ('spec-018', 'v1', datetime('now'));
-
-            CREATE TABLE channel_metadata (
-                alias TEXT PRIMARY KEY
-            );
-
-            CREATE TABLE video_metadata (
-                video_id     TEXT PRIMARY KEY,
-                title        TEXT,
-                ingested_at  TEXT
-            );
-
-            CREATE TABLE audio_fingerprint (
-                video_id    TEXT PRIMARY KEY,
-                fingerprint BLOB,
-                duration    REAL
-            );
-
-            CREATE TABLE processing_status (
-                video_id TEXT PRIMARY KEY,
-                status   TEXT NOT NULL
-            );
-
-            CREATE TABLE quality_results (
-                video_id TEXT PRIMARY KEY,
-                flags    TEXT
-            );
-
-            CREATE TABLE comparison_results (
-                video_a_id           TEXT NOT NULL,
-                video_b_id           TEXT NOT NULL,
-                i2_cosine_similarity REAL,
-                audio_fp_hamming     INTEGER,
-                PRIMARY KEY (video_a_id, video_b_id)
-            );
-            """
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    ContentDB(db_path).close()
+    migrate_to_v2(db_path)
+    migrate_to_v3(db_path)
+    migrate_to_v4(db_path)
 
 
 def _register_run(db_path: Path, run_id: str) -> None:

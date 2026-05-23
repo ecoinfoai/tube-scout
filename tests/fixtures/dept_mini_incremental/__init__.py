@@ -42,6 +42,12 @@ from typing import Final
 
 import polars as pl
 
+from tube_scout.storage.content_db import (
+    ContentDB,
+    migrate_to_v2,
+    migrate_to_v3,
+    migrate_to_v4,
+)
 from tube_scout.storage.migrate import migrate_to_v5
 
 # ─── Public API ────────────────────────────────────────────────────────────
@@ -126,99 +132,72 @@ def build_dept_mini_incremental(root: Path) -> Path:
 def _seed_v4_then_migrate(db_path: Path) -> None:
     """Build a v4 DB with 7 videos + fingerprints, then migrate to v5.
 
-    The schema mirrors :mod:`tests.fixtures.dept_mini` exactly so the v5
-    migration runner accepts the file without divergence.
+    Spec 022 F13 carry-over: replay the production
+    ``ContentDB + migrate_to_v2 + v3 + v4`` chain so v6 / v7 advance
+    cleanly when ``cli/reuse.py`` chains them.
     """
     if db_path.exists():
         db_path.unlink()
 
+    channel_id = f"UC_{DEPT_ALIAS}_synthetic"
+
+    ContentDB(db_path).close()
+    migrate_to_v2(db_path)
+    migrate_to_v3(db_path)
+    migrate_to_v4(db_path)
+
     conn = sqlite3.connect(str(db_path))
     try:
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(
-            """
-            CREATE TABLE _schema_version (
-                spec       TEXT NOT NULL,
-                version    TEXT NOT NULL,
-                applied_at TEXT NOT NULL,
-                PRIMARY KEY (spec, version)
-            );
-            INSERT INTO _schema_version (spec, version, applied_at)
-                VALUES ('spec-018', 'v1', datetime('now'));
-
-            CREATE TABLE channel_metadata (
-                alias TEXT PRIMARY KEY
-            );
-
-            CREATE TABLE video_metadata (
-                video_id    TEXT PRIMARY KEY,
-                title       TEXT,
-                ingested_at TEXT
-            );
-
-            CREATE TABLE audio_fingerprint (
-                video_id    TEXT PRIMARY KEY,
-                fingerprint BLOB,
-                duration    REAL
-            );
-
-            CREATE TABLE processing_status (
-                video_id TEXT PRIMARY KEY,
-                status   TEXT NOT NULL
-            );
-
-            CREATE TABLE quality_results (
-                video_id TEXT PRIMARY KEY,
-                flags    TEXT
-            );
-
-            CREATE TABLE comparison_results (
-                video_a_id           TEXT NOT NULL,
-                video_b_id           TEXT NOT NULL,
-                i2_cosine_similarity REAL,
-                audio_fp_hamming     INTEGER,
-                PRIMARY KEY (video_a_id, video_b_id)
-            );
-            """
-        )
-
         conn.execute(
-            "INSERT INTO channel_metadata (alias) VALUES (?)",
-            (DEPT_ALIAS,),
+            "INSERT INTO channel_metadata "
+            "(channel_id, channel_alias, source, ingested_at) "
+            "VALUES (?, ?, ?, ?)",
+            (channel_id, DEPT_ALIAS, "synthetic", EXISTING_INGESTED_AT),
         )
 
         for video_id in EXISTING_VIDEO_IDS:
             conn.execute(
-                "INSERT INTO video_metadata (video_id, title, ingested_at) "
-                "VALUES (?, ?, ?)",
-                (video_id, f"Title for {video_id}", EXISTING_INGESTED_AT),
+                "INSERT INTO video_metadata "
+                "(video_id, channel_id, title, duration_seconds, source, "
+                "ingested_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (video_id, channel_id, f"Title for {video_id}", 600.0,
+                 "synthetic", EXISTING_INGESTED_AT),
             )
             conn.execute(
-                "INSERT INTO processing_status (video_id, status) VALUES (?, ?)",
-                (video_id, "ingested"),
+                "INSERT INTO processing_status "
+                "(video_id, channel_id, status, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (video_id, channel_id, "collected", EXISTING_INGESTED_AT),
             )
             conn.execute(
                 "INSERT INTO audio_fingerprint "
-                "(video_id, fingerprint, duration) "
-                "VALUES (?, ?, ?)",
-                (video_id, _fingerprint_for(video_id), 600.0),
+                "(video_id, fingerprint, duration, extracted_at) "
+                "VALUES (?, ?, ?, ?)",
+                (video_id, _fingerprint_for(video_id), 600.0,
+                 EXISTING_INGESTED_AT),
             )
 
         for video_id in NEW_VIDEO_IDS:
             conn.execute(
-                "INSERT INTO video_metadata (video_id, title, ingested_at) "
-                "VALUES (?, ?, ?)",
-                (video_id, f"Title for {video_id}", NEW_INGESTED_AT),
+                "INSERT INTO video_metadata "
+                "(video_id, channel_id, title, duration_seconds, source, "
+                "ingested_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (video_id, channel_id, f"Title for {video_id}", 600.0,
+                 "synthetic", NEW_INGESTED_AT),
             )
             conn.execute(
-                "INSERT INTO processing_status (video_id, status) VALUES (?, ?)",
-                (video_id, "ingested"),
+                "INSERT INTO processing_status "
+                "(video_id, channel_id, status, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (video_id, channel_id, "collected", NEW_INGESTED_AT),
             )
             conn.execute(
                 "INSERT INTO audio_fingerprint "
-                "(video_id, fingerprint, duration) "
-                "VALUES (?, ?, ?)",
-                (video_id, _fingerprint_for(video_id), 600.0),
+                "(video_id, fingerprint, duration, extracted_at) "
+                "VALUES (?, ?, ?, ?)",
+                (video_id, _fingerprint_for(video_id), 600.0,
+                 NEW_INGESTED_AT),
             )
 
         conn.commit()
@@ -269,18 +248,26 @@ def _seed_prior_full_run(db_path: Path) -> None:
 
             for i, a in enumerate(EXISTING_VIDEO_IDS):
                 for b in EXISTING_VIDEO_IDS[i + 1 :]:
+                    # Spec 022 F13 carry-over: the post-v4 schema makes
+                    # source_video_id / target_video_id / created_at NOT
+                    # NULL, so seed the legacy spec 011 pair columns to
+                    # the same values as the spec 019 video_a_id /
+                    # video_b_id pair convention.
                     conn.execute(
                         """
                         INSERT INTO comparison_results (
+                            source_video_id, target_video_id,
                             video_a_id, video_b_id,
                             i2_cosine_similarity, audio_fp_hamming,
                             run_id, tier1_cosine_score, tier1_fp_hamming,
                             tier2_evidence_score, span_info_json,
-                            confidence, evaluated_at
+                            confidence, evaluated_at, created_at
                         ) VALUES (
-                            :a, :b, 0.1, 32,
+                            :a, :b,
+                            :a, :b,
+                            0.1, 32,
                             :run_id, 0.1, 32,
-                            NULL, NULL, NULL, :evaluated_at
+                            NULL, NULL, NULL, :evaluated_at, :evaluated_at
                         )
                         """,
                         {
