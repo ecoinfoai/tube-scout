@@ -150,6 +150,8 @@ norecursedirs = ["tests/manual"]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "perf: marks performance baseline tests (run explicitly with '-m perf')",
+    "gpu: requires real GPU + isolated venvs (spec 022 quickstart only)",
+    "real_archive: requires a real Google Takeout export on disk",
 ]
 # Default deselect — `slow`-marked tests (archive + ASR + faster-whisper)
 # are excluded from `uv run pytest` because they peak above the 10 GiB
