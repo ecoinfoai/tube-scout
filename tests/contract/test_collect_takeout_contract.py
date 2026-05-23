@@ -32,10 +32,19 @@ _REAL_VIDEO_HEADER = [
 def _run(args: list[str], env: dict | None = None) -> subprocess.CompletedProcess:
     import os
     import shutil
+    import sys
     full_env = os.environ.copy()
     if env:
         full_env.update(env)
-    tube_scout_bin = shutil.which("tube-scout") or "tube-scout"
+    # Resolve the absolute path to the venv-installed `tube-scout`
+    # console-script first; under pytest, `.venv/bin` is not always on
+    # $PATH, so `shutil.which` returns None and the literal string
+    # raises FileNotFoundError. Fall back to PATH lookup for non-venv
+    # runs (e.g. system-installed wheel).
+    venv_bin = Path(sys.executable).parent / "tube-scout"
+    tube_scout_bin = (
+        str(venv_bin) if venv_bin.exists() else (shutil.which("tube-scout") or "tube-scout")
+    )
     return subprocess.run(
         [tube_scout_bin, *args],
         capture_output=True,
@@ -87,22 +96,38 @@ def _make_valid_takeout(tmp_path: Path, channel_id: str = "UCtest001") -> Path:
 
 @pytest.fixture()
 def registered_alias_env(tmp_path):
-    """Provide a temporary channels.json with 'testch' alias registered."""
+    """Provide a temporary unified ``departments.json`` with 'testch' registered.
+
+    Spec 020 F-1 cutover moved the authority registry to
+    ``<CONFIG_DIR>/departments.json`` and added a non-TTY migration
+    refusal when a legacy ``channels.json`` row is missing
+    ``display_name`` / ``secret_env_var``. The fixture seeds the
+    unified registry directly so test bodies exercise the
+    contract-under-test (alias-not-found / missing-CSV / etc.) without
+    being short-circuited by the migration prompt.
+    """
     import json
     tokens_dir = tmp_path / "tokens"
     tokens_dir.mkdir()
-    channels_json = tokens_dir / "channels.json"
-    channels_json.write_text(json.dumps({
-        "testch": {
-            "alias": "testch",
-            "channel_id": "UCtest001",
-            "channel_name": "Test Channel",
-            "registered_at": "2026-01-01T00:00:00Z",
-            "last_used_at": "2026-01-01T00:00:00Z",
-            "token_path": str(tokens_dir / "testch_token.json"),
-        }
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    departments_json = config_dir / "departments.json"
+    departments_json.write_text(json.dumps({
+        "departments": [
+            {
+                "alias": "testch",
+                "display_name": "Test Channel",
+                "channel_id": "UCtestch000000000000000a",
+                "secret_env_var": "TUBE_SCOUT_TESTCH_TOKEN",
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "updated_at": "2026-01-01T00:00:00+00:00",
+            }
+        ]
     }), encoding="utf-8")
-    return {"TUBE_SCOUT_TOKENS_DIR": str(tokens_dir)}
+    return {
+        "TUBE_SCOUT_TOKENS_DIR": str(tokens_dir),
+        "TUBE_SCOUT_CONFIG_DIR": str(config_dir),
+    }
 
 
 class TestCollectTakeoutErrorCases:

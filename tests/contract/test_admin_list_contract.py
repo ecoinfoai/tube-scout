@@ -23,10 +23,17 @@ import pytest
 def _run(args: list[str], env: dict | None = None) -> subprocess.CompletedProcess:
     import os
     import shutil
+    import sys
     full_env = os.environ.copy()
     if env:
         full_env.update(env)
-    bin_ = shutil.which("tube-scout") or "tube-scout"
+    # Resolve the absolute path to the venv-installed `tube-scout`
+    # console-script first; under pytest, `.venv/bin` is not always on
+    # $PATH, so `shutil.which` returns None and the literal string
+    # raises FileNotFoundError. Fall back to PATH lookup for non-venv
+    # runs (e.g. system-installed wheel).
+    venv_bin = Path(sys.executable).parent / "tube-scout"
+    bin_ = str(venv_bin) if venv_bin.exists() else (shutil.which("tube-scout") or "tube-scout")
     return subprocess.run([bin_, *args], capture_output=True, text=True, env=full_env)
 
 
