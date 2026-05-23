@@ -6,6 +6,7 @@ baseline, whitelist, and policy subcommand groups (spec 011 placeholders).
 """
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -359,12 +360,21 @@ def content_embed_command(
         "model_name": model_name,
         "force": force,
     })
+    # Spec 022 FR-001 (ZB-1): NixOS glibc-2.42-61 + the torch wheel
+    # shipped with [embed] hits a C10 ApproximateClock assert when the
+    # Kineto profiler probes CLOCK_MONOTONIC_RAW. Disabling the CPU
+    # backend prevents the probe before sentence-transformers imports
+    # torch. `setdefault` preserves an operator override (e.g. "0" if
+    # they want the original behaviour back for diagnosis).
+    env_overrides = dict(os.environ)
+    env_overrides.setdefault("KINETO_DISABLE_CPU_BACKEND", "1")
     try:
         report = isolated_venv.invoke_wrapper(
             venv_path=embed_venv,
             module="tube_scout.services.embed_subprocess_wrapper",
             stdin_json=stdin_json,
             timeout=isolated_venv.DEFAULT_EMBED_TIMEOUT_SECONDS,
+            env=env_overrides,
         )
     except (ValueError, FileNotFoundError) as e:
         console.print(f"[red]Embedding build failed: {e}[/red]")

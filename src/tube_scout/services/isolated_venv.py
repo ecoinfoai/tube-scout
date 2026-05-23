@@ -118,6 +118,7 @@ def invoke_wrapper(
     module: str,
     stdin_json: str,
     timeout: float,
+    env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Invoke a wrapper module in an isolated venv.
 
@@ -133,6 +134,11 @@ def invoke_wrapper(
         module: Fully-qualified Python module name run with ``-m``.
         stdin_json: JSON string sent as the wrapper's stdin.
         timeout: Hard timeout in seconds.
+        env: Optional environment mapping forwarded verbatim to the
+            wrapper subprocess. When ``None`` the wrapper inherits the
+            current process environment via ``os.environ``. Spec 022
+            FR-001 uses this hook to inject
+            ``KINETO_DISABLE_CPU_BACKEND=1`` ahead of the embed wrapper.
 
     Returns:
         Parsed JSON dict from the wrapper's final stdout line.
@@ -164,6 +170,7 @@ def invoke_wrapper(
             text=True,
             timeout=timeout,
             check=False,
+            env=env,
         )
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError(
