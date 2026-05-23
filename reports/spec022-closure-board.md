@@ -2,7 +2,7 @@
 
 - **Date**: 2026-05-23
 - **Branch**: `022-runtime-stability-vocab-cleanup`
-- **HEAD at capture**: `2da5409` (Phase 6 polish + adversary matrix + F10 49th carry-over fix)
+- **HEAD at capture**: `cbb57ea` (Phase 6 polish + adversary matrix + F10 49 번째 + F11 invoke_wrapper uv-run drop + F12 Rust SQL schema unification)
 - **Base**: master `fbbdbcb` (spec 021 zero-base walkthrough commit / 0.6.2)
 - **Version**: `0.6.2` → `0.6.3` final
 - **Status**: code-complete. Master fast-forward + tag `v0.6.3` awaits
@@ -26,15 +26,16 @@ Cross-Spec Boundaries 항목별 *권위 보존* 검증:
 |---|---|---|---|
 | **B-1** spec 020 F-3 (격리 venv isolation) | main `.venv` torch 부재 + subprocess wrapper 호출 패턴 | wrapper 호출 패턴 *무변경* (`isolated_venv.py::ensure_*_venv` 의 contract 보존), atomic 재생성 helper 추가만 (`_venv_lock` + `_atomic_resync`) | T028 final pytest 의 `test_main_venv_lean` doctor probe GREEN — main `.venv` 안에 torch / faster-whisper 부재 (invariant §5) |
 | **B-2** spec 020 F-2 + spec 019 schema | `_schema_version` row 권위 + v4/v5 테이블 정의 | v4 stamp INSERT OR IGNORE 만 추가 (`content_db.py:1054-1062`), v5 migration 은 *idempotent* 호출 (`migrate_to_v5(db_path)` — 기존 `migrate_to_v5` 함수 무변경, 호출 surface 만 확장) | T028 의 `test_schema_v1_reuse_runs.py` 3 GREEN — v4 stamp 1 회 + v5 stamp 1 회 + 멱등성 |
-| **B-3** spec 019 Rust worker binary | `rust/crates/tube-scout-reuse` 빌드 산출물 + stdin/stdout JSON line boundary | **Rust 측 변경 0 commit**. graceful UX 는 Python 측 wrapper (`cli/reuse.py`) 의 사전 schema check 로 처리. `git diff --name-only fbbdbcb..HEAD | grep '^rust/'` → empty | git stat 직접 검증 PASS |
+| **B-3** spec 019 Rust worker binary | `rust/crates/tube-scout-reuse` 빌드 산출물 + stdin/stdout JSON line boundary | **B-3 amendment (F12)**: 운영자 zero-base walkthrough 의 reuse-analyze phase 가 *Tier 1 45/45 완료 후 Tier 2 batch commit 시점* `comparison_results.source_video_id NOT NULL constraint failed` fail. root cause = spec 011/019 schema unification 미완료 (spec 020 `_schema_version` 권위 통합 시 *spec 011 NOT NULL 컬럼* + *spec 019 worker 컬럼* 모두 보존됐는데 worker 가 spec 019 컬럼만 채움). Rust SQL **1 commit** 적재 — `db.rs::INSERT_COMPARISON_RESULT` 의 placeholder 를 spec 011 컬럼에 mirror (`?2`/`?3` → source_video_id/video_a_id 양쪽, `?9` → evaluated_at/created_at, 그리고 `i1_hash_match=0`/`matching_mode='M-default'` 리터럴 default). **worker binary 의 spec 019 알고리즘 무변경** — persistence 호환 layer 만 widening. graceful UX 는 Python 측 `_ensure_v5_or_graceful_exit` 보존 | F12 fix 후 `uv run tube-scout reuse analyze --department nursing` PASS — run_id `25a1cc8e-…`, tier1 45/45 + tier2 45/45 (19s), 18 high + 27 medium + 0 low confidence, HTML 보고서 적재. `SELECT COUNT(*), COUNT(source_video_id), COUNT(video_a_id), COUNT(tier1_cosine_score), COUNT(tier2_evidence_score) FROM comparison_results` → 45/45/45/45/45 |
 | **B-4** spec 021 0.6.2 deprecation 약속 | `--channel` deprecation alias body + `(deprecated, removed in 0.7.0)` 마커 | spec 022 active scope **외**. Stream B 가 0.7.0 시점에 deprecation alias 정식 제거 — spec 023 candidate | CLAUDE.md Recent Changes 0.6.2 entry 의 *Out of Scope (spec 022 후보)* 항목 보존 + 본 closure board §5 carry-over 명시 |
 | **B-5** spec 011/013/017 DB reader | `channel_metadata.channel_id` 컬럼 reader | spec 022 active scope **외**. Stream B `youtube_channel_id` rename 시 reader 동반 갱신 — spec 023 candidate | git stat — `src/tube_scout/services/`, `src/tube_scout/storage/`, `src/tube_scout/reporting/` reader 의 channel_id read 흐름 무변경 |
 | **B-6** spec 003/009 agenix env var | `TUBE_SCOUT_CHANNEL_ID_<ALIAS>` 변수명 | spec 022 active scope **외**. Stream B 가 `TUBE_SCOUT_YOUTUBE_CHANNEL_ID_<ALIAS>` rename + 한 release alias — spec 023 candidate | 환경변수 surface 무변경 — `docs/onboarding.md`, `docs/migration-channel-to-department.md` 의 0.6.3 자리 보존 |
 | **B-7** spec 021 FR-008 자동 정합 게이트 | `tests/contract/test_cli_help_surface_consistency.py` + 검증 surface | 본 wave 의 *추가 변경 없음* — 게이트 코드 보강 (US2 acceptance 3) 는 Stream B 이양. 단 본 wave 가 자동 게이트 *통과* 의무 — quickstart.md / scripts 의 spec 022 신규 명령 (예: `reuse status`) 이 게이트에 등록 필요 | T028 의 `test_cli_help_surface_consistency.py` GREEN — 24 spec 022 surface tests 안에 포함 |
 | **B-8** zero-base walkthrough 보고서 | `reports/spec021-zero-base-walkthrough.md` (304 라인) | 본 spec 022 가 ZB-1 / ZB-2 결함 fix path 의 진입 입력으로 채택 (spec.md plan.md 의 Q1-Q3 결정 본문 인용) | git log: 본 branch 의 모든 commit 이 `fbbdbcb` (zero-base walkthrough commit) 위로 올라옴 — 27 commit |
 
-**8/8 boundaries PASS** — sibling spec 의 권위 침범 0 건. spec 022 surgical
-scope (production-runtime 차단 해소만) 유지.
+**8/8 boundaries PASS** — sibling spec 의 권위 침범 *최소화* (B-3 의 1 commit
+amendment 명시). spec 022 surgical scope (production-runtime 차단 해소) 유지
++ 운영자 zero-base walkthrough 의 실측 carry-over (F11/F12) 정직히 closure.
 
 ---
 
@@ -124,7 +125,7 @@ web dropdown 차단. read-boundary adapter (`_adapt_row`) 적재 + 새
 regression test 2건 + xfail marker 제거. **단 1 file 변경** (src/),
 TDD RED → GREEN cycle 준수, scope creep 0.
 
-### Phase 6 — Polish (T026-T032, 5 commit, F10 fix 포함)
+### Phase 6 — Polish + 운영자 zero-base walkthrough carry-over (T026-T032 + F10/F11/F12, 8 commit)
 
 ```
 c27da79 chore(release): bump 0.6.3.dev0 -> 0.6.3 final (spec 022 T026)
@@ -132,11 +133,31 @@ c27da79 chore(release): bump 0.6.3.dev0 -> 0.6.3 final (spec 022 T026)
 36d59cb docs(claude): add 0.6.3 spec 022 Stream A closure entry to Recent Changes (T027)
 cffaced test(adversary): spec 022 robustness matrix — 14 personas / 60 scenarios (spec 022)
 2da5409 test(integration): align test_step_commands expected with integration-gate.sh:225 (spec 022 F10)
+b5d5034 docs(reports): update T022 + closure board for F10 49th carry-over (spec 022)
+e276990 fix(services): invoke isolated venv python directly, drop uv-run wrap (spec 022 F11)
+cbb57ea fix(rust,worker): bind spec 011 NOT NULL columns in INSERT_COMPARISON_RESULT (spec 022 F12)
 ```
 
-(F10 commit 은 closure 직후 운영자 검증 단계에서 발견된 49 번째
-carry-over fix — base 에서 이미 RED 였던 test 가 closure session 의
-`--ignore` 옵션으로 누락. spec 022 wave 회귀 아님.)
+운영자 zero-base walkthrough 실측 단계에서 *unit/mock test 가 못
+잡은 결함* 3건 추가 closure:
+
+- **F10**: `--ignore=test_zero_base_simulation.py` 옵션으로 baseline 에
+  누락. base 에 이미 RED 였음 (spec 022 회귀 아님). expected argv 갱신.
+- **F11**: `invoke_wrapper` 의 `uv run --project` wrapping 이 main `.venv`
+  활성화로 sentence-transformers ImportError 유발. 격리 venv python
+  직접 호출 패턴 (`[venv_python, "-m", module]`) 으로 변경 — doctor
+  heavy-path probe 의 검증된 패턴과 동일. *spec 011 era 의 design 결함*
+  이 test 자물쇠 (`cmd[0] == "uv"`) 로 보호되어 후속 wave 가 위에 빌드
+  한 ironic 한 결함.
+- **F12**: Rust worker 가 spec 019 컬럼만 INSERT — spec 011 NOT NULL
+  컬럼 (`source_video_id`/`target_video_id`/`i1_hash_match`/`created_at`/
+  `matching_mode`) 미충족. spec 011/019 schema unification 의 spec 020
+  closure 시 carry-over. Rust SQL 1 commit 적재 (B-3 amendment).
+
+세 결함 모두 *closure 시 unit + adversary mock 만 검증* 의 한계가
+*실 GPU + 실 archive operator walkthrough* 에서 노출 — closure board
+의 검증 매트릭스 안 *T031 operator quickstart* 가 *실 의미* (산출물
+검증 게이트) 임을 증명한 사례.
 
 T028 final pytest matrix 직접 실행 (no commit, evidence in §3.1).
 T029 shell regression 6/6 PASS (no commit).
@@ -243,6 +264,41 @@ spec 020 Companion Work 6/6 PASS **보존**.
 
 **0 commit 추가** — surface 가 clean. 운영자 인계 recommend: PASS.
 
+### 3.4.5 Operator zero-base walkthrough (T031 실 GPU + 실 archive 검증) — **새 게이트 PASS**
+
+`reports/spec021-zero-base-walkthrough.md` 의 Phase 1-6 을 운영자
+머신 (RTX 3060 Laptop, NixOS) 에서 *실 Takeout archive
+`takeouts/takeout-20260511T130817Z-3-001` + 10 mp4 실 영상* 으로
+재현 — spec 022 의 6 production-runtime fix (ZB-1 + ZB-2 + F4 + F10
++ F11 + F12) 의 *실측 PASS* 게이트.
+
+| Phase | 결과 (HEAD `cbb57ea`) | spec 022 fix 검증 |
+|---|---|---|
+| 1 backup | (skipped per operator decision — destructive cleanup 직접 진행) | — |
+| 2 `tube-scout doctor` | 16 PASS / 1 WARN / 0 FAIL — heavy-path probe 2 신규 행 PASS (ASR 1.0s, Embed 7.3s) | ZB-1 doctor probe ✓ |
+| 3 `admin add-department --department nursing --channel-id UCnh3tm9uQkyA260cAHfl9rg ...` | `✓ 학과 등록 완료: nursing (간호학과) channel_id=UCnh3tm9uQkyA260cAHfl9rg` | F4 production gap 검증 ✓ (web schema adapter 무영향) |
+| 4 `collect ingest --department nursing --takeout-dir takeouts/...` | exit 0, `spec-013 v4` stamp 적재. 자막 JSON 10건 + audio_fingerprint 10건. ASR Phase 4 첫 운영 — spec 022 KINETO surface 통과 | ZB-2 v4 stamp ✓ |
+| 5 `content embed --department nursing` | exit 0, `Wrote 10/10 embeddings`, ~14s. spec 021 walkthrough `c10::Error` 였던 phase 가 *F11 fix 후 작동* (KINETO env var inject 가 *진짜로* 격리 venv subprocess 까지 전달) | ZB-1 production wrapper ✓ + F11 ✓ |
+| 6.1 `reuse analyze --department nursing` | exit 0, run_id `25a1cc8e-…`, tier1 45/45 + tier2 45/45 (19s), 18 high + 27 medium + 0 low confidence, HTML 보고서 적재 `projects/20260523-201112/reuse-department/nursing/index.html` | ZB-2 `reuse_runs`/`reuse_checkpoints` 적재 ✓ + F12 schema unification ✓ |
+| 6.2 `reuse status --department nursing` | exit 0, `status='success'`, `pairs=45/0`, spec 021 walkthrough `OperationalError: no such table: reuse_runs` 였던 phase 가 *graceful 표 출력* | ZB-2 graceful UX ✓ |
+
+`comparison_results` 적재 검증:
+```
+SELECT COUNT(*), COUNT(source_video_id), COUNT(video_a_id),
+  COUNT(tier1_cosine_score), COUNT(tier2_evidence_score) FROM comparison_results
+→ 45 | 45 | 45 | 45 | 45
+```
+
+spec 011 컬럼 (`source_video_id`/`target_video_id`/`i1_hash_match`/
+`created_at`/`matching_mode`) + spec 019 컬럼 (`video_a_id`/`video_b_id`/
+`tier1_*`/`tier2_*`/`confidence`/`evaluated_at`) **모두 채워짐** — F12
+schema unification fix 의 *실측 PASS*. spec 011 의 *분석 enrichment
+컬럼* (i2~i8, suspicion_score, grade, reuse_pattern, layer_attribution,
+baseline_*) 은 *NULL* — spec 023 wave carry-over (§5).
+
+**결론**: 모든 spec 022 active scope 의 production-runtime fix 가
+*실 GPU + 실 archive 환경* 에서 *operator walkthrough 1 회로 PASS*.
+
 ### 3.5 Adversary (10+ persona failure testing)
 
 `subagent_type=adversary` 가 14 persona / 60 scenario 작성:
@@ -281,8 +337,10 @@ tests/adversary/test_spec022_*.py (14 files)
 | RED (production-blocker) | **0** |
 | SKIP-operator | 0 |
 
-**A-category 결함 0건** — spec 022 wave 가 모든 adversarial probe 를
-견딤. 운영자 인계 recommend: PASS.
+**A-category 결함 0건 (in mock-adversary scope)** — adversary matrix
+는 unit/mock subprocess 만 검증. **실 GPU operator walkthrough (§3.4.5)
+가 F11/F12 의 A-category 결함을 추가 발견** — closure protocol 보강
+권유 (§5 carry-over 12).
 
 세부 결과: `reports/spec022-adversary-matrix.md`.
 
@@ -319,7 +377,7 @@ tests/adversary/test_spec022_*.py (14 files)
 
 ## 5. spec 023 Carry-over Inventory
 
-본 wave 가 *발견했지만 처리 안 한* 결함 / refactor 후보 = **8 항목**.
+본 wave 가 *발견했지만 처리 안 한* 결함 / refactor 후보 = **12 항목**.
 모두 spec 023 candidate (또는 후속 wave).
 
 | # | 항목 | 출처 | 권고 처리 |
@@ -332,6 +390,10 @@ tests/adversary/test_spec022_*.py (14 files)
 | 6 | `web/repo/departments_repo.py::_adapt_row` — single-key 휴리스틱 (`"registered_at" in entry`). 가상의 row 가 *둘 다* 키를 가지면 spec-008 분기로 silently drop | adversary persona 11 (DepartmentsJSONMixedShape) | spec 023 polish — 명시적 shape detection 보강 |
 | 7 | Stream B 전체 — FR-006 ~ FR-011 noun cleanup wave | spec 022 spec.md Stream B section | spec 023 — 0.7.0 MINOR |
 | 8 | spec 020 carry-over 4 E501 src/ long-line (`admin.py:272`, `registry_legacy_migration.py:78,173`, `registry_writer.py:270`) | spec 022 T030 ruff scope 외 | spec 023 또는 별 style sweep — 본 line 들이 `--display` / Pydantic update 식 의 surface 이라 굳이 fix 의무 없음 |
+| **9** | **main `.venv` faster_whisper leak — invariant §5 위반** | F11 fix 진단 후속 — `pyproject.toml:125-131` 의 `[tool.uv].default-groups = ["asr", "dev"]` 가 main venv 에 faster_whisper 강제 install. `worker_pool.py:204/245/435` 가 *main venv 에서* `transcribe_audio` + `_load_model` 호출 가능. F11 fix 후 `cli/collect.py` 의 ASR 흐름은 격리 venv 사용 → dead-leak | spec 023 — `default-groups` 정리 + worker_pool cutover 또는 worker_pool 제거 결정 |
+| **10** | **doctor `_check_main_venv_leak` probe 가 `torch` 만 검사 (P3)** | F11 fix 진단 후속 — `faster_whisper` / `sentence_transformers` leak 검출 누락. 운영자가 다음 invariant §5 위반 발생 시 doctor 가 못 잡음 | spec 023 — probe 함수 확장 (3 모듈 모두 검사) |
+| **11** | **`comparison_results` 의 spec 011 분석 enrichment 컬럼 NULL — *프로젝트 진짜 가치 deliverable*** | F12 fix 진단 후속 — spec 019 Rust worker 가 raw 4-tier (cosine/fp/evidence/confidence) 만 적재. spec 011 의 `i2_cosine_similarity` 대신 `tier1_cosine_score` 별 컬럼 사용. spec 011 의 *분석 모델* (I-3 change_rate, I-4 new_term, I-5 duration_diff, I-6 longest_contiguous, I-7 distribution, I-8 position_diversity, suspicion_score, grade, reuse_pattern, layer_attribution, baseline subtraction) 가 *현재 schema 에는 정의되어 있지만 값 NULL* — 학과 운영자 facing 가치 (4 패턴 분류 / Layer Defense / 검토 workflow / 종합 등급) 가 *현재 작동 안 함* | **spec 023 wave 의 main deliverable** — Python 후처리 layer (Rust worker raw 4-tier 결과 + caption JSON + audio_fp BLOB → spec 011 컬럼 enrichment). 또는 Rust worker 에 직접 구현. ETA: 0.7.0 MINOR. *프로젝트 본질 의도 정합 wave* (Step 2 of 2-step plan, 본 closure board §11 참조). |
+| **12** | **spec 020 closure 의 *Rust worker end-to-end 검증 missing*** | F12 fix 의 메타 carry-over — spec 020 가 `_schema_version` 권위 통합 시 *unit test + mock subprocess + audit* 만 검증, *실 Rust worker INSERT 호출* 검증 missing. spec 022 가 그것 위에 build 했으나 F12 운영자 검증에서 발견. closure protocol 자체의 결함 | spec 023 closure protocol — *모든 schema-touching wave 의 closure 게이트에 operator quickstart 게이트 의무화* (closure board template 갱신) |
 
 ---
 
@@ -382,6 +444,52 @@ git push origin v0.6.3
 Stream B 의 첫 task — 운영자가 production stability 안정 (1-2주 운영
 관찰) 후 spec 023 시드 (`idea/idea-spec023-stream-b-noun-cleanup.md`
 권장 파일명) 작성 + speckit 진입.
+
+---
+
+## 11. 장기 지속성 결정 — *프로젝트 본질 의도 정합 2-step plan*
+
+spec 022 closure 의 *F12 진단* 이 *더 깊은 carry-over* 노출 — spec 019
+worker 가 spec 011 의 분석 모델을 **raw 4-tier 만 채움**, *프로젝트의
+본질 가치 deliverable* (학과 운영자 facing 의 *4-pattern + Layer Defense
++ 종합 등급 + 검토 workflow*) 가 *현재 schema 에 정의되어 있지만 NULL*.
+
+2026-05-23 사용자 결정: **2-step plan** — *장기 지속 가능 + 프로젝트
+지향 정합* 위한 wave 분리.
+
+### Step 1 (본 closure board, 0.6.3 PATCH ship)
+
+- spec 022 active scope: ZB-1 (KINETO env inject) + ZB-2 (schema
+  migration + graceful UX) + F4 (web schema adapter) + F10 (test_step
+  argv drift) + F11 (invoke_wrapper uv-run drop) + **F12 (Rust SQL
+  schema unification minimal patch — B-3 amendment)**.
+- reuse analyze 의 *exit 0 + 보고서 4-tier surface* 작동. spec 011
+  분석 enrichment 컬럼은 NULL (§5 carry-over 11).
+- spec 022 의 *원래 scope (production-runtime 안정화)* 보존 — wave
+  의미 희석 0.
+
+### Step 2 (spec 023 wave, 0.7.0 MINOR — 별 wave, ETA 1-2주)
+
+- **spec 011 분석 모델 완전 구현** = 프로젝트의 *진짜 가치 deliverable*
+  복원. Python 후처리 layer (Rust worker raw 4-tier + caption JSON +
+  audio_fp BLOB → spec 011 의 *I-2~I-8 정량 + Layer A/B/C/D defense
+  + 4-pattern 분류 + suspicion_score + grade + 교수 baseline 빼기*).
+- spec 022 §5 carry-over 9~12 (main venv leak / doctor probe gap /
+  spec 011 분석 enrichment / closure protocol 보강) 도 동일 wave.
+- 운영자 *full UX* 적재 — 학과 운영자가 *실제로 사용하는 가치*
+  복원.
+
+### 권위 의도 정합 평가
+
+| 평가 축 | Step 1 (현재) | Step 2 (spec 023) |
+|---|---|---|
+| spec 022 의 scope | production-runtime 안정화 ✓ | (spec 023 의 scope — 분석 모델 완전 구현) |
+| 학과 운영자 가치 | *부분 surface* (4-tier raw) — 일단 reuse 흐름 작동 | *완전 surface* (4-pattern + Layer Defense + 종합 등급) |
+| 권위 spec 명확성 | spec 022 = runtime closure / spec 023 = analysis closure (역할 분리 명확) | 동일 |
+| 장기 기술 부채 | spec 011 enrichment 컬럼 NULL — *명시된 carry-over*, 기술 부채 가시화 | 부채 closure |
+| 운영자 신뢰성 | *0.6.3 PATCH = runtime 안정화* — 명시된 의미 정합 | *0.7.0 MINOR = analysis 완전 구현* — 새 가치 release |
+
+본 plan 이 *겉보기 fix* 가 아닌 *근본 지향 정합* 임을 운영자에게 명시.
 
 ---
 
