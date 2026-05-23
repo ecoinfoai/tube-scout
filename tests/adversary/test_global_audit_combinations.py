@@ -115,10 +115,21 @@ class TestCombo01NewStaffWrongToken:
             with pytest.raises(KeyError, match="not registered"):
                 authenticate_channel("physio")
 
-    def test_empty_channels_json_all_aliases_fail(self, tmp_path: Path) -> None:
-        """With empty channels.json, any alias authentication should fail."""
+    def test_empty_channels_json_all_aliases_fail(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With empty channels.json, any alias authentication should fail.
+
+        Spec 020 F-1: the unified ``departments.json`` lives at
+        ``<TUBE_SCOUT_CONFIG_DIR>/departments.json`` and is the single
+        source of truth — ``load_registry`` reads from there, not from
+        ``tokens_dir/channels.json``. Isolate CONFIG_DIR per test so
+        the dev's real registry (and any prior-test migration) cannot
+        leak across.
+        """
         from tube_scout.services.auth import load_registry
 
+        monkeypatch.setenv("TUBE_SCOUT_CONFIG_DIR", str(tmp_path / "config"))
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
         (tokens_dir / "channels.json").write_text("{}", encoding="utf-8")
@@ -580,10 +591,19 @@ class TestCombo08NewMachineDiskError:
         finally:
             ro_dir.chmod(0o755)
 
-    def test_tokens_dir_auto_creation_on_load(self, tmp_path: Path) -> None:
-        """load_registry should create tokens dir even if it doesn't exist."""
+    def test_tokens_dir_auto_creation_on_load(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """load_registry should create tokens dir even if it doesn't exist.
+
+        Spec 020 F-1: isolate CONFIG_DIR per test so the unified
+        ``departments.json`` cannot leak in from the dev environment or
+        a prior-test migration (the conftest autouse fixture seeds a
+        ``nursing`` row that would otherwise populate ``result``).
+        """
         from tube_scout.services.auth import load_registry
 
+        monkeypatch.setenv("TUBE_SCOUT_CONFIG_DIR", str(tmp_path / "config"))
         new_dir = tmp_path / "fresh_tokens"
         assert not new_dir.exists()
 

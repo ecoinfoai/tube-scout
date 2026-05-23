@@ -420,10 +420,19 @@ class TestA04CreativeProfessorTitles:
 class TestA05WrongPermissionsTA:
     """Persona: TA tries to collect from channels they don't own."""
 
-    def test_unregistered_channel_alias_raises_key_error(self, tmp_path: Path) -> None:
-        """Authenticating with unregistered alias should raise KeyError."""
+    def test_unregistered_channel_alias_raises_key_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Authenticating with unregistered alias should raise KeyError.
+
+        Spec 020 F-1: isolate ``TUBE_SCOUT_CONFIG_DIR`` per test so the
+        unified ``departments.json`` (where ``load_registry`` actually
+        reads from) cannot leak in a pre-migrated ``nursing`` row from
+        the conftest autouse fixture.
+        """
         from tube_scout.services.auth import load_registry
 
+        monkeypatch.setenv("TUBE_SCOUT_CONFIG_DIR", str(tmp_path / "config"))
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
         (tokens_dir / "channels.json").write_text("{}", encoding="utf-8")
@@ -454,10 +463,17 @@ class TestA05WrongPermissionsTA:
             with pytest.raises(FileNotFoundError, match="Token file not found"):
                 authenticate_channel("nursing")
 
-    def test_channel_id_alias_confusion(self, tmp_path: Path) -> None:
-        """Using a channel ID where an alias is expected should not crash the system."""
+    def test_channel_id_alias_confusion(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Using a channel ID where an alias is expected should not crash the system.
+
+        Spec 020 F-1: isolate CONFIG_DIR per test so the unified
+        registry's pre-migrated rows do not leak in.
+        """
         from tube_scout.services.auth import load_registry
 
+        monkeypatch.setenv("TUBE_SCOUT_CONFIG_DIR", str(tmp_path / "config"))
         # load_registry returns empty dict for dir with no channels.json
         tokens_dir = tmp_path / "empty_tokens"
         tokens_dir.mkdir()
@@ -820,10 +836,17 @@ class TestA10NewMachineUser:
             os.environ.pop("TUBE_SCOUT_DEVICE", None)
             assert get_device() == "cpu"
 
-    def test_load_registry_creates_tokens_dir(self, tmp_path: Path) -> None:
-        """load_registry should create tokens dir if it doesn't exist."""
+    def test_load_registry_creates_tokens_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """load_registry should create tokens dir if it doesn't exist.
+
+        Spec 020 F-1: isolate CONFIG_DIR per test so the unified
+        registry's pre-migrated rows do not leak in.
+        """
         from tube_scout.services.auth import load_registry
 
+        monkeypatch.setenv("TUBE_SCOUT_CONFIG_DIR", str(tmp_path / "config"))
         tokens_dir = tmp_path / "new_tokens"
         assert not tokens_dir.exists()
 
@@ -842,10 +865,17 @@ class TestA10NewMachineUser:
         with pytest.raises(json.JSONDecodeError):
             load_registry(tokens_dir)
 
-    def test_empty_channels_json_returns_empty_dict(self, tmp_path: Path) -> None:
-        """Empty object channels.json should return empty registry."""
+    def test_empty_channels_json_returns_empty_dict(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Empty object channels.json should return empty registry.
+
+        Spec 020 F-1: isolate CONFIG_DIR per test so the unified
+        registry's pre-migrated rows do not leak in.
+        """
         from tube_scout.services.auth import load_registry
 
+        monkeypatch.setenv("TUBE_SCOUT_CONFIG_DIR", str(tmp_path / "config"))
         tokens_dir = tmp_path / "tokens"
         tokens_dir.mkdir()
         (tokens_dir / "channels.json").write_text("{}", encoding="utf-8")
