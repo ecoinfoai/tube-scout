@@ -17,6 +17,16 @@
 
 PRAGMA foreign_keys = OFF;
 
+-- legacy_alter_table = ON prevents SQLite 3.25+ from auto-rewriting FK
+-- references in OTHER tables (notably match_spans) when the rename below
+-- runs. Without it, match_spans.FOREIGN KEY clauses are silently
+-- rewritten to ``REFERENCES _v5_comparison_results(...)`` which becomes
+-- a dangling FK as soon as we drop _v5_comparison_results — the Rust
+-- worker's INSERT_MATCH_SPAN_SQL then fails at prepare time with
+-- ``no such table: main._v5_comparison_results``. See spec 023 closure
+-- carry-over for the production reproducer.
+PRAGMA legacy_alter_table = ON;
+
 -- 1) Rename the current table so data is preserved during the swap.
 ALTER TABLE comparison_results RENAME TO _v5_comparison_results;
 

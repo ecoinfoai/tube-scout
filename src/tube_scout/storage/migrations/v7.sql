@@ -17,7 +17,23 @@
 -- =================================================================
 
 -- 1) match_spans 활성 (spec 011 권위 schema byte-identical, data-model.md:406-421).
-CREATE TABLE IF NOT EXISTS match_spans (
+--
+-- IMPORTANT: spec 023 closure post-fix — v2 (`content_db.py::migrate_to_v2`)
+-- already creates `match_spans` with `FOREIGN KEY (comparison_id) REFERENCES
+-- comparison_results(id)`. SQLite 3.25+'s default `ALTER TABLE ... RENAME
+-- TO` rewrites that FK string to `_v5_comparison_results(id)` when v6's
+-- rename-copy-drop runs, leaving `match_spans` with a dangling FK once
+-- `_v5_comparison_results` is dropped. The Rust worker's
+-- `INSERT_MATCH_SPAN_SQL` then fails at prepare time with
+-- `no such table: main._v5_comparison_results`.
+--
+-- Repair strategy: drop `match_spans` first so this script recreates the
+-- table with the correct FK regardless of whether the DB went through a
+-- pre-fix v6 chain. Safe because match_spans rows are not yet written by
+-- any production code path until spec 023 lands the Rust INSERT (T036).
+DROP TABLE IF EXISTS match_spans;
+
+CREATE TABLE match_spans (
     comparison_id INTEGER NOT NULL,
     span_index INTEGER NOT NULL,
     start_a_seconds REAL NOT NULL,
@@ -29,7 +45,7 @@ CREATE TABLE IF NOT EXISTS match_spans (
     baseline_subtracted INTEGER NOT NULL DEFAULT 0,
     whitelisted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (comparison_id, span_index),
-    FOREIGN KEY (comparison_id) REFERENCES comparison_results(comparison_id) ON DELETE CASCADE
+    FOREIGN KEY (comparison_id) REFERENCES comparison_results(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_span_cmp ON match_spans(comparison_id);
