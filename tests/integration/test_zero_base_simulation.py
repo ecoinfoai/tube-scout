@@ -258,10 +258,20 @@ class TestStepInvocation:
         argvs = [c["argv"] for c in calls]
 
         # quickstart.md §0 — STEP 1 to STEP 5 (STEP 6 is `test -f` so no
-        # shim invocation expected for it).
+        # shim invocation expected for it). scripts/integration-gate.sh:225
+        # is the authoritative invocation: STEP 2 always passes
+        # --takeout-dir, defaulting to takeouts/<department>/ when the
+        # operator did not pass it on the script CLI (line 87).
         expected = [
             ["doctor"],
-            ["collect", "ingest", "--department", "nursing"],
+            [
+                "collect",
+                "ingest",
+                "--department",
+                "nursing",
+                "--takeout-dir",
+                "takeouts/nursing/",
+            ],
             ["content", "embed", "--department", "nursing"],
             ["reuse", "analyze", "--department", "nursing"],
             ["reuse", "status", "--department", "nursing"],
