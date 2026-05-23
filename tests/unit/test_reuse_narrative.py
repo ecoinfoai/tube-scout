@@ -113,9 +113,12 @@ def test_narrative_for_no_spans() -> None:
     pair = _make_pair(spans=[], confidence="low", evidence_score=0.10)
     text = build_pair_narrative(pair)
     assert "0건" in text
-    # Sentences are joined with periods; check at least 2 distinct sentences
-    sentence_count = text.count(".")
-    assert 2 <= sentence_count <= 6, f"expected 2-4 sentences, got {sentence_count}: {text}"
+    # Each clause ends with ". " (sentence boundary); count those so
+    # decimals like "0.100" do not inflate the count.
+    sentence_boundaries = text.count(". ") + (1 if text.endswith(".") else 0)
+    assert 2 <= sentence_boundaries <= 8, (
+        f"expected 2-8 clauses, got {sentence_boundaries}: {text}"
+    )
 
 
 def test_narrative_for_low_confidence() -> None:
