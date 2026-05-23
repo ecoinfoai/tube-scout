@@ -2,14 +2,12 @@
 
 - **Date**: 2026-05-23
 - **Branch**: `022-runtime-stability-vocab-cleanup`
-- **HEAD at capture**: `cbb57ea` (Phase 6 polish + adversary matrix + F10 49 번째 + F11 invoke_wrapper uv-run drop + F12 Rust SQL schema unification)
+- **HEAD at capture**: `4e2ea0e` (Phase 6 + F10/F11/F12 + **F13 schema migration v6** — `comparison_results` legacy `UNIQUE(source_video_id, target_video_id)` 제거, multi-run 정합 완성)
 - **Base**: master `fbbdbcb` (spec 021 zero-base walkthrough commit / 0.6.2)
 - **Version**: `0.6.2` → `0.6.3` final
-- **Status**: code-complete. Master fast-forward + tag `v0.6.3` awaits
-  operator authorization. Operator-side quickstart (`T031`, real-GPU
-  re-run of `reports/spec021-zero-base-walkthrough.md` Phase 1-6) is
-  the only artifact still open and is by design deferred to the
-  operator's own machine.
+- **Status**: code-complete + F13 운영자 재검증 PASS. Master fast-forward
+  + tag `v0.6.3` 는 운영자 승인 대기. 본 closure board §3.4.5/§3.4.6
+  까지가 F13 까지 *완전 closure* 상태.
 
 본 closure board 는 spec 022 Stream A 단독 — Stream B (FR-006~FR-011,
 US3 noun-cleanup wave, 0.7.0 MINOR) 는 별 wave (spec 023 candidate)
@@ -25,7 +23,7 @@ Cross-Spec Boundaries 항목별 *권위 보존* 검증:
 | Boundary | 권위 | spec 022 의 처리 | 검증 |
 |---|---|---|---|
 | **B-1** spec 020 F-3 (격리 venv isolation) | main `.venv` torch 부재 + subprocess wrapper 호출 패턴 | wrapper 호출 패턴 *무변경* (`isolated_venv.py::ensure_*_venv` 의 contract 보존), atomic 재생성 helper 추가만 (`_venv_lock` + `_atomic_resync`) | T028 final pytest 의 `test_main_venv_lean` doctor probe GREEN — main `.venv` 안에 torch / faster-whisper 부재 (invariant §5) |
-| **B-2** spec 020 F-2 + spec 019 schema | `_schema_version` row 권위 + v4/v5 테이블 정의 | v4 stamp INSERT OR IGNORE 만 추가 (`content_db.py:1054-1062`), v5 migration 은 *idempotent* 호출 (`migrate_to_v5(db_path)` — 기존 `migrate_to_v5` 함수 무변경, 호출 surface 만 확장) | T028 의 `test_schema_v1_reuse_runs.py` 3 GREEN — v4 stamp 1 회 + v5 stamp 1 회 + 멱등성 |
+| **B-2** spec 020 F-2 + spec 019 schema | `_schema_version` row 권위 + v4/v5 테이블 정의 | v4 stamp INSERT OR IGNORE 만 추가 (`content_db.py:1054-1062`), v5 migration 은 *idempotent* 호출 (`migrate_to_v5(db_path)` — 기존 `migrate_to_v5` 함수 무변경, 호출 surface 만 확장). **B-2 F13 amendment (2026-05-23)**: 새 `v6.sql` + `migrate_to_v6` 추가 — `comparison_results` 옛 spec 011 era `UNIQUE(source_video_id, target_video_id)` 제거 (rename-copy-drop, 43 column byte-identical 보존, 7 index 재생성, `('spec-022', 'v1')` stamp). spec 011/019 era 두 UNIQUE 공존이 *같은 페어 × 여러 run* 의 INSERT collision 유발 (Rust worker `ON CONFLICT(run_id, video_a_id, video_b_id)` 가 신 unique 만 catch). `cli/reuse.py::{analyze, status}` 2 entry 에 idempotent 호출 (`rebuild` 은 `analyze` 위임 — 자동 상속). v6 boundary contract: idempotent + 부재한 `_schema_version` 관용 + `.v5.bak` backup. | T028 의 `test_schema_v1_reuse_runs.py` 3 GREEN + 신규 `test_v6_migration.py` 8 GREEN — legacy UNIQUE 제거 + 43 row 보존 + 신 unique index 보존 + 멱등성 + 같은 페어 다른 run_id 공존 + 부재 `_schema_version` 관용 + `.v5.bak` byte-identical |
 | **B-3** spec 019 Rust worker binary | `rust/crates/tube-scout-reuse` 빌드 산출물 + stdin/stdout JSON line boundary | **B-3 amendment (F12)**: 운영자 zero-base walkthrough 의 reuse-analyze phase 가 *Tier 1 45/45 완료 후 Tier 2 batch commit 시점* `comparison_results.source_video_id NOT NULL constraint failed` fail. root cause = spec 011/019 schema unification 미완료 (spec 020 `_schema_version` 권위 통합 시 *spec 011 NOT NULL 컬럼* + *spec 019 worker 컬럼* 모두 보존됐는데 worker 가 spec 019 컬럼만 채움). Rust SQL **1 commit** 적재 — `db.rs::INSERT_COMPARISON_RESULT` 의 placeholder 를 spec 011 컬럼에 mirror (`?2`/`?3` → source_video_id/video_a_id 양쪽, `?9` → evaluated_at/created_at, 그리고 `i1_hash_match=0`/`matching_mode='M-default'` 리터럴 default). **worker binary 의 spec 019 알고리즘 무변경** — persistence 호환 layer 만 widening. graceful UX 는 Python 측 `_ensure_v5_or_graceful_exit` 보존 | F12 fix 후 `uv run tube-scout reuse analyze --department nursing` PASS — run_id `25a1cc8e-…`, tier1 45/45 + tier2 45/45 (19s), 18 high + 27 medium + 0 low confidence, HTML 보고서 적재. `SELECT COUNT(*), COUNT(source_video_id), COUNT(video_a_id), COUNT(tier1_cosine_score), COUNT(tier2_evidence_score) FROM comparison_results` → 45/45/45/45/45 |
 | **B-4** spec 021 0.6.2 deprecation 약속 | `--channel` deprecation alias body + `(deprecated, removed in 0.7.0)` 마커 | spec 022 active scope **외**. Stream B 가 0.7.0 시점에 deprecation alias 정식 제거 — spec 023 candidate | CLAUDE.md Recent Changes 0.6.2 entry 의 *Out of Scope (spec 022 후보)* 항목 보존 + 본 closure board §5 carry-over 명시 |
 | **B-5** spec 011/013/017 DB reader | `channel_metadata.channel_id` 컬럼 reader | spec 022 active scope **외**. Stream B `youtube_channel_id` rename 시 reader 동반 갱신 — spec 023 candidate | git stat — `src/tube_scout/services/`, `src/tube_scout/storage/`, `src/tube_scout/reporting/` reader 의 channel_id read 흐름 무변경 |
@@ -163,6 +161,38 @@ T028 final pytest matrix 직접 실행 (no commit, evidence in §3.1).
 T029 shell regression 6/6 PASS (no commit).
 T031 — operator-side, deferred.
 
+### Phase 7 — F13 schema migration v6 (post-Phase 6 carry-over closure, 4 commit)
+
+```
+7a6c3d1 feat(storage): add v6 migration removing legacy comparison_results UNIQUE (spec 022 F13)
+f4d733f feat(cli): wire migrate_to_v6 into reuse analyze and status (spec 022 F13)
+91d92cf test(unit): v6 migration removes legacy UNIQUE + idempotent (spec 022 F13)
+4e2ea0e fix(storage): tighten migrate_to_v6 boundary + add .v5.bak (F13)
+```
+
+F12 closure 직후 운영자 `reuse analyze --department nursing --force` *재실행*
+시 `status='failed' reason='unknown_exit'` 발견 — `comparison_results` 의
+*spec 011 era table-level UNIQUE* (`source_video_id, target_video_id`) 와
+*spec 019 era partial unique index* (`run_id, video_a_id, video_b_id`) 가
+동시 존재. Rust worker 의 `ON CONFLICT(run_id, video_a_id, video_b_id) DO
+UPDATE` 가 *신 unique 만* catch — 같은 페어의 두 번째 run INSERT 가 옛
+UNIQUE collision → unhandled → status='failed'. **첫 PASS run 이 작동했던
+이유**: fresh DB 였기 때문에 옛 row 없음 → 충돌 없음.
+
+fix: 신규 `v6.sql` (rename-copy-drop 패턴, 43 column byte-identical 보존,
+7 index 재생성) + `migrate_to_v6` runner (idempotent + 부재한
+`_schema_version` 관용 + `.v5.bak` backup) + `cli/reuse.py::{analyze,
+status}` 2 entry 호출 (`rebuild` 은 `analyze` 위임으로 자동 상속) +
+`content_db.py::_SCHEMA_SQL` 의 옛 UNIQUE line 제거 (fresh DB 보호) + 8
+unit test (RED → GREEN, 그 중 critical 회귀 test:
+`test_migrate_v6_allows_same_pair_different_runs`). 운영자 재검증 PASS
+(§3.4.6).
+
+**spec name 결정**: hand-off plan 초안의 `('spec-019', 'v6')` stamp 는
+`_schema_version` 의 single-col `spec TEXT PRIMARY KEY` 와 PK 충돌 → silent
+ignore → idempotent check 영원히 fail. 대신 `('spec-022', 'v1')` 사용 —
+spec 022 의 schema migration 임을 의미적으로 명시 + PK 충돌 회피.
+
 ### Phase 합계
 
 | Phase | Commit 수 | 누적 |
@@ -177,9 +207,12 @@ T031 — operator-side, deferred.
 | 6 Polish | 5 (incl. F10) | 27 |
 | (auditor — 0 commit) | 0 | 27 |
 | (adversary — 1 commit, Phase 6 슬롯) | (already counted above) | — |
-| (closure-board T032 자체 commit) | 1 | 28 |
+| (F11 services 1 commit, F12 rust SQL 1 commit, docs/handoff 2 commit) | 4 | 31 |
+| (closure-board T032 자체 commit) | 1 | 32 |
+| **7 F13 schema migration v6** | 4 | **36** |
+| (본 F13 closure board update — self-commit) | 1 | **37** |
 
-**Total: 29 commit** above base `fbbdbcb` (`fbbdbcb..2da5409` 직선).
+**Total: 37 commit** above base `fbbdbcb` (직선, F13 closure 도달).
 
 ---
 
@@ -297,7 +330,39 @@ schema unification fix 의 *실측 PASS*. spec 011 의 *분석 enrichment
 baseline_*) 은 *NULL* — spec 023 wave carry-over (§5).
 
 **결론**: 모든 spec 022 active scope 의 production-runtime fix 가
-*실 GPU + 실 archive 환경* 에서 *operator walkthrough 1 회로 PASS*.
+*실 GPU + 실 archive 환경* 에서 *operator walkthrough 1 회로 PASS*. 단
+*재실행 시점* F13 추가 carry-over 발견 — §3.4.6 참조.
+
+### 3.4.6 Operator `reuse analyze --force` 재실행 게이트 (T031 follow-up, F13 closure)
+
+§3.4.5 의 첫 PASS 직후, 운영자가 `uv run tube-scout reuse analyze
+--department nursing --force` *재실행* 시 `status='failed'
+reason='unknown_exit' run_id=9c444168-…` — **F13 발견**. root cause = §1
+B-2 F13 amendment 본문 참조 (옛 spec 011 + 신 spec 019 의 두 UNIQUE 공존).
+
+F13 fix (Phase 7, 4 commit) 후 운영자 재검증:
+
+| Phase | 결과 (HEAD `4e2ea0e`) | F13 검증 |
+|---|---|---|
+| pre-fix: `sqlite_master` UNIQUE check | `grep -c "UNIQUE(source_video_id" → 1` | 옛 UNIQUE 잔존 확인 ✓ |
+| `sqlite3 ... "DELETE FROM reuse_runs WHERE status='running';"` | stuck 'running' row 1 cleanup | — |
+| `uv run tube-scout reuse analyze --department nursing --force` | exit 0, status='success', tier1 45/45 + tier2 45/45, 18 high + 27 medium | F13 fix ✓ |
+| `SELECT COUNT(*), COUNT(DISTINCT run_id) FROM comparison_results` | `90 \| 2` | multi-run 정합 ✓ (45 × 2 run) |
+| post-fix: `sqlite_master` UNIQUE check | `grep -c "UNIQUE(source_video_id" → 0` | 옛 UNIQUE 제거 ✓ |
+| `SELECT * FROM _schema_version WHERE spec='spec-022'` | `spec-022 \| v1 \| 2026-05-23T11:36:42.629Z` | stamp 적재 ✓ (PK 충돌 회피) |
+
+**`migrate_to_v6` 의 메타 carry-over**: F13 fix 가 unit + adversary mock test
+가 못 잡은 production-blocker 였음을 다시 확인 — *재실행 시점* 의 collision
+은 *재현 자체가 단방향 state-dependent* (fresh DB 에선 발현 안 됨). closure
+protocol 의 *operator quickstart 게이트 의무화* (§5 carry-over 12) 의
+*추가 sub-requirement*: **destructive re-run scenario 도 포함 의무**.
+
+`test_migrate_v6_allows_same_pair_different_runs` 가 본 회귀를 *unit test
+layer 에서* 잡도록 backstop — 같은 페어 두 run_id INSERT 가 `COUNT(*) == 2`
+assertion.
+
+**결론**: F13 까지 closure — *destructive re-run 포함 operator walkthrough
+재현 가능* 게이트 통과. spec 022 Stream A *진짜 완전 closure*.
 
 ### 3.5 Adversary (10+ persona failure testing)
 
@@ -500,16 +565,19 @@ worker 가 spec 011 의 분석 모델을 **raw 4-tier 만 채움**, *프로젝�
 | FR 추적률 6/6 (FR-001 ~ FR-005 + SC-001/SC-002) | PASS — `reports/spec022-phase3-4-review.md` |
 | 48 RED carry-over 전환 | PASS — 48/48 GREEN (T022 분류 + T024 9 commit) |
 | F4 escalation closure | PASS — 1 src commit, regression test 2건, xfail removed |
-| Cross-Spec Boundaries B-1~B-8 보존 | 8/8 PASS (§1) |
-| pytest matrix Δ (신규 RED 0) | PASS — base 48 → HEAD 0 (§3.1) |
+| Cross-Spec Boundaries B-1~B-8 보존 | 8/8 PASS (§1) — **B-2 F13 amendment 포함** |
+| pytest matrix Δ (신규 RED 0) | PASS — base 49 → HEAD 0 (§3.1) |
 | Ruff (spec 022 신규 0) | PASS (§3.2) |
 | Shell regression | PASS — 6/6 (§3.3) |
 | Auditor (0 CRITICAL / 0 IMPORTANT / 0 MINOR in scope) | PASS (§3.4) |
 | Adversary (60/60 GREEN, 0 production-blocker) | PASS (§3.5) |
+| Operator zero-base walkthrough (실 GPU + 실 archive) | PASS — Phase 1-6 (§3.4.5) |
+| **Operator `reuse analyze --force` 재실행 게이트 (F13)** | **PASS — Phase 7 (§3.4.6), `comparison_results` multi-run 정합 ✓, `.v5.bak` byte-identical ✓** |
+| v6 migration unit tests | PASS — 8/8 GREEN (`test_v6_migration.py`) |
 
-**Final**: **CLOSURE BOARD ALL PASS** — spec 022 Stream A 는 0.6.3 PATCH
-release ready. 운영자 T031 실 GPU 재현 + master fast-forward + tag
-v0.6.3 진입 가능.
+**Final**: **CLOSURE BOARD ALL PASS — F13 까지 진짜 완전 closure** — spec
+022 Stream A 는 0.6.3 PATCH release ready. 운영자 master fast-forward
++ tag v0.6.3 진입 가능.
 
 ---
 
@@ -525,4 +593,5 @@ v0.6.3 진입 가능.
 - Adversary matrix: `reports/spec022-adversary-matrix.md`
 - Zero-base baseline: `reports/spec021-zero-base-walkthrough.md`
 - 본 closure board: `reports/spec022-closure-board.md`
-- Commits: `fbbdbcb..2da5409` (29 commit, F10 fix + closure board self-commit 포함)
+- Commits: `fbbdbcb..4e2ea0e` (36 commit + 본 closure board F13 update self-commit = 37, F13 schema migration v6 + Phase 7 4 commit 포함)
+- F13 hand-off (재session 패턴 보존, F13 closure 후 archival): `reports/spec022-handoff-20260523-v2.md`
