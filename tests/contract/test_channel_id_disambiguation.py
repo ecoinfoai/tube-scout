@@ -51,7 +51,13 @@ def _run_help(*subcmd: str) -> str:
         text=True,
         check=False,
         timeout=30,
-        env={**os.environ, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "200"},
+        env={
+            **os.environ,
+            "NO_COLOR": "1",
+            "TERM": "dumb",
+            "COLUMNS": "200",
+            "TERMINAL_WIDTH": "200",
+        },
     )
     return result.stdout + "\n" + result.stderr
 
@@ -70,7 +76,13 @@ def _run_doctor() -> str:
         text=True,
         check=False,
         timeout=60,
-        env={**os.environ, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "200"},
+        env={
+            **os.environ,
+            "NO_COLOR": "1",
+            "TERM": "dumb",
+            "COLUMNS": "200",
+            "TERMINAL_WIDTH": "200",
+        },
     )
     return result.stdout + "\n" + result.stderr
 
