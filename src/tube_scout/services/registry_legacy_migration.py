@@ -204,22 +204,39 @@ def maybe_auto_migrate(
     tokens_dir: Path,
     target_path: Path,
 ) -> None:
-    """Run :func:`migrate_legacy_to_departments` when legacy file is present.
+    """Handle ``channels.json`` per the spec 024 detection-only contract.
 
-    No-op when ``channels.json`` is absent. Routes through the module's
-    ``_prompt`` / ``_is_interactive`` indirections so tests can stage
-    answers without touching real stdin.
+    Spec 024 FR-031 (0.7.0 cutover): the authoritative registry is
+    ``departments.json`` (spec 020 single source of truth). The legacy
+    ``channels.json`` only triggers the prompt-driven migration when
+    no ``departments.json`` exists yet (ancient install upgrade path).
+    When BOTH files coexist the operator sees a one-line stderr
+    informational message and ``departments.json`` is the only file
+    consulted — the legacy migrator no longer prompts and no longer
+    risks crashing in non-TTY CI.
 
     Args:
         tokens_dir: Directory housing ``channels.json`` (spec 009 tokens dir).
         target_path: Path to the spec 020 ``departments.json``.
 
     Raises:
-        RegistryMigrationError: On any of the failure conditions in
-            :func:`migrate_legacy_to_departments`.
+        RegistryMigrationError: Only on the legacy upgrade path when
+            the legacy file is malformed or required values cannot be
+            gathered (preserved from spec 020).
     """
     legacy = detect_legacy_channels_json(tokens_dir)
     if legacy is None:
+        return
+    if target_path.exists():
+        # Spec 024 FR-031: ``departments.json`` is authoritative.
+        # Emit an operator-facing informational message naming both
+        # files so the operator knows the legacy file is safe to
+        # delete, then short-circuit without re-prompting.
+        sys.stderr.write(
+            "channels.json 은 0.7.0 부터 사용 안 함 — "
+            "departments.json 으로 마이그레이션 완료. "
+            "옛 파일 안전하게 제거 가능.\n"
+        )
         return
     prompt: Callable[[str], str] | None = _prompt if _is_interactive() else None
     migrate_legacy_to_departments(
