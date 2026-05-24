@@ -267,7 +267,9 @@ def update_entry(
     current = rows[alias]
     merged = current.model_copy(
         update={
-            "display_name": display_name if display_name is not None else current.display_name,
+            "display_name": (
+                display_name if display_name is not None else current.display_name
+            ),
             "secret_env_var": (
                 secret_env_var if secret_env_var is not None else current.secret_env_var
             ),

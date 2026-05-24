@@ -75,7 +75,8 @@ def _load_legacy_rows(legacy_path: Path) -> dict[str, dict]:
         ) from exc
     if not isinstance(blob, dict):
         raise RegistryMigrationError(
-            f"channels.json must be a JSON object {{alias: row}}; got {type(blob).__name__}"
+            f"channels.json must be a JSON object {{alias: row}}; "
+            f"got {type(blob).__name__}"
         )
     return blob
 
@@ -170,7 +171,10 @@ def migrate_legacy_to_departments(
             # re-prompting so re-running migration is a safe no-op.
             continue
         legacy_channel_id = legacy_row.get("channel_id")
-        if not isinstance(legacy_channel_id, str) or not legacy_channel_id.startswith("UC"):
+        if (
+            not isinstance(legacy_channel_id, str)
+            or not legacy_channel_id.startswith("UC")
+        ):
             raise RegistryMigrationError(
                 f"channels.json row {alias!r} is missing a valid channel_id; "
                 "fix the legacy file before re-running migration."

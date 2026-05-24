@@ -14,9 +14,8 @@ into the matching ``uvicorn.run`` keyword arguments.
 
 from __future__ import annotations
 
-import uvicorn
-
 import typer
+import uvicorn
 
 __all__ = ["web_app"]
 

@@ -7,6 +7,20 @@ from pathlib import Path
 
 import pytest
 
+# Force a wide, deterministic terminal width before any test runs.
+# Typer reads ``TERMINAL_WIDTH`` (see typer.rich_utils._TERMINAL_WIDTH);
+# Rich + click fall back to ``COLUMNS`` via shutil.get_terminal_size().
+# Without this, GitHub-Actions runners default to 80 columns, which
+# wraps option-help text (e.g. ``--department``,
+# ``YouTube channel ID (not a department alias)``) and breaks contract
+# assertions that look for literal substrings in --help output. Tests
+# that subprocess.run the production CLI inherit these via
+# ``os.environ.copy()`` so the fix is global rather than per-test.
+os.environ.setdefault("TERMINAL_WIDTH", "200")
+os.environ.setdefault("COLUMNS", "200")
+os.environ.setdefault("NO_COLOR", "1")
+os.environ.setdefault("TERM", "dumb")
+
 # Hard cap pytest process memory at 10 GiB on 13 GB-RAM dev hosts.
 # Without this, runaway collection/fixtures have hit 12 GB anon-rss and
 # triggered the kernel OOM-killer on the ghostty cgroup, taking down the

@@ -14,7 +14,6 @@ heavy-path verification is the operator's quickstart task T031).
 from __future__ import annotations
 
 import json
-import sqlite3
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path

@@ -29,11 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from tube_scout.storage.migrate import (
-    migrate_to_v6,
-    migrate_to_v7,
-    migrate_to_v8,
-)
+from tube_scout.storage.migrate import migrate_to_v8
 
 # ---------------------------------------------------------------------------
 # Helpers

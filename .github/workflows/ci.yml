@@ -24,6 +24,20 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    env:
+      # Force Typer/Rich to render --help at a wide, deterministic width.
+      # ``TERMINAL_WIDTH`` is Typer's authoritative override (see
+      # typer.rich_utils._TERMINAL_WIDTH). ``COLUMNS`` is the POSIX
+      # fallback shutil.get_terminal_size() consults. NO_COLOR/TERM
+      # prevent ANSI styling from splitting option tokens mid-word.
+      # Without this, GitHub-Actions hosted runners default to 80
+      # columns and wrap CLI option help text (e.g.
+      # ``YouTube channel ID (not a department alias)``), breaking the
+      # spec 021 contract assertions that look for literal substrings.
+      TERMINAL_WIDTH: "200"
+      COLUMNS: "200"
+      NO_COLOR: "1"
+      TERM: "dumb"
     steps:
       - uses: actions/checkout@v4
 
@@ -31,14 +45,45 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install Rust toolchain
+        # The spec 019 reuse worker (rust/crates/tube-scout-reuse) is a
+        # native binary the Python orchestrator subprocess-spawns. The
+        # reuse integration tests skip with a clear "binary not found"
+        # error if it is absent — build it before pytest runs.
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Install system dependencies
         # ffmpeg powers audio_extract; libchromaprint-tools ships the
         # fpcalc binary used by audio_fingerprint. Both are dlopened /
         # subprocess-spawned at runtime, so they must exist on the
         # runner — uv sync only handles Python wheels.
+        # libopenblas-dev + pkg-config are required by the
+        # ``ndarray-linalg`` Rust crate (``openblas-system`` feature)
+        # that the spec 019 reuse worker links against.
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libchromaprint-tools
+          sudo apt-get install -y ffmpeg libchromaprint-tools \
+            libopenblas-dev pkg-config
+
+      - name: Cache Rust build artefacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Build tube-scout-worker (Rust)
+        # spec 019/020: the orchestrator looks for the worker at
+        # rust/target/release/tube-scout-worker. Released debug builds
+        # are too slow for the integration suite; --release matches
+        # operator quickstart.
+        run: |
+          cd rust
+          cargo build --release --bin tube-scout-worker
 
       - name: Install uv
         run: pip install uv

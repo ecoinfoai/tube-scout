@@ -269,7 +269,13 @@ def _extract_channel_id_from_takeout(takeout_path: Path) -> str:
 
     candidates_korean = ("채널.csv",)
     candidates_english = ("channel.csv", "Subscribed channels.csv")
-    id_column_aliases = ("채널 ID", "Channel ID", "Channel Id", "channel_id", "Channel id")
+    id_column_aliases = (
+        "채널 ID",
+        "Channel ID",
+        "Channel Id",
+        "channel_id",
+        "Channel id",
+    )
 
     def _read_first_id(csv_path: Path) -> str | None:
         with csv_path.open(encoding="utf-8-sig", newline="") as fh:
