@@ -71,9 +71,17 @@ def _adapt_row(entry: dict[str, Any]) -> dict[str, Any]:
         ``.client_secret_env`` / ``.api_key_env``, which are ``None`` for
         spec 020 rows. Those call sites are stale since the spec 020
         cutover and need their own fix.
+
+        Spec 024 T030: a row that carries BOTH ``registered_at`` (spec
+        008) AND ``created_at`` (spec 020) is treated as the spec 008
+        shape — the operator's web UI must keep seeing the owner
+        department row instead of being silently dropped because the
+        single-key heuristic mis-classified the hybrid shape.
     """
     if "registered_at" in entry:
-        # Already in spec 008 shape — pass through unchanged.
+        # Already in spec 008 shape (including hybrid rows that also
+        # carry the spec 020 ``created_at`` field) — pass through
+        # unchanged. Spec 024 T030.
         return entry
     return {
         "alias": entry.get("alias"),
