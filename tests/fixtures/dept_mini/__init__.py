@@ -191,9 +191,14 @@ def _fingerprint_for(video_id: str) -> bytes:
 def _write_embeddings_parquet(path: Path) -> None:
     """Write the 5-video embeddings parquet with the duplicate pair seeded.
 
-    Schema: ``video_id: Utf8, embedding: List(Float64)`` — matches the
-    layout that ``rust/crates/tube-scout-core/src/parquet_io.rs``
-    ``load_embeddings`` expects.
+    Schema: ``video_id: Utf8, chunk_index: Int32, vector: List(Float64)``
+    — the spec 023 chunked layout that
+    ``rust/crates/tube-scout-core/src/parquet_io.rs``
+    ``load_chunked_embeddings`` expects (List<Float64> is down-cast to
+    f32 by the loader for backward compatibility). One chunk per video
+    preserves the original cosine semantics — the duplicate pair still
+    lands at cosine ≈ 1.0 because their single chunk vectors are
+    identical.
     """
     if path.exists():
         path.unlink()
@@ -202,11 +207,13 @@ def _write_embeddings_parquet(path: Path) -> None:
     df = pl.DataFrame(
         {
             "video_id": list(VIDEO_IDS),
-            "embedding": embeddings,
+            "chunk_index": [0] * len(VIDEO_IDS),
+            "vector": embeddings,
         },
         schema={
             "video_id": pl.Utf8,
-            "embedding": pl.List(pl.Float64),
+            "chunk_index": pl.Int32,
+            "vector": pl.List(pl.Float64),
         },
     )
     df.write_parquet(path)

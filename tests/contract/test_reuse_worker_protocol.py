@@ -208,12 +208,18 @@ def embeddings_parquet(tmp_path_factory: pytest.TempPathFactory) -> Path:
     df = pl.DataFrame(
         {
             "video_id": ["aaa111", "bbb222", "ccc333"],
-            "embedding": [
+            "chunk_index": [0, 0, 0],
+            "vector": [
                 [0.10, 0.20, 0.30, 0.40],
                 [0.15, 0.25, 0.35, 0.45],
                 [0.90, 0.80, 0.70, 0.60],
             ],
-        }
+        },
+        schema={
+            "video_id": pl.Utf8,
+            "chunk_index": pl.Int32,
+            "vector": pl.List(pl.Float64),
+        },
     )
     df.write_parquet(parquet_path)
     return parquet_path

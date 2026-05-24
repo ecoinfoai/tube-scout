@@ -234,9 +234,11 @@ def _fingerprint_for(video_id: str) -> bytes:
 def _write_embeddings_parquet(path: Path) -> None:
     """Write the embeddings parquet for the full ``VIDEO_IDS`` pool.
 
-    Schema matches the layout consumed by the Rust worker
-    (``rust/crates/tube-scout-core/src/parquet_io.rs``): ``video_id:
-    Utf8, embedding: List(Float64)``.
+    Schema: ``video_id: Utf8, chunk_index: Int32, vector: List(Float64)``
+    — the spec 023 chunked layout consumed by
+    ``rust/crates/tube-scout-core/src/parquet_io.rs::
+    load_chunked_embeddings``. One chunk per video keeps the perf
+    fixture deterministic without inflating the cosine-grid work.
     """
     if path.exists():
         path.unlink()
@@ -245,11 +247,13 @@ def _write_embeddings_parquet(path: Path) -> None:
     df = pl.DataFrame(
         {
             "video_id": list(VIDEO_IDS),
-            "embedding": embeddings,
+            "chunk_index": [0] * len(VIDEO_IDS),
+            "vector": embeddings,
         },
         schema={
             "video_id": pl.Utf8,
-            "embedding": pl.List(pl.Float64),
+            "chunk_index": pl.Int32,
+            "vector": pl.List(pl.Float64),
         },
     )
     df.write_parquet(path)
