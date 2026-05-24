@@ -778,7 +778,49 @@ def migrate_to_v9(db_path: Path) -> None:
     backup_path = db_path.with_suffix(db_path.suffix + ".v8.bak")
     shutil.copy2(db_path, backup_path)
 
+    # Introspect the source channel_metadata schema BEFORE the swap so
+    # the INSERT SELECT can be tailored to columns that actually exist.
+    # Test fixtures and minimal operator DBs may carry only the four
+    # required columns (channel_id, channel_alias, source, ingested_at)
+    # while production carries title/country/privacy_status/
+    # takeout_root_hint as well. The new target schema (v9.sql) is
+    # always the full production shape; missing source columns simply
+    # default to NULL on copy.
+    src_conn = sqlite3.connect(str(db_path))
+    try:
+        src_cols = {
+            row[1]
+            for row in src_conn.execute(
+                "PRAGMA table_info('channel_metadata')"
+            ).fetchall()
+        }
+    finally:
+        src_conn.close()
+    _TARGET_COLS = {
+        "channel_id": "youtube_channel_id",  # renamed
+        "channel_alias": "channel_alias",
+        "title": "title",
+        "country": "country",
+        "privacy_status": "privacy_status",
+        "source": "source",
+        "takeout_root_hint": "takeout_root_hint",
+        "ingested_at": "ingested_at",
+    }
+    present_pairs = [
+        (src_col, tgt_col)
+        for src_col, tgt_col in _TARGET_COLS.items()
+        if src_col in src_cols
+    ]
+    insert_target_list = ", ".join(tgt for _, tgt in present_pairs)
+    insert_source_list = ", ".join(src for src, _ in present_pairs)
+    dynamic_insert_sql = (
+        f"INSERT INTO channel_metadata ({insert_target_list}) "
+        f"SELECT {insert_source_list} FROM _v8_channel_metadata"
+    )
+
     # Apply v9.sql inside an explicit transaction (autocommit mode).
+    # The hardcoded INSERT in v9.sql is REPLACED with the dynamic one
+    # above so the migration tolerates source schema drift.
     conn = sqlite3.connect(str(db_path), isolation_level=None)
     try:
         conn.execute("PRAGMA journal_mode = WAL")
@@ -786,7 +828,17 @@ def migrate_to_v9(db_path: Path) -> None:
         try:
             sql_text = _V9_SQL_PATH.read_text(encoding="utf-8")
             for stmt in _split_statements(sql_text):
-                conn.execute(stmt)
+                stmt_upper = " ".join(stmt.upper().split())
+                # Substitute the hardcoded INSERT INTO channel_metadata
+                # (...) SELECT (...) FROM _v8_channel_metadata with our
+                # dynamic version that matches the source columns.
+                if (
+                    "INSERT INTO CHANNEL_METADATA" in stmt_upper
+                    and "_V8_CHANNEL_METADATA" in stmt_upper
+                ):
+                    conn.execute(dynamic_insert_sql)
+                else:
+                    conn.execute(stmt)
             # Stamp the migration in the authoritative version table.
             conn.execute(
                 "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "

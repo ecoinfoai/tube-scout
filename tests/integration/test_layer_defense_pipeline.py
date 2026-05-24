@@ -140,6 +140,12 @@ def test_full_pipeline_baseline_subtraction_then_c_demotion(tmp_path: Path) -> N
     comparison = _comparison(
         i6_longest_contiguous_seconds=600.0,
         i2_cosine_similarity=0.67,
+        # spec 024: Layer C gradual-evolution demote now requires
+        # cosine in band AND i7 >= gradual_dispersion_threshold AND
+        # i8 >= gradual_position_threshold (cut-paste pattern with low
+        # i7/i8 stays at original grade). Defaults: i7 >= 0.7, i8 >= 0.6.
+        i7_distribution_dispersion=0.8,
+        i8_position_diversity=0.6,
         suspicion_score=85.0,
         grade="critical",
     )
@@ -149,7 +155,7 @@ def test_full_pipeline_baseline_subtraction_then_c_demotion(tmp_path: Path) -> N
     ]
 
     result_comparison, result_spans = apply_layers(comparison, spans, "prof-test", db, policy)
-    # Layer C should demote (i2=0.67 is in band [0.60, 0.75])
+    # Layer C should demote (i2=0.67 in band, i7/i8 satisfy gradual gates)
     c_attrs = [la for la in result_comparison.layer_attribution if la.layer == "C"]
     if c_attrs:
         assert any(la.action == "demoted" for la in c_attrs)
