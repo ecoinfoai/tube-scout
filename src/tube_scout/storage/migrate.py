@@ -796,7 +796,7 @@ def migrate_to_v9(db_path: Path) -> None:
         }
     finally:
         src_conn.close()
-    _TARGET_COLS = {
+    target_cols = {
         "channel_id": "youtube_channel_id",  # renamed
         "channel_alias": "channel_alias",
         "title": "title",
@@ -808,7 +808,7 @@ def migrate_to_v9(db_path: Path) -> None:
     }
     present_pairs = [
         (src_col, tgt_col)
-        for src_col, tgt_col in _TARGET_COLS.items()
+        for src_col, tgt_col in target_cols.items()
         if src_col in src_cols
     ]
     insert_target_list = ", ".join(tgt for _, tgt in present_pairs)
