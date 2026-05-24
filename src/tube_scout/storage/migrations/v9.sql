@@ -137,6 +137,22 @@ LEFT JOIN audio_fingerprint af ON af.video_id = v.video_id;
 
 -- 8) Stream W: operator-facing export VIEW for the per-pair panel
 --    (data-model.md §1.4, FR-019).
+--
+--    Column substitution note (Phase 5 audit, spec 024):
+--    data-model.md §1.4 enumerates ``tier2_subtitle_score``,
+--    ``tier2_fingerprint_score``, ``subtitle_weight``,
+--    ``fingerprint_weight``, and ``blend_input_enum`` columns that do
+--    NOT exist in the production ``comparison_results`` table — the
+--    spec 023 schema only carries ``tier2_evidence_score`` (the blended
+--    signal). Splitting that into tier2_subtitle + tier2_fingerprint +
+--    weights is a spec 025 deliverable. Until then, the view exposes
+--    NULL placeholders so the SQL VIEW remains selectable on the real
+--    production schema (otherwise SELECT * on the view raises
+--    ``no such column: cr.tier2_subtitle_score`` because SQLite
+--    validates view-column references lazily at SELECT time, not at
+--    CREATE VIEW time). The orchestrator's _apply_enrichment_layer
+--    already uses tier2_evidence_score as the subtitle proxy for the
+--    same reason (services/reuse_orchestrator.py:1230).
 CREATE VIEW v_pair_analysis_export AS
 SELECT
     cr.id AS pair_id,
@@ -153,12 +169,12 @@ SELECT
     (SELECT MIN(ms.start_a_seconds) FROM match_spans ms
         WHERE ms.comparison_id = cr.id)
         AS tier1_fp_best_offset_seconds,
-    cr.tier2_subtitle_score,
-    cr.tier2_fingerprint_score,
+    NULL AS tier2_subtitle_score,
+    NULL AS tier2_fingerprint_score,
     cr.tier2_evidence_score,
-    cr.subtitle_weight,
-    cr.fingerprint_weight,
-    cr.blend_input_enum,
+    NULL AS subtitle_weight,
+    NULL AS fingerprint_weight,
+    NULL AS blend_input_enum,
     cr.i6_longest_contiguous_seconds,
     cr.i7_distribution_dispersion,
     cr.i8_position_diversity,
