@@ -1,0 +1,50 @@
+
+tests/integration/test_retry_failed_transition.py:7
+  /home/kjeong/localgit/tube-scout/tests/integration/test_retry_failed_transition.py:7: PytestUnknownMarkWarning: Unknown pytest.mark.integration - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    pytestmark = pytest.mark.integration
+
+tests/integration/test_worker_pool_dual_gpu.py:12
+  /home/kjeong/localgit/tube-scout/tests/integration/test_worker_pool_dual_gpu.py:12: PytestUnknownMarkWarning: Unknown pytest.mark.integration - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    pytestmark = pytest.mark.integration
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================================================================================= short test summary info ========================================================================================
+FAILED tests/integration/test_layer_defense_pipeline.py::test_full_pipeline_baseline_subtraction_then_c_demotion - assert False
+FAILED tests/integration/test_reuse_analyze_full.py::test_reuse_analyze_full_exit_zero_on_dept_mini - AssertionError: `tube-scout reuse analyze` must exit 0 on dept_mini, got 1
+FAILED tests/integration/test_reuse_analyze_full.py::test_reuse_analyze_full_evaluates_all_ten_pairs_tier1 - AssertionError: this test depends on the analyze command exiting cleanly; exit=1
+FAILED tests/integration/test_reuse_analyze_full.py::test_reuse_analyze_full_reports_duplicate_pair_as_high_confidence - AssertionError: this test depends on the analyze command exiting cleanly; ex...
+FAILED tests/integration/test_reuse_analyze_full.py::test_reuse_analyze_full_materializes_report_files - AssertionError: this test depends on the analyze command exiting cleanly; exit=1
+FAILED tests/integration/test_reuse_analyze_full.py::test_reuse_analyze_full_reuse_runs_row_status_success - AssertionError: this test depends on the analyze command exiting cleanly; exit=1
+FAILED tests/integration/test_reuse_audit_full_fieldset.py::test_analyze_emits_single_audit_row_with_full_fieldset - AssertionError: this test depends on the analyze command exiting cleanly; exit=1
+FAILED tests/integration/test_reuse_audit_full_fieldset.py::test_analyze_audit_row_values_match_success_contract - AssertionError: this test depends on the analyze command exiting cleanly; exit=1
+FAILED tests/integration/test_reuse_audit_full_fieldset.py::test_rebuild_appends_second_audit_row_with_full_fieldset - AssertionError: this test depends on the rebuild command exiting cleanly; exit=1
+FAILED tests/integration/test_reuse_concurrent_lock.py::test_lock_released_after_first_holder_completes - AssertionError: After the first holder releases the lock, a fresh analyze must succeed (exi...
+FAILED tests/integration/test_reuse_force_and_idempotent.py::test_idempotent_recall_exits_0_immediately - AssertionError: First analyze must succeed; exit=1
+FAILED tests/integration/test_reuse_force_and_idempotent.py::test_idempotent_recall_wall_clock_ratio_under_5_percent - AssertionError: First analyze must succeed before measuring; exit=1
+FAILED tests/integration/test_reuse_force_and_idempotent.py::test_force_recall_creates_new_run_id - AssertionError: First analyze must succeed; exit=1
+FAILED tests/integration/test_reuse_force_and_idempotent.py::test_force_recall_preserves_original_run_row - assert 1 == 0
+FAILED tests/integration/test_reuse_force_and_idempotent.py::test_idempotent_partial_resumable_triggers_resume_not_skip - AssertionError: Resume must exit 0 (success) or 10 (worker re-terminated); ...
+FAILED tests/integration/test_reuse_incremental.py::test_incremental_analyze_creates_run_with_mode_incremental - AssertionError: incremental analyze must exit 0 on a healthy fixture (US2 Scenario 1...
+FAILED tests/integration/test_reuse_incremental.py::test_incremental_analyze_evaluates_k_times_n_plus_kc2_pairs - AssertionError: incremental analyze must exit 0; got 1
+FAILED tests/integration/test_reuse_incremental.py::test_incremental_analyze_skips_existing_pair_combinations - AssertionError: incremental analyze must exit 0; got 1
+FAILED tests/integration/test_reuse_incremental.py::test_incremental_analyze_terminates_success - AssertionError: incremental analyze must exit 0 on a clean run; got 1
+FAILED tests/integration/test_reuse_input_incomplete.py::test_input_incomplete_run_exit_code_is_4 - AssertionError: `tube-scout reuse analyze --since 2026-05-10` must exit 4 when a new video is mis...
+FAILED tests/integration/test_reuse_input_incomplete.py::test_input_incomplete_run_status_is_partial - AssertionError: reuse_runs.status must be 'partial' for FR-008 input_incomplete runs; got 'run...
+FAILED tests/integration/test_reuse_input_incomplete.py::test_input_incomplete_run_reason_is_input_incomplete - AssertionError: reuse_runs.reason must be 'input_incomplete' when new videos lack emb...
+FAILED tests/integration/test_reuse_input_incomplete.py::test_input_incomplete_run_resumable_is_zero - AssertionError: reuse_runs must terminate with (status='partial', reason='input_incomplete', r...
+FAILED tests/integration/test_reuse_input_incomplete.py::test_input_incomplete_excluded_video_ids_in_audit_log - AssertionError: audit excluded_videos must list 'vid_7' (the new video missing its e...
+FAILED tests/integration/test_reuse_min_duration_integration.py::test_min_duration_filter_records_skip_count_in_reuse_runs - AssertionError: analyze must succeed; output=''
+FAILED tests/integration/test_reuse_min_duration_integration.py::test_min_duration_zero_disables_filter - AssertionError: analyze must succeed; output=''
+FAILED tests/integration/test_reuse_threshold_separation.py::test_two_different_cosine_thresholds_create_distinct_runs - AssertionError: first analyze (cosine=0.55) must exit 0; got 1
+FAILED tests/integration/test_reuse_threshold_separation.py::test_two_different_fp_distance_thresholds_create_distinct_runs - AssertionError: first analyze (fp=40) must exit 0; got 1
+FAILED tests/integration/test_reuse_threshold_separation.py::test_same_thresholds_idempotent_guard_returns_existing_run - AssertionError: first analyze must exit 0; got 1
+FAILED tests/integration/test_reuse_threshold_separation.py::test_force_bypasses_idempotent_guard_even_with_same_thresholds - AssertionError: first analyze must exit 0; got 1
+FAILED tests/integration/test_reuse_threshold_separation.py::test_different_thresholds_results_table_can_distinguish_runs - AssertionError: first analyze must exit 0; got 1
+FAILED tests/integration/test_spec019_e2e_with_spec017_018.py::test_stage_c_reuse_analyze_terminates_success - AssertionError: reuse analyze must exit 0 on the cross-spec input; got 1
+FAILED tests/integration/test_spec019_e2e_with_spec017_018.py::test_video_id_flows_end_to_end - AssertionError: trace video 'aaaaaaaaaaa' lost at spec 019 boundary.
+FAILED tests/contract/test_reuse_worker_protocol.py::test_worker_exits_zero_for_valid_args - AssertionError: worker exited 1 with valid args; stderr='worker error: load embeddings parquet: missing ...
+FAILED tests/contract/test_reuse_worker_protocol.py::test_worker_emits_tier1_phase_during_run - AssertionError: no progress record with phase='tier1' observed; expected the tier-1 cosine/fp evaluat...
+FAILED tests/contract/test_reuse_worker_protocol.py::test_worker_emits_done_phase_last_line - AssertionError: last stdout JSON line must carry phase='done' per worker-protocol.md §3.1; got phase='i...
+FAILED tests/contract/test_reuse_worker_protocol.py::test_worker_done_line_includes_summary_object - AssertionError: no record with phase='done' observed; cannot validate summary.
+FAILED tests/contract/test_reuse_worker_protocol.py::test_worker_summary_field_set_matches_protocol - AssertionError: no phase='done' record present.
+==================================================== 38 failed, 2777 passed, 12 skipped, 34 deselected, 6 xfailed, 3 warnings in 283.93s (0:04:43) =====================================================

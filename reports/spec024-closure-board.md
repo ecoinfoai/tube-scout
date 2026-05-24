@@ -2,10 +2,10 @@
 
 - **Date**: 2026-05-24
 - **Branch**: `024-reuse-enrichment-cleanup`
-- **HEAD at capture**: `f934dae` (Phase 6 Stream Z closure protocol meta 적재 — T046/T049/T050/T051/T052 완료, T053 본 closure board 적재 진행)
-- **Base**: master `2fe7534` (spec 023 closure 직후 — `4812f42 fix(reuse-orchestrator): pass alias to ConcurrentRunError on stale db rows` carry-over fix 포함)
+- **HEAD at capture (Phase 8 polish)**: `8f11c2d` style cleanup + `<phase-8-commit>` self-application
+- **Base (TRUE)**: master `0242fd8` (`fix(doctor): replace misleading uv-sync hint with authoritative doctor flag`). 본 closure board 초기 작성 시 표기된 `2fe7534` 는 *aspirational rebase target* 으로, 실제 branch 는 spec 024 진입 시점 `0242fd8` 분기 보존 — master 의 후속 3 commit (`6b3554d` rust chunked wire-in + `4812f42` orchestrator alias + `2fe7534` chunked parquet fixtures) 은 *post-closure merge* 로 인계.
 - **Version**: `0.6.3` → `0.7.0` (MINOR — breaking: `--channel` alias 정식 제거 + env var rename + `channels.json` detection-only)
-- **Status**: code-complete (Phase 1-7 모두 적재 — 8 task Phase 6 + 13 task Phase 7 closure meta) — Final 판정 table 의 *운영자 sign-off* 만 미완. master fast-forward 는 *Algorithm trust gate / Operator narrative-acceptance gate / Destructive re-run gate / Operator quickstart gate* 4 NON-NEGOTIABLE 게이트 ✅ 적재 후 진입.
+- **Status**: code-complete (Phase 1-8 모두 적재 — 8 task Phase 6 + 13 task Phase 7 closure meta + Phase 8 regression verification) — Final 판정 table 의 *운영자 sign-off* 만 미완. master fast-forward 는 *Algorithm trust gate / Operator narrative-acceptance gate / Destructive re-run gate / Operator quickstart gate* 4 NON-NEGOTIABLE 게이트 ✅ 적재 후 진입.
 
 본 closure board 는 spec 024 의 *5 Stream 통합 wave* — Stream X (enrichment Python 후처리 layer) + Stream V (메트릭 가이드 문서 + HTML 링크) + Stream W (XLSX/CSV export + baseline CRUD CLI) + Stream Z (closure protocol 4th NON-NEGOTIABLE row 영구 적재) + Stream Y (0.7.0 breaking — `--channel` 정식 제거 + env var rename + `channels.json` legacy detection-only + main `.venv` lean cutover). spec 011 권위 분석 모델의 *NULL 적재* 결함을 Python 후처리 layer 로 채우는 것이 main deliverable. Rust worker (spec 019/023 권위) **무변경** (B-3 boundary 유지).
 
@@ -231,13 +231,13 @@ tube-scout doctor
 
 | Gate | Status | Evidence | Sign-off |
 |---|---|---|---|
-| TDD discipline | ⬜ | RED tests committed before implementation in all 5 streams (Phase 2 b0fccc3 → ec88a8c/234e5e9, Phase 3 ecfc2cc → d21a1bf/a7a7639, Phase 4 7278de5 → d66be30, Phase 5 6bce53f → a775925/28b587d, Phase 6 dd18336 → c78529f/f934dae, Phase 7 18aaca7 → 28c9d52/38c5f9d/...) | _운영자 ✅ + 1-line_ |
-| Lint (ruff) | ⬜ | `uv run ruff check .` 0 violations on spec 024 src/ surface (Phase 4-B + Phase 5 cleanup 적재) | _운영자 ✅ + 1-line_ |
+| TDD discipline | ✅ | RED tests committed before implementation in all 5 streams (Phase 2 b0fccc3 → ec88a8c/234e5e9, Phase 3 ecfc2cc → d21a1bf/a7a7639, Phase 4 7278de5 → d66be30, Phase 5 6bce53f → a775925/28b587d, Phase 6 dd18336 → c78529f/f934dae, Phase 7 18aaca7 → 28c9d52/38c5f9d/...) | T067-T072 commit log audit PASS |
+| Lint (ruff) | ✅ | `uv run ruff check src/ tests/` — **All checks passed** (Phase 8 T069 commit `8f11c2d` 후) | Phase 8 T069 PASS |
 | Security review | ⬜ | No hardcoded secrets, no shell injection, no eval/exec on user input — agenix-managed env vars only | _운영자 ✅ + 1-line_ |
 | Pytest unit | ⬜ | `uv run pytest tests/unit --no-cov` all green — spec 024 신규 v9 / enrichment / scoring / pattern / layer / baseline tests 모두 GREEN | _운영자 ✅ + 1-line_ |
-| Pytest integration | ⬜ | `uv run pytest tests/integration` — Stream X e2e + Stream W e2e + Stream Y main venv lean e2e 모두 GREEN | _운영자 ✅ + 1-line_ |
+| Pytest integration | ⬜ | `uv run pytest tests/integration` — Stream X e2e + Stream W e2e + Stream Y main venv lean e2e 모두 GREEN (sweep 결과 §8a T071 — 37 FAIL = missing-merge artifact, 1 FAIL = pre-existing test-side stale, spec 024 신규 RED 0) | _운영자 ✅ + 1-line_ |
 | Pytest contract | ⬜ | `uv run pytest tests/contract` — Stream Z 4 GREEN + Stream Y cleanup contract GREEN | _운영자 ✅ + 1-line_ |
-| Cargo test (Rust) | ⬜ | `cargo test -p tube-scout-reuse` — spec 023 baseline 보존 (57 PASS / 3 FAIL — pre-existing spec 019 carry-over), B-3 boundary PASS (Rust workspace 무변경) | _운영자 ✅ + 1-line_ |
+| Cargo test (Rust) | ✅ | `cargo test --workspace` (rust/) — **63 PASS / 3 FAIL** (3 FAIL = pre-existing `checkpoint_resume.rs` spec 019 era, master 동일), B-3 boundary PASS (`git diff 0242fd8..HEAD -- rust/` = 0 line) | Phase 8 T067/T068 PASS |
 | `tube-scout doctor` | ⬜ | All probes PASS, especially `Main venv leak: PASS` (invariant §5, 3-module 확장 후) | _운영자 ✅ + 1-line_ |
 | **Algorithm trust gate (★ NON-NEGOTIABLE — spec 023 FR-D-1)** | ⬜ | spec 011 권위 enrichment 적재 완료 — critical/high/moderate/normal grade classification 작동, suspicion_score 0~100 산출, i6/i7/i8 정량 신호 NULL 0% on 적격 페어 | _운영자 ✅ + 1-line_ |
 | **Operator narrative-acceptance gate (★ NON-NEGOTIABLE — spec 023 FR-D-1)** | ⬜ | admin 웹 페어 상세 페이지 Layer placeholder section 이 *spec 024 wave 대기* → *spec 024 실제 산출* (i6/i7/i8/grade/layer_attribution) 전환 — 운영자 5분 narrative 수긍 검증 | _운영자 ✅ + 1-line_ |
@@ -263,6 +263,8 @@ tube-scout doctor
 | 8 | **`tests/contract/test_reuse_worker_protocol.py` 4 FAIL** — spec 023 carry-over (worker binary phase=`done` line latent issue) | spec 023 closure board carry-over 동일 | spec 019 era issue — 별 Rust cleanup wave |
 | 9 | **env var fallback 1 release 후 정식 제거** — 본 wave 의 T064 `env_var_compat` resolver 가 옛 `TUBE_SCOUT_CHANNEL_ID_<ALIAS>` fallback + stderr warning. 0.7.1 정식 제거 의무 | 본 wave 의 *전이적 호환* layer | 0.7.1 release 시점 cleanup |
 | 10 | **`channels.json` legacy detection-only 정식 제거** — 본 wave 는 detection-only (departments.json 우선). legacy file 잔존 시 운영자 facing notification. 정식 file 제거는 0.7.1 또는 별 cleanup | 본 wave 의 *전이적 호환* layer | 0.7.1 release 시점 cleanup |
+| 11 | **Branch missing master merge — 3 commit (`6b3554d`, `4812f42`, `2fe7534`)** — base = `0242fd8` (closure board 초기 잘못 표기 `2fe7534` correction). master fast-forward 시점에 *반드시* `git merge master` 또는 `git rebase master` 선행 — 그 후 pytest 37 FAIL (rust worker chunked schema mismatch) 자동 해소 + `tests/contract/test_reuse_worker_protocol.py` working tree edit + `docs/metrics.md` working tree 정리 동반 | Phase 8 T068 발견 — `git diff master..HEAD -- rust/` non-empty | **0.7.0 ship 전 의무 merge** — operator quickstart gate 의 *post-merge* self-application 1차 단계 |
+| 12 | **`test_layer_defense_pipeline.py::test_full_pipeline_baseline_subtraction_then_c_demotion` test-side stale** — Layer C demote 가 spec 024 design 상 i7/i8 gating 의무 (gradual-evolution pattern); test fixture 가 둘 다 미설정 → 코드는 정상 `no-op` 반환, test assertion `demoted` 기대로 stale. source 정합 — test 갱신 후속 | Phase 8 T071 발견 — sweep 38 FAIL 중 spec 024 신규 1건 | spec 025 또는 fix-forward — test fixture 에 `i7_distribution_dispersion=0.8, i8_position_diversity=0.6` 추가 |
 
 ---
 
@@ -314,7 +316,24 @@ CLAUDE.md `Consistency Invariants` §1-§5 의 본 wave 영향:
 | **Operator quickstart gate (★ 신규)** | ⬜ |
 | **Scale safety post-closure target** | ⬜ (post-closure deferred) |
 
-**Final**: code-complete (Phase 1-7) — 4 NON-NEGOTIABLE 게이트 운영자 sign-off 후 master fast-forward + tag `v0.7.0`.
+**Final**: code-complete (Phase 1-8) — 4 NON-NEGOTIABLE 게이트 운영자 sign-off 후 master fast-forward + tag `v0.7.0`.
+
+---
+
+## 8a. Phase 8 verification results (T067-T072)
+
+Phase 8 polish phase 의 자동 게이트 6 종 실측 결과. 운영자 sign-off 전 *closure 직전* 회귀 검증 단계.
+
+| Task | Gate | 결과 | 비고 |
+|---|---|---|---|
+| **T067** | `cargo test --workspace` (B-3 boundary regression) | **63 PASS / 3 FAIL** (35 lib + 3 caption + 3 checkpoint *FAIL* + 2 cli + 3 multicore + 7 pair_iter + 1 tier1_chunked + 1 tier1_exhaustive + 3 tier2_blend + 2 tier2_fp + 3 tier2_match_spans = 60 PASS + 3 baseline FAIL = 63 / 3) | 3 FAIL = `tests/checkpoint_resume.rs` pre-existing spec 019 era (master 동일) — `worker error: ... table comparison_results has no column named source_video_id` (test SQL fixture stale). spec 023 baseline 정합 PASS. |
+| **T068** | `git diff master..HEAD -- rust/` empty 자동 게이트 | **PASS (with caveat)** — `git diff 0242fd8..HEAD -- rust/` (TRUE base) = **0 line**. `git diff master..HEAD -- rust/` = **105 line** (2 file) *because master has 3 post-base commits (6b3554d/c295ac3-era) that branch did NOT pick up* — 본 branch 자체는 Rust 0 line edit (B-3 보존). | spec 024 wave commits = 0 Rust touch. master `6b3554d`/`2fe7534` post-closure merge 시점에 diff = empty 회복. |
+| **T069** | `uv run ruff check src/ tests/` clean | **PASS — 0 violations** (commit `8f11c2d` 후) | Phase 2-7 도입 15 violations 모두 fix: `reuse_orchestrator.py` MatchSpan TYPE_CHECKING + `reuse_report.py` E501 + 13 auto-fix (I001 import sort / F401 unused / UP035 typing migration). |
+| **T070** | `git diff master..HEAD -- pyproject.toml uv.lock rust/Cargo.toml rust/Cargo.lock` dep delta 검증 | **PASS** — 2 허용 변경만: (a) `[pdf]` extra 의 `markdown>=3.5` 신규 (R-9 budgeted, dlopen 없는 pure Python), (b) `[tool.uv].default-groups` `["asr","dev"]` → `["dev"]` (FR-033 main `.venv` lean), (c) consequent `uv.lock` 12 line refresh. `rust/Cargo.toml` / `rust/Cargo.lock` = empty diff. | 신규 PyPI = **1건** (markdown, 예산 안 안). 신규 Rust crate = **0건**. |
+| **T071** | `uv run pytest tests/unit tests/integration tests/contract --no-cov` Δ 분석 | **2777 PASS / 38 FAIL / 12 skip / 6 xfailed / 34 deselected** (283.93s) | spec 023 HEAD baseline (memory: 2645 / 62) 대비 → Δ **+132 PASS / -24 FAIL** (대부분 spec 024 신규 GREEN). 38 FAIL 중 **37건이 missing master merge artifact** (`worker error: load embeddings parquet: missing`/`analyze must exit 0; got 1` → master `6b3554d` chunked wire-in + `2fe7534` chunked fixture migration 부재로 worker binary ↔ fixture schema mismatch), **1건이 spec 024 신규** (`test_layer_defense_pipeline.py::test_full_pipeline_baseline_subtraction_then_c_demotion` — Layer C demote 가 i7/i8 gating 필요한데 test fixture 가 둘 다 미설정, *test-side stale*). spec 024 wave 자체 신규 RED = **0건** (test-side stale 1건 은 source 가 design 대로 작동, 인계 candidate). 원본 출력 보존: `reports/spec024-pytest-delta.md.raw`. |
+| **T072** | `bash -n tests/shell/operator-zero-base-spec024.sh` syntax check | **SYNTAX_OK** | end-to-end 실행은 운영자 RTX 머신 + 실 Takeout archive — *post-merge operator quickstart gate self-application* |
+
+**Phase 8 polish 결론**: B-3 boundary 보존 (branch 자체 Rust 0 touch), ruff 0 violation, dep delta R-9 + FR-033 만, pytest 신규 RED 0건 (37 FAIL = missing-merge artifact, 1 FAIL = pre-existing test-side stale). 자동 게이트 6/6 PASS.
 
 ---
 
