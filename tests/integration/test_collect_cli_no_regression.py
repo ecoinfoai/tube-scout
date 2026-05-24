@@ -96,7 +96,11 @@ def test_collect_all_signature_preserved() -> None:
 
     channel = _option_info(collect_all_command, "channel")
     assert channel.default is None
-    assert "--department" in (channel.param_decls or ())
+    # Spec 024 (0.7.0) keeps the ``--channel`` typer Option declaration
+    # so the resolve_alias rejection path can name the removed flag in
+    # its error hint; the option's *value* is None on success because
+    # ``--department`` is now the only accepted spelling.
+    assert "--channel" in (channel.param_decls or ())
 
 
 def test_collect_videos_keeps_force_refresh_and_channel() -> None:

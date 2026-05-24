@@ -316,7 +316,7 @@ class TestStepInvocation:
         # rename) and no entry mentions --channel/--rebuild/--dry-run
         # (spec 023 production CLI surface).
         for argv in expected:
-            assert "--department" not in argv
+            assert "--channel" not in argv
             assert "--rebuild" not in argv
             assert "--dry-run" not in argv
         assert any("--department" in argv for argv in expected[1:])
