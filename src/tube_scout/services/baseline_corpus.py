@@ -53,7 +53,25 @@ def bootstrap_baseline(
     if not professor_id:
         raise ValueError("professor_id must not be empty")
 
-    caption_files = sorted(captions_dir.glob("*.json"))[:earliest_n]
+    # Spec 024 Clarification Q3: sort by uploaded_at ASC, take the
+    # earliest N. Fall back to filename sort when uploaded_at is absent
+    # (kept for backward compat with spec 011 fixtures that did not
+    # embed an uploaded_at field).
+    candidate_files = list(captions_dir.glob("*.json"))
+    sortable: list[tuple[str, Path]] = []
+    for cap_file in candidate_files:
+        try:
+            data = json.loads(cap_file.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            sortable.append((cap_file.name, cap_file))
+            continue
+        uploaded_at = data.get("uploaded_at")
+        # Use uploaded_at when present so spec 024 earliest-N semantics
+        # hold even when files are not named in chronological order.
+        sort_key = uploaded_at if isinstance(uploaded_at, str) else cap_file.name
+        sortable.append((sort_key, cap_file))
+    sortable.sort(key=lambda t: t[0])
+    caption_files = [p for _, p in sortable[:earliest_n]]
 
     phrase_to_video_ids: dict[str, list[str]] = {}
     for cap_file in caption_files:

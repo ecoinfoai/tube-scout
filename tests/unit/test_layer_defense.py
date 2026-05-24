@@ -167,16 +167,29 @@ class TestLayerC:
     """Layer C: evolution band — high-similarity same-week pairs demoted to moderate."""
 
     def test_layer_c_demotes_evolution_band(self, tmp_path: Path) -> None:
-        """Pairs in evolution band (0.60-0.75 cosine) are demoted to moderate."""
+        """Pairs in evolution band + gradual i7/i8 are demoted to moderate.
+
+        Spec 024 tightens spec 023's behaviour: demotion requires not
+        only that cosine sits in the evolution band, but also that the
+        match pattern is *gradual* (i7 >= gradual_dispersion_threshold +
+        i8 >= gradual_position_threshold). Cut-paste patterns within
+        the band are NOT demoted (see test_layer_c_does_not_demote_cut_paste).
+        """
         from tube_scout.services.layer_defense import apply_layers
 
         db = _make_db(tmp_path)
-        policy = PolicyConfig(layer_c_evolution_band=(0.60, 0.75))
+        policy = PolicyConfig(
+            layer_c_evolution_band=(0.60, 0.75),
+            layer_c_gradual_dispersion_threshold=0.7,
+            layer_c_gradual_position_threshold=0.6,
+        )
         comparison = _comparison(
             i2_cosine_similarity=0.67,  # in band [0.60, 0.75]
             suspicion_score=85.0,
             grade="critical",
             i6_longest_contiguous_seconds=1200.0,
+            i7_distribution_dispersion=0.9,
+            i8_position_diversity=0.9,
         )
         spans = [_span(0.0, 1200.0)]
 

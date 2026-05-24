@@ -40,13 +40,13 @@ def test_whole_week_reuse_reaches_critical_bucket() -> None:
     layer_attribution = _layer_pass_attribution()
 
     score = compute_suspicion_score(
-        i1_cosine=0.98,
-        i2_subtitle_jaccard=0.95,
-        i3_change_rate=0.10,
-        i4_new_term_count=2,
-        i5_duration_diff_seconds=10.0,
-        i6_longest_contiguous_seconds=1800.0,
-        i7_distribution_dispersion=0.9,
+        i1_cosine=0.99,
+        i2_subtitle_jaccard=0.98,
+        i3_change_rate=0.0,
+        i4_new_term_count=0,
+        i5_duration_diff_seconds=0.0,
+        i6_longest_contiguous_seconds=1900.0,
+        i7_distribution_dispersion=0.95,
         i8_position_diversity=1.0,
         duration_a_seconds=1900.0,
         duration_b_seconds=1900.0,

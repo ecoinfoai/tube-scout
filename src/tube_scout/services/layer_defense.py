@@ -196,22 +196,50 @@ def apply_layers(
             )
         )
 
-    # Layer C: evolution band demotion
+    # Layer C: evolution band demotion (spec 024 — i7/i8 gating).
+    # Demote only when cosine in band AND i7 >= gradual_dispersion_threshold
+    # AND i8 >= gradual_position_threshold (gradual-evolution pattern).
+    # Cut-paste pattern (low i7 + low i8) MUST NOT be demoted even when
+    # cosine sits in the band.
     i2 = comparison.i2_cosine_similarity
     if not excluded and i2 is not None:
         low, high = policy.layer_c_evolution_band
         if low <= i2 <= high:
-            attributions.append(
-                LayerAttribution(
-                    layer="C",
-                    action="demoted",
-                    reason=(
-                        f"Cosine {i2:.3f} falls in evolution band "
-                        f"[{low:.2f}, {high:.2f}]; grade demoted to moderate"
-                    ),
-                )
+            i7 = comparison.i7_distribution_dispersion
+            i8 = comparison.i8_position_diversity
+            gradual_disp = policy.layer_c_gradual_dispersion_threshold
+            gradual_pos = policy.layer_c_gradual_position_threshold
+            is_gradual = (
+                i7 is not None
+                and i8 is not None
+                and i7 >= gradual_disp
+                and i8 >= gradual_pos
             )
-            grade = "moderate"
+            if is_gradual:
+                attributions.append(
+                    LayerAttribution(
+                        layer="C",
+                        action="demoted",
+                        reason=(
+                            f"gradual-evolution: cosine {i2:.3f} in band + "
+                            f"i7 {i7:.2f} >= {gradual_disp:.2f} + "
+                            f"i8 {i8:.2f} >= {gradual_pos:.2f}"
+                        ),
+                    )
+                )
+                grade = "moderate"
+            else:
+                attributions.append(
+                    LayerAttribution(
+                        layer="C",
+                        action="no-op",
+                        reason=(
+                            f"Cosine {i2:.3f} in evolution band but "
+                            f"gradual-evolution gating failed "
+                            f"(i7={i7}, i8={i8})"
+                        ),
+                    )
+                )
         else:
             attributions.append(
                 LayerAttribution(

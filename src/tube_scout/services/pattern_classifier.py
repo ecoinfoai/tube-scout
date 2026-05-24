@@ -4,15 +4,24 @@ Classifies a comparison pair into one of four reuse patterns based on
 I-6 contiguity ratio and week alignment flag.
 
 spec 013 §D adds classify() with RE_RECORDED_SAME_CONTENT and TAIL_UPDATE.
+spec 024 T023 adds classify_reuse_pattern_v2() with the contracts/
+enrichment_columns.md whole_ratio + week_eq + i7 tie-break formula.
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from tube_scout.models.content import ComparisonResult
 from tube_scout.models.reuse_v2 import MatchSpan, PolicyConfig, ReusePatternLabel
 
 if TYPE_CHECKING:
     pass
+
+ReusePatternStr = Literal[
+    "whole-same-week",
+    "scattered-same-week",
+    "whole-different-week",
+    "scattered-different-week",
+]
 
 
 def classify_reuse_pattern(
@@ -146,3 +155,79 @@ def classify(
     if not is_whole and same_week:
         return ReusePatternLabel.SCATTERED_SAME_WEEK
     return ReusePatternLabel.SCATTERED_DIFF_WEEK
+
+
+# ─── spec 024 T023: 4-pattern classification with week-equality + i7 tie ────
+
+
+def classify_reuse_pattern_v2(
+    *,
+    i6_longest_contiguous_seconds: float,
+    i7_distribution_dispersion: float,
+    duration_a_seconds: float,
+    duration_b_seconds: float,
+    week_a: int | None,
+    week_b: int | None,
+    policy: PolicyConfig,
+) -> ReusePatternStr | None:
+    """Return one of the 4 spec 011 권위 reuse-pattern strings or None.
+
+    Implements the formula in contracts/enrichment_columns.md lines 67-81:
+
+        whole_ratio = i6 / min(duration_a, duration_b)
+        week_eq = (week_a == week_b)
+        if whole_ratio >= evolution_band[1]:   prefix = whole
+        elif whole_ratio < evolution_band[0]:  prefix = scattered
+        else:  # band — i7 tie-break
+            prefix = whole if i7 >= gradual_dispersion else scattered
+        suffix = same-week if week_eq else different-week
+
+    Args:
+        i6_longest_contiguous_seconds: i6 in seconds (>= 0).
+        i7_distribution_dispersion: i7 in [0, 1].
+        duration_a_seconds: Video A duration in seconds (> 0).
+        duration_b_seconds: Video B duration in seconds (> 0).
+        week_a: Spec 011 ``week_number`` for video A. ``None`` means
+            metadata absent — function returns ``None`` (unclassified).
+        week_b: Spec 011 ``week_number`` for video B. ``None`` means
+            metadata absent — function returns ``None`` (unclassified).
+        policy: :class:`PolicyConfig` carrying
+            ``layer_c_evolution_band`` and ``layer_c_gradual_dispersion_threshold``.
+
+    Returns:
+        ``"whole-same-week"`` / ``"scattered-same-week"`` /
+        ``"whole-different-week"`` / ``"scattered-different-week"`` /
+        ``None`` (when either ``week_a`` or ``week_b`` is None).
+
+    Raises:
+        ValueError: ``duration_a_seconds`` or ``duration_b_seconds`` is
+            non-positive.
+    """
+    if week_a is None or week_b is None:
+        return None
+    if duration_a_seconds <= 0 or duration_b_seconds <= 0:
+        raise ValueError(
+            "duration_a_seconds and duration_b_seconds must be positive, "
+            f"got ({duration_a_seconds}, {duration_b_seconds})"
+        )
+
+    min_duration = min(duration_a_seconds, duration_b_seconds)
+    whole_ratio = i6_longest_contiguous_seconds / min_duration
+    band_low, band_high = policy.layer_c_evolution_band
+
+    if whole_ratio >= band_high:
+        prefix = "whole"
+    elif whole_ratio < band_low:
+        prefix = "scattered"
+    else:
+        # In evolution band — i7 tie-break per spec 011 FR-009.
+        prefix = (
+            "whole"
+            if i7_distribution_dispersion
+            >= policy.layer_c_gradual_dispersion_threshold
+            else "scattered"
+        )
+
+    suffix = "same-week" if week_a == week_b else "different-week"
+    label: ReusePatternStr = f"{prefix}-{suffix}"  # type: ignore[assignment]
+    return label
