@@ -97,6 +97,11 @@ from tube_scout.cli.reuse import app as reuse_app  # noqa: E402
 
 app.add_typer(reuse_app, name="reuse")
 
+# spec 023 quickstart §5: register web launcher (admin Starlette UI).
+from tube_scout.cli.web import web_app  # noqa: E402
+
+app.add_typer(web_app, name="web")
+
 # Register collect subcommands
 collect_app.command(name="videos")(collect_videos_command)
 collect_app.command(name="retention")(collect_retention_command)
