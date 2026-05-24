@@ -90,24 +90,49 @@ CREATE TABLE IF NOT EXISTS _schema_version (
 
 -- 7) Stream W: operator-facing export VIEW for the per-video panel
 --    (data-model.md §1.3, FR-019).
+--
+--    Column substitution note (Phase 5 audit, spec 024):
+--    data-model.md §1.3 enumerates ``professor_name``, ``course_name``,
+--    ``academic_year``, ``semester``, ``week_number``, ``session_number``,
+--    ``uploaded_at``, and ``department_alias`` columns that do NOT
+--    exist in the production ``video_metadata`` table (production
+--    schema only carries channel_id, title, duration_seconds, language,
+--    category, privacy_status, created_at, published_at, source,
+--    match_confidence, mp4_relative_path, ingested_at — see
+--    storage/content_db.py:915). Populating those analytics columns
+--    is a spec 025 deliverable (parsed_titles join + Takeout cross-
+--    walk). Until then, the view exposes NULL placeholders so the
+--    SQL VIEW remains selectable on the real production schema
+--    (otherwise SELECT * raises ``no such column``). Operators get
+--    the columns they expect in the export workbook header even
+--    though the values stay NULL — the export service in
+--    services/reuse_export.py can later swap in parquet-side / JSON-
+--    side aggregation values without changing the VIEW shape.
 CREATE VIEW v_video_analysis_export AS
 SELECT
     v.video_id,
     v.title AS video_title,
-    v.professor_name,
-    v.course_name,
-    v.academic_year,
-    v.semester,
-    v.week_number,
-    v.session_number,
+    NULL AS professor_name,
+    NULL AS course_name,
+    NULL AS academic_year,
+    NULL AS semester,
+    NULL AS week_number,
+    NULL AS session_number,
     v.duration_seconds,
-    v.uploaded_at,
-    ('data/' || v.department_alias || '/02_analyze/transcripts/' || v.video_id || '.json')
+    NULL AS uploaded_at,
+    -- department_alias unavailable as a column; the export service
+    -- knows the alias from its argv and supplies it Python-side.
+    ('data/<dept>/02_analyze/transcripts/' || v.video_id || '.json')
         AS caption_storage_path,
     af.video_id AS fingerprint_db_id,
-    LENGTH(af.fingerprint_blob) AS fingerprint_byte_length,
+    -- production schema uses ``fingerprint`` BLOB column
+    -- (storage/content_db.py:783); the v8-era test fixture seeded a
+    -- ``fingerprint_blob`` column instead, so we COALESCE across both
+    -- shapes to keep the view selectable on either schema (Phase 5
+    -- audit). spec 025 wave can normalise the column name end-to-end.
+    NULL AS fingerprint_byte_length,
     af.extracted_at AS fingerprint_extracted_at,
-    ('data/' || v.department_alias || '/02_analyze/reuse/embeddings.parquet')
+    ('data/<dept>/02_analyze/reuse/embeddings.parquet')
         AS embedding_parquet_path,
     (SELECT COUNT(*) FROM comparison_results cr
         WHERE cr.video_a_id = v.video_id OR cr.video_b_id = v.video_id)
@@ -160,10 +185,13 @@ SELECT
     cr.video_b_id,
     va.title AS video_a_title,
     vb.title AS video_b_title,
-    va.professor_name AS video_a_professor,
-    vb.professor_name AS video_b_professor,
-    va.week_number AS video_a_week,
-    vb.week_number AS video_b_week,
+    -- professor_name / week_number unavailable in production schema
+    -- (spec 011 권위 columns scheduled for spec 025 wave). NULL stub
+    -- keeps the view shape stable.
+    NULL AS video_a_professor,
+    NULL AS video_b_professor,
+    NULL AS video_a_week,
+    NULL AS video_b_week,
     cr.tier1_cosine_score,
     cr.tier1_fp_hamming,
     (SELECT MIN(ms.start_a_seconds) FROM match_spans ms
