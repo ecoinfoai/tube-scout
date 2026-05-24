@@ -24,7 +24,6 @@ import pytest
 from tube_scout.services.reuse_report import generate_report
 from tube_scout.storage.migrate import migrate_to_v5
 
-
 _RUN_ID: str = "00000000-0000-4000-8000-000000000124"
 _DEPT: str = "dept_metrics_guide_link"
 

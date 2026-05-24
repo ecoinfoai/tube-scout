@@ -23,7 +23,6 @@ from pathlib import Path
 
 import pytest
 
-
 _REPO_ROOT: Path = Path(__file__).resolve().parents[2]
 _GUIDE_MD: Path = _REPO_ROOT / "docs" / "reuse-metrics-guide.md"
 

@@ -1189,6 +1189,7 @@ def metrics_guide_render(
       * 13 — markdown or weasyprint library missing
     """
     import time  # noqa: PLC0415 — lazy by design
+
     from tube_scout.services.reuse_metrics_guide import (  # noqa: PLC0415
         render_pdf,
     )
