@@ -65,12 +65,32 @@ if [ ! -f "$DB" ]; then
     exit 2
 fi
 
-HIGH_COUNT=$(sqlite3 "$DB" "SELECT COUNT(*) FROM comparison_results WHERE confidence='high'")
+# Algorithm-trust gates target the *latest* run, not the cross-run
+# accumulator. comparison_results carries rows from every prior --force
+# invocation (the F13 multi-run contract); a cross-run COUNT would
+# falsely flag a regression whenever a legacy run produced a high-confidence
+# row, even after the spec 023 AND-policy reclassifies the latest pass.
+LATEST_RUN_ID=$(sqlite3 "$DB" "SELECT run_id FROM reuse_runs ORDER BY started_at DESC LIMIT 1")
+if [ -z "$LATEST_RUN_ID" ]; then
+    echo "reuse_runs is empty — analyze never produced a run row" >&2
+    exit 2
+fi
+
+HIGH_COUNT=$(sqlite3 "$DB" "SELECT COUNT(*) FROM comparison_results WHERE confidence='high' AND run_id='$LATEST_RUN_ID'")
 MATCH_SPANS_COUNT=$(sqlite3 "$DB" "SELECT COUNT(*) FROM match_spans")
 RUN_COUNT=$(sqlite3 "$DB" "SELECT COUNT(DISTINCT run_id) FROM comparison_results")
-TDJ_NULL=$(sqlite3 "$DB" "SELECT COUNT(*) FROM reuse_runs WHERE threshold_distribution_json IS NULL")
+# Gate D — meta enrichment targets spec 023 runs only. Legacy spec-022
+# era rows pre-date the threshold_distribution_json column (added by
+# the v7 ALTER with NULL default) and are expected to stay NULL on
+# operator boxes that landed the wave incrementally. We assert the
+# *latest two* runs (which the destructive re-run loop above just
+# produced) carry the meta payload.
+TDJ_NULL=$(sqlite3 "$DB" "SELECT COUNT(*) FROM (
+    SELECT run_id, threshold_distribution_json FROM reuse_runs
+    ORDER BY started_at DESC LIMIT 2
+) WHERE threshold_distribution_json IS NULL")
 
-echo "--> assertions: high_count=${HIGH_COUNT} match_spans=${MATCH_SPANS_COUNT} runs=${RUN_COUNT} tdj_null=${TDJ_NULL}"
+echo "--> assertions: latest_run=${LATEST_RUN_ID} high_count=${HIGH_COUNT} match_spans=${MATCH_SPANS_COUNT} runs=${RUN_COUNT} tdj_null=${TDJ_NULL}"
 
 # Gate A — Algorithm trust: high confidence pairs must be bounded.
 if [ "$HIGH_COUNT" -gt "$HIGH_CONFIDENCE_CEILING" ]; then
