@@ -157,7 +157,10 @@ def test_check_main_venv_leak_pass_when_torch_absent(
     assert r.label == "Main venv leak"
     assert r.status == _PASS, r
     assert "NONE" in r.detail
-    assert "torch absent" in r.detail
+    # Spec 024 T062: probe expanded to torch / faster_whisper /
+    # sentence_transformers — the detail names all three.
+    assert "torch" in r.detail
+    assert "absent" in r.detail
 
 
 def test_check_main_venv_leak_fail_when_torch_importable(
@@ -254,7 +257,10 @@ _ASR_DETAIL_RE = re.compile(
 _EMBED_DETAIL_RE = re.compile(
     r"^.+, sentence-transformers [\w\.\-]+( / torch [\w\.\-]+)?$"
 )
-_LEAK_DETAIL_RE = re.compile(r"^NONE \(torch absent in .+\)")
+# Spec 024 T062: probe expanded to three modules — the PASS detail names
+# all of them in the byte-stable ``"NONE (torch / faster_whisper /
+# sentence_transformers all absent in <interpreter>)"`` form.
+_LEAK_DETAIL_RE = re.compile(r"^NONE \(.*absent in .+\)")
 
 
 def test_asr_detail_matches_contract_regex(

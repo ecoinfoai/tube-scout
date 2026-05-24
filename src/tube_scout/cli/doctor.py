@@ -714,42 +714,62 @@ def _check_channel_id_env_hint() -> _CheckResult:
     )
 
 
+_MAIN_VENV_LEAK_MODULES: tuple[str, ...] = (
+    "torch",
+    "faster_whisper",
+    "sentence_transformers",
+)
+
+
 def _check_main_venv_leak() -> _CheckResult:
-    """Verify the main ``.venv`` cannot import torch.
+    """Verify the main ``.venv`` cannot import heavy ML deps.
 
-    Spec 020 F-3 invariant: the main interpreter (``sys.executable``)
-    must NOT be able to ``import torch``. A successful import means
-    the ``[asr]`` or ``[ml-sentiment]`` extra leaked into the lean
-    venv — operator must run ``uv sync`` (no extras) to rebuild.
+    Spec 020 F-3 + spec 024 FR-034 invariant: the main interpreter
+    (``sys.executable``) MUST NOT be able to ``import torch`` /
+    ``import faster_whisper`` / ``import sentence_transformers``. A
+    successful import on any of the three means an extra leaked into
+    the lean venv — operator must rebuild via the recovery command
+    surfaced in the FAIL detail (``rm -rf .venv && uv sync``). ASR /
+    embed workloads belong in the isolated venvs at
+    ``~/.cache/tube-scout/venvs/{asr,embed}`` only.
+
+    See
+    ``specs/024-reuse-enrichment-cleanup/contracts/doctor_probe_extension.md``.
     """
-    try:
-        result = subprocess.run(
-            [sys.executable, "-c", "import torch"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        return _CheckResult(
-            "Main venv leak",
-            _FAIL,
-            f"probe failed: {exc}",
-            f"interpreter={sys.executable}",
-        )
+    leaked: list[str] = []
+    for module_name in _MAIN_VENV_LEAK_MODULES:
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", f"import {module_name}"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return _CheckResult(
+                "Main venv leak",
+                _FAIL,
+                f"probe failed for {module_name}: {exc}",
+                f"interpreter={sys.executable}",
+            )
+        if result.returncode == 0:
+            leaked.append(module_name)
 
-    if result.returncode != 0:
-        # Non-zero = import failed = no leak = GOOD.
+    if not leaked:
+        names = " / ".join(_MAIN_VENV_LEAK_MODULES)
         return _CheckResult(
             "Main venv leak",
             _PASS,
-            f"NONE (torch absent in {sys.executable})",
+            f"NONE ({names} all absent in {sys.executable})",
         )
     return _CheckResult(
         "Main venv leak",
         _FAIL,
         (
-            f"LEAK detected — torch importable from {sys.executable}. "
-            "Run `uv sync` (no extras) to rebuild the lean main venv."
+            f"LEAK detected — {leaked} importable from {sys.executable}. "
+            "Run `rm -rf .venv && uv sync` (lean reinstall, no extras). "
+            "ASR/embed workloads must live in "
+            "~/.cache/tube-scout/venvs/{asr,embed} only."
         ),
     )
 
