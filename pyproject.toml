@@ -126,12 +126,15 @@ dev = [
 tube-scout = "tube_scout.cli.main:app"
 
 [tool.uv]
-# PEP 735 default-groups — auto-activate the `asr` + `dev` dependency
-# groups (see [dependency-groups] at the bottom of this file) on every
-# `uv sync` so faster-whisper and pytest stay installed without explicit
-# `--extra` flags. spec 016 FR-017 makes ASR the sole transcript path;
-# e2e tests + collect ingest both depend on it being present.
-default-groups = ["asr", "dev"]
+# PEP 735 default-groups — spec 024 FR-033: keep only ``dev`` in the
+# main ``.venv``. The spec 016 era ``asr`` default-group violated
+# Consistency Invariant §5 (main ``.venv`` lean) by leaking
+# faster-whisper / ctranslate2 into the lean interpreter and silently
+# bypassing the isolated subprocess wrappers at
+# ``~/.cache/tube-scout/venvs/asr``. The doctor probe
+# (``_check_main_venv_leak``) enforces this at runtime; T062 expands
+# it to faster_whisper + sentence_transformers as well.
+default-groups = ["dev"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tube_scout"]
