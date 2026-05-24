@@ -1,11 +1,21 @@
 <!--
   Closure board template — used by all spec waves from spec 023 onwards.
   Origin: spec 023 FR-D-2 (closure protocol meta).
+  Extended: spec 024 FR-022/FR-023 (Operator quickstart gate added).
 
-  Three NON-NEGOTIABLE gate rows MUST be included in every wave's closure board:
+  Four NON-NEGOTIABLE gate rows MUST be included in every wave's closure board:
     1. Algorithm trust gate                    (operator-facing analysis acceptance)
     2. Operator narrative-acceptance gate      (UI/report comprehension verification)
     3. Destructive re-run gate                 (idempotency + multi-run schema integrity)
+    4. Operator quickstart gate                (★ added spec 024 — end-to-end shell automation
+                                                on operator GPU machine + Takeout archive)
+
+  Why 4 NON-NEGOTIABLE: spec 022 F12/F13 + spec 023 surfaced runtime
+  defects (Rust worker INSERT column drift / table-UNIQUE collision on
+  second `--force`) that no unit/integration test could reproduce —
+  they required a fresh checkout + fresh `.venv` + real Takeout archive
+  on operator hardware. The Operator quickstart gate is therefore
+  NON-NEGOTIABLE for any schema-touching wave or review workflow change.
 
   Scale safety post-closure target row is OPTIONAL — include when the wave
   has a measurable scale ambition (e.g. 2000+ video dataset, multi-department
@@ -14,10 +24,10 @@
   How to use:
     1. Copy this file to `reports/spec<NNN>-closure-board.md`.
     2. Replace placeholders `<...>` with wave-specific evidence.
-    3. Keep all three NON-NEGOTIABLE gate rows verbatim — Status starts as ⬜.
+    3. Keep all four NON-NEGOTIABLE gate rows verbatim — Status starts as ⬜.
     4. Operator fills Sign-off cells with ✅ + 1-line rationale at acceptance time.
     5. Append wave-specific sections (Phase mapping, Carry-overs, Cross-spec
-       invariants) following the spec 022 + spec 023 pattern.
+       invariants) following the spec 022 + spec 023 + spec 024 pattern.
 
   Reference patterns:
     - reports/spec022-closure-board.md  (production-runtime 안정화)
@@ -159,6 +169,7 @@ tube-scout doctor
 | **Algorithm trust gate (★ NON-NEGOTIABLE — spec 023 FR-D-1)** | ⬜ | `<10-video or wave-specific acceptance dataset 결과>` | _운영자 ✅ + 1-line_ |
 | **Operator narrative-acceptance gate (★ NON-NEGOTIABLE — spec 023 FR-D-1)** | ⬜ | `<운영자가 wave 산출물의 "왜 / 어떻게" 답을 N분 안에 도출 evidence link>` | _운영자 ✅ + 1-line_ |
 | **Destructive re-run gate (★ NON-NEGOTIABLE — spec 023 FR-D-1)** | ⬜ | `<--force 재실행 PASS evidence + multi-run row 정합>` | _운영자 ✅ + 1-line_ |
+| **Operator quickstart gate (★ NON-NEGOTIABLE — spec 024 FR-022/FR-023)** | ⬜ | `<tests/shell/operator-zero-base-spec<NNN>.sh 실행 결과 — 6 Phase + 4 SQLite invariant 모두 PASS, fresh checkout + fresh .venv + 실 Takeout archive 기반>` | _운영자 ✅ + 1-line_ |
 | **Scale safety post-closure target (★ OPTIONAL — include when wave has scale ambition)** | ⬜ | `<큰 dataset 검증 결과 — 첫 production wave 의 deferred 적재>` | _post-closure_ |
 
 ---
@@ -202,6 +213,7 @@ CLAUDE.md `Consistency Invariants` §1-§5 의 본 wave 영향:
 | **Algorithm trust gate** | ⬜ |
 | **Operator narrative-acceptance gate** | ⬜ |
 | **Destructive re-run gate** | ⬜ |
+| **Operator quickstart gate** | ⬜ |
 | **Scale safety post-closure target (if applicable)** | ⬜ |
 
 **Final**: `<CLOSURE BOARD 판정 결과>`.
