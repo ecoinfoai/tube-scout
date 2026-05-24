@@ -36,12 +36,14 @@ def test_venv_path_is_a_regular_file_fails_with_actionable_error(
     monkeypatch: pytest.MonkeyPatch,
     patched_paths: Path,
 ) -> None:
-    """A regular file at the venv path must NOT be silently overwritten.
+    """A regular file at the venv path must surface an actionable error.
 
-    The expected behaviour is fail-fast with an English error message
-    that mentions either the path or the unexpected file shape; silent
-    overwrite would lose the operator's accidental file without any
-    audit trail.
+    Spec 024 FR-035 closes the spec 022 gap documented by the earlier
+    revision of this test: ``ensure_embed_venv`` now refuses to proceed
+    when ``exists() and not is_dir()`` so the operator sees a clear
+    English message naming the bad path instead of an opaque downstream
+    ``<venv>/bin/python`` failure or a silent overwrite via the
+    force-resync rotation.
     """
     # Plant a regular file at the venv path.
     patched_paths.parent.mkdir(parents=True, exist_ok=True)
@@ -54,34 +56,19 @@ def test_venv_path_is_a_regular_file_fails_with_actionable_error(
 
     monkeypatch.setattr(isolated_venv, "_run_uv_sync", _fake_install_success)
 
-    # The non-force path returns early because exists() is True even
-    # for a regular file. Without force_resync, the function returns the
-    # path unchanged — the corrupted file is silently kept.
-    result = isolated_venv.ensure_embed_venv(force_resync=False)
-    assert result == patched_paths
-    assert patched_paths.is_file(), (
-        "non-force path returns the existing path unchanged; "
-        "if production code requires a real venv the caller "
-        "discovers this when it tries to invoke <path>/bin/python"
-    )
+    with pytest.raises(RuntimeError) as exc_info:
+        isolated_venv.ensure_embed_venv(force_resync=False)
+    assert str(patched_paths) in str(exc_info.value), exc_info.value
 
-    # With force_resync=True, the existing path (a regular file) is
-    # moved to .prev via os.rename, then the freshly-installed venv
-    # takes its place. .prev now carries the corrupted file.
-    isolated_venv.ensure_embed_venv(force_resync=True)
-    prev_path = patched_paths.with_suffix(".prev")
-    # Either the .prev was created (file rotated aside cleanly) OR a
-    # clear OSError was surfaced — both are acceptable; silent
-    # corruption is not.
-    assert prev_path.exists(), (
-        "force_resync should rotate the corrupted file aside as .prev "
-        "so the operator can recover; "
-        "got no .prev — silent overwrite would be a P1 leak"
-    )
-    assert patched_paths.is_dir(), (
-        "after the force_resync, the venv path should be the fresh "
-        f"directory; got {patched_paths} of type "
-        f"{'file' if patched_paths.is_file() else 'other'}"
+    with pytest.raises(RuntimeError) as exc_info_force:
+        isolated_venv.ensure_embed_venv(force_resync=True)
+    assert str(patched_paths) in str(exc_info_force.value), exc_info_force.value
+
+    # The file is untouched — fail-fast preserves the operator's
+    # accidental file for manual inspection.
+    assert patched_paths.is_file(), (
+        "the regular file at the venv path must be preserved so the "
+        "operator can move or delete it deliberately"
     )
 
 

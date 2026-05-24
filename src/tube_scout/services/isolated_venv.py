@@ -158,6 +158,23 @@ def _atomic_resync(venv_path: Path, extra: str) -> None:
     os.rename(new_path, venv_path)
 
 
+def _reject_non_directory(path: Path) -> None:
+    """Raise when ``path`` exists but is not a directory (spec 024 FR-035).
+
+    ``Path.exists()`` returns True for any filesystem entry, including a
+    regular file or a broken symlink — both make the wrapper subprocess
+    fail opaquely later on ``<venv>/bin/python``. Fail fast at the
+    helper boundary with an English error that names the bad path so
+    the operator can move/delete it before the next attempt.
+    """
+    if path.exists() and not path.is_dir():
+        raise RuntimeError(
+            f"isolated venv path {path} exists but is not a directory; "
+            "move or delete the file and re-run "
+            "`tube-scout doctor --sync-isolated-venvs`."
+        )
+
+
 def ensure_asr_venv(*, force_resync: bool = False) -> Path:
     """Ensure the ASR isolated venv exists at :data:`ASR_VENV_PATH`.
 
@@ -176,13 +193,15 @@ def ensure_asr_venv(*, force_resync: bool = False) -> Path:
         Absolute path to the venv directory.
 
     Raises:
-        RuntimeError: uv invocation failed; stderr forwarded. The
-            original ``<path>`` survives untouched.
+        RuntimeError: uv invocation failed (stderr forwarded; the
+            original ``<path>`` survives untouched) OR the path exists
+            as a regular file (spec 024 FR-035 boundary check).
     """
-    if ASR_VENV_PATH.exists() and not force_resync:
+    _reject_non_directory(ASR_VENV_PATH)
+    if ASR_VENV_PATH.is_dir() and not force_resync:
         return ASR_VENV_PATH
     with _venv_lock("asr"):
-        if ASR_VENV_PATH.exists() and force_resync:
+        if ASR_VENV_PATH.is_dir() and force_resync:
             _atomic_resync(ASR_VENV_PATH, "asr")
         else:
             _run_uv_sync(ASR_VENV_PATH, "asr")
@@ -193,12 +212,15 @@ def ensure_embed_venv(*, force_resync: bool = False) -> Path:
     """Ensure the caption-embedding isolated venv exists.
 
     Mirror of :func:`ensure_asr_venv` for the ``[embed]`` extra; the
-    atomic-swap + ``<path>.prev`` rollback contract is identical.
+    atomic-swap + ``<path>.prev`` rollback contract is identical, and
+    the spec 024 FR-035 ``is_dir()`` boundary check is enforced here as
+    well.
     """
-    if EMBED_VENV_PATH.exists() and not force_resync:
+    _reject_non_directory(EMBED_VENV_PATH)
+    if EMBED_VENV_PATH.is_dir() and not force_resync:
         return EMBED_VENV_PATH
     with _venv_lock("embed"):
-        if EMBED_VENV_PATH.exists() and force_resync:
+        if EMBED_VENV_PATH.is_dir() and force_resync:
             _atomic_resync(EMBED_VENV_PATH, "embed")
         else:
             _run_uv_sync(EMBED_VENV_PATH, "embed")
