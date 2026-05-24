@@ -16,8 +16,6 @@ import json
 import sqlite3
 from pathlib import Path
 
-import pytest
-
 
 def _seed_v9_db_with_pair(tmp_path: Path) -> tuple[Path, Path]:
     """Seed a fully-migrated v9 DB with one row of every relevant table."""

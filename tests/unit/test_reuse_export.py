@@ -21,13 +21,10 @@ import json
 import sqlite3
 from pathlib import Path
 
-import pytest
-
 from tube_scout.services.reuse_export import (
     export_to_csv,
     export_to_xlsx,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixture helpers — seed a department layout the export service understands.
