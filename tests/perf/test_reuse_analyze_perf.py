@@ -287,7 +287,11 @@ def _seed_v4_then_migrate(db_path: Path, video_ids: tuple[str, ...]) -> None:
 def _write_embeddings_parquet(
     path: Path, video_ids: tuple[str, ...]
 ) -> None:
-    """Write the embeddings parquet for the full ``video_ids`` pool."""
+    """Write the embeddings parquet for the full ``video_ids`` pool.
+
+    Spec 023 chunked schema (``chunk_index`` + ``vector``) — one chunk
+    per video keeps the perf workload deterministic.
+    """
     if path.exists():
         path.unlink()
 
@@ -295,11 +299,13 @@ def _write_embeddings_parquet(
     df = pl.DataFrame(
         {
             "video_id": list(video_ids),
-            "embedding": embeddings,
+            "chunk_index": [0] * len(video_ids),
+            "vector": embeddings,
         },
         schema={
             "video_id": pl.Utf8,
-            "embedding": pl.List(pl.Float64),
+            "chunk_index": pl.Int32,
+            "vector": pl.List(pl.Float64),
         },
     )
     df.write_parquet(path)

@@ -28,9 +28,9 @@ Stages
   requires, plus seeds a ``schema_version`` row so the v5 boundary
   check accepts the DB.
 * **B — spec 011.** The same ``video_id`` set drives synthesis of
-  ``02_analyze/reuse/embeddings.parquet`` (spec 011 baseline) with the canonical
-  ``(video_id: Utf8, embedding: List[Float64])`` schema (see
-  ``tests/fixtures/dept_mini/__init__.py`` for the reference pattern).
+  ``02_analyze/reuse/embeddings.parquet`` (spec 011 baseline) with the spec 023
+  chunked ``(video_id: Utf8, chunk_index: Int32, vector: List[Float64])`` schema
+  (see ``tests/fixtures/dept_mini/__init__.py`` for the reference pattern).
 * **C — spec 019.** ``tube-scout reuse analyze`` is invoked via Typer's
   :class:`CliRunner` against the same data root.
 
@@ -224,9 +224,14 @@ def _stage_b_write_embeddings(db_path: Path, video_ids: list[str]) -> Path:
     df = pl.DataFrame(
         {
             "video_id": video_ids,
-            "embedding": [_deterministic_embedding(v) for v in video_ids],
+            "chunk_index": [0] * len(video_ids),
+            "vector": [_deterministic_embedding(v) for v in video_ids],
         },
-        schema={"video_id": pl.Utf8, "embedding": pl.List(pl.Float64)},
+        schema={
+            "video_id": pl.Utf8,
+            "chunk_index": pl.Int32,
+            "vector": pl.List(pl.Float64),
+        },
     )
     df.write_parquet(parquet_path)
     return parquet_path

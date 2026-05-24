@@ -256,7 +256,7 @@ def run_analyze(
                     input.department,
                     existing.run_id,
                 )
-                raise ConcurrentRunError(existing.run_id)
+                raise ConcurrentRunError(existing.run_id, input.department)
             if existing.status == "success":
                 outcome = RunOutcome(
                     run_id=existing.run_id,

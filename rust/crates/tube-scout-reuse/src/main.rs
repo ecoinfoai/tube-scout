@@ -33,7 +33,7 @@ use tube_scout_core::db::{
     insert_match_spans, open_writable, MatchSpanRow, DELETE_CHECKPOINT,
     INSERT_COMPARISON_RESULT, UPDATE_RUN_PROGRESS, UPDATE_RUN_TERMINAL,
 };
-use tube_scout_core::parquet_io::{load_embeddings, EmbeddingsMatrix};
+use tube_scout_core::parquet_io::{load_chunked_embeddings, ChunkedEmbeddings};
 use tube_scout_core::types::{ConfidenceLabel, Pair};
 
 use tube_scout_reuse::checkpoint::Checkpoint;
@@ -281,9 +281,12 @@ fn run_analyze(args: &Args, interrupted: Arc<AtomicBool>) -> Result<RunOutcome> 
     // before we burn CPU on tier-1.
     let mut conn = open_writable(&args.db).context("open SQLite database")?;
 
-    // Load the embeddings pool (spec 011 parquet schema).
-    let embeddings: EmbeddingsMatrix =
-        load_embeddings(&args.embeddings).context("load embeddings parquet")?;
+    // Load the embeddings pool (spec 023 chunked parquet schema —
+    // `video_id × chunk_index × vector` multi-row layout produced by
+    // `tube-scout content embed` after the spec 023 wave). The legacy
+    // flat `embedding` column path was retired with the wire-in below.
+    let embeddings: ChunkedEmbeddings =
+        load_chunked_embeddings(&args.embeddings).context("load embeddings parquet")?;
 
     // Build the canonical video pool from the embeddings index. The
     // pair iterator owns the lex-sort + canonicalization invariant per
@@ -409,7 +412,7 @@ fn run_analyze(args: &Args, interrupted: Arc<AtomicBool>) -> Result<RunOutcome> 
         tier1_counter.fetch_add(1, Ordering::Relaxed);
     };
 
-    let tier1_evaluations: Vec<Tier1Evaluation> = tier1::run(
+    let tier1_evaluations: Vec<Tier1Evaluation> = tier1::run_chunked(
         pair_iter,
         &embeddings,
         &fingerprints,

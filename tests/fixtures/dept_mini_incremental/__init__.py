@@ -299,7 +299,12 @@ def _fingerprint_for(video_id: str) -> bytes:
 
 
 def _write_embeddings_parquet(path: Path) -> None:
-    """Write the 7-video embeddings parquet covering existing + new videos."""
+    """Write the 7-video embeddings parquet covering existing + new videos.
+
+    Schema: ``video_id: Utf8, chunk_index: Int32, vector: List(Float64)``
+    — the spec 023 chunked layout consumed by
+    ``load_chunked_embeddings``. One chunk per video.
+    """
     if path.exists():
         path.unlink()
 
@@ -307,11 +312,13 @@ def _write_embeddings_parquet(path: Path) -> None:
     df = pl.DataFrame(
         {
             "video_id": list(ALL_VIDEO_IDS),
-            "embedding": embeddings,
+            "chunk_index": [0] * len(ALL_VIDEO_IDS),
+            "vector": embeddings,
         },
         schema={
             "video_id": pl.Utf8,
-            "embedding": pl.List(pl.Float64),
+            "chunk_index": pl.Int32,
+            "vector": pl.List(pl.Float64),
         },
     )
     df.write_parquet(path)
