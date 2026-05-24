@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use arrow::array::{Float64Builder, ListBuilder, RecordBatch, StringArray};
+use arrow::array::{Float32Builder, Int32Array, ListBuilder, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use parquet::arrow::ArrowWriter;
 use rusqlite::Connection;
@@ -346,11 +346,14 @@ fn synthetic_video_ids() -> Vec<String> {
 }
 
 fn write_embeddings_parquet(path: &Path, video_ids: &[String]) {
+    // spec 023 chunked schema (one chunk per video, identical 8-d unit
+    // vector so tier1 cosine = 1.0 between every pair).
     let schema = Arc::new(Schema::new(vec![
         Field::new("video_id", DataType::Utf8, false),
+        Field::new("chunk_index", DataType::Int32, false),
         Field::new(
-            "embedding",
-            DataType::List(Arc::new(Field::new("item", DataType::Float64, true))),
+            "vector",
+            DataType::List(Arc::new(Field::new("item", DataType::Float32, true))),
             false,
         ),
     ]));
@@ -358,11 +361,9 @@ fn write_embeddings_parquet(path: &Path, video_ids: &[String]) {
     let video_id_array = Arc::new(StringArray::from(
         video_ids.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
     ));
+    let chunk_index_array = Arc::new(Int32Array::from(vec![0_i32; video_ids.len()]));
 
-    // Identical 8-d unit vectors on every row → cosine = 1.0 → tier1
-    // passes for every pair, forcing tier2 evaluation (and thus span
-    // emission given the matching caption fixture below).
-    let value_builder = Float64Builder::new();
+    let value_builder = Float32Builder::new();
     let mut list_builder = ListBuilder::new(value_builder);
     for _ in video_ids {
         for j in 0..8 {
@@ -372,15 +373,16 @@ fn write_embeddings_parquet(path: &Path, video_ids: &[String]) {
         }
         list_builder.append(true);
     }
-    let embedding_array = Arc::new(list_builder.finish());
+    let vector_array = Arc::new(list_builder.finish());
 
-    let batch =
-        RecordBatch::try_new(schema.clone(), vec![video_id_array, embedding_array])
-            .expect("RecordBatch::try_new");
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![video_id_array, chunk_index_array, vector_array],
+    )
+    .expect("RecordBatch::try_new");
 
     let file = File::create(path).expect("create parquet");
-    let mut writer =
-        ArrowWriter::try_new(file, schema, None).expect("ArrowWriter");
+    let mut writer = ArrowWriter::try_new(file, schema, None).expect("ArrowWriter");
     writer.write(&batch).expect("write batch");
     writer.close().expect("close writer");
 }
