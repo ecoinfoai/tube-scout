@@ -349,6 +349,54 @@ def test_run_analyze_concurrent_lock_raises_concurrent_run_error(
     assert exc_info.value.alias == "nursing"
 
 
+def test_run_analyze_db_status_running_raises_concurrent_run_error_with_alias(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stale ``status='running'`` row must surface ConcurrentRunError, not TypeError.
+
+    Regression guard for orchestrator.py:254 where
+    ``ConcurrentRunError(existing.run_id)`` omitted the required
+    ``alias`` positional argument, crashing user-facing CLI invocations
+    whenever a previous run was killed mid-flight and left
+    ``reuse_runs.status='running'`` behind.
+    """
+    from types import SimpleNamespace
+
+    binary = _make_worker_binary(tmp_path)
+    db_path = _make_db(tmp_path)
+    embeddings = _embeddings_stub(tmp_path)
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+
+    stale_run_id = "deadbeef-0000-4000-8000-000000000001"
+    monkeypatch.setattr(
+        reuse_orchestrator,
+        "_lookup_existing_run",
+        lambda *, db_path, input: SimpleNamespace(
+            run_id=stale_run_id, status="running"
+        ),
+    )
+
+    with pytest.raises(ConcurrentRunError) as exc_info:
+        run_analyze(
+            _analysis_input(),
+            db_path=db_path,
+            embeddings_path=embeddings,
+            project_dir=project_dir,
+            repo_root=tmp_path,
+            audit_writer=MagicMock(),
+            worker_binary=binary,
+            stdout_stream=io.StringIO(),
+            isatty=False,
+            now=_FIXED_NOW,
+            run_id=_FIXED_RUN_ID,
+        )
+
+    assert exc_info.value.existing_run_id == stale_run_id
+    assert exc_info.value.alias == "nursing"
+
+
 # ─── 4. Missing worker binary ─────────────────────────────────────────────────
 
 
