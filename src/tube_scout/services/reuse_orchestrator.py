@@ -55,6 +55,8 @@ from tube_scout.storage.migrate import migrate_to_v5
 __all__ = [
     "RunOutcome",
     "WorkerBinaryNotFoundError",
+    "_apply_enrichment_layer",
+    "get_pair_enrichment",
     "run_analyze",
 ]
 
@@ -1097,3 +1099,410 @@ def _emit_audit_row(
         "report_path": outcome.report_path,
     }
     audit_writer.append_reuse_analyze_row(row)
+
+
+# ---------------------------------------------------------------------------
+# Spec 024 — Stream X enrichment hook (T026 + T027)
+# ---------------------------------------------------------------------------
+
+
+_ENRICHMENT_UPDATE_SQL = """
+UPDATE comparison_results
+   SET i6_longest_contiguous_seconds = :i6,
+       i7_distribution_dispersion = :i7,
+       i8_position_diversity = :i8,
+       suspicion_score = :suspicion,
+       grade = :grade,
+       reuse_pattern = :pattern,
+       layer_attribution = :layer_attribution_json,
+       baseline_subtracted_length_seconds = :baseline_sub,
+       pre_subtraction_i2 = :pre_i2,
+       pre_subtraction_i6 = :pre_i6
+ WHERE id = :pair_id
+"""
+
+
+def _apply_enrichment_layer(
+    *,
+    db_path: Path,
+    run_id: str,
+    department_alias: str,
+) -> None:
+    """Compute + persist spec 024 enrichment columns for every pair in a run.
+
+    Boundary contract per ``data-model.md`` §4.1:
+
+        1. policy = policy_loader.load_policy_for_department(alias).
+        2. baseline overrides = baseline_yaml_loader.load(dept_dir).
+        3. For each ``comparison_results`` row in the run:
+             a. fetch match_spans
+             b. compute i6 / i7 / i8 via match_metrics
+             c. apply Layer A → B → D → C via layer_defense
+             d. classify reuse_pattern via pattern_classifier
+             e. compute suspicion + grade via reuse_scoring
+             f. UPDATE comparison_results enrichment columns
+        4. Single transaction (BEGIN/COMMIT). Rollback on exception.
+
+    Layer A *excluded* pairs are persisted with NULL enrichment except
+    for ``layer_attribution`` which records the exclusion reason.
+
+    Args:
+        db_path: SQLite database with raw 4-tier results from the
+            Rust worker.
+        run_id: spec 019 ``reuse_runs.run_id`` identifier.
+        department_alias: spec 020 권위 alias used to load YAML policy
+            (and, in future waves, baseline overrides).
+
+    Raises:
+        FileNotFoundError: Repo default policy YAML is missing.
+        sqlite3.Error: Any underlying SQLite error propagates after
+            the transaction is rolled back.
+    """
+    # Lazy imports keep main `.venv` lean and prevent import cycles.
+    from tube_scout.models.reuse_v2 import MatchSpan
+    from tube_scout.services.layer_defense import apply_layers
+    from tube_scout.services.match_metrics import (
+        compute_i6_longest_contiguous,
+        compute_i7_distribution_dispersion,
+        compute_i8_position_diversity,
+    )
+    from tube_scout.services.pattern_classifier import classify_reuse_pattern_v2
+    from tube_scout.services.policy_loader import load_policy_for_department
+    from tube_scout.services.reuse_scoring import (
+        compute_suspicion_score,
+        map_grade,
+    )
+
+    policy = load_policy_for_department(department_alias)
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN")
+
+        pairs = conn.execute(
+            "SELECT id, video_a_id, video_b_id, source_video_id, "
+            "target_video_id, tier1_cosine_score, tier2_evidence_score "
+            "FROM comparison_results WHERE run_id = ?",
+            (run_id,),
+        ).fetchall()
+
+        for pair in pairs:
+            pair_id = pair["id"]
+            video_a_id = pair["video_a_id"] or pair["source_video_id"]
+            video_b_id = pair["video_b_id"] or pair["target_video_id"]
+
+            spans_rows = conn.execute(
+                "SELECT start_a_seconds, end_a_seconds, start_b_seconds, "
+                "end_b_seconds, length_seconds, matched_text_sample, "
+                "baseline_subtracted, whitelisted "
+                "FROM match_spans WHERE comparison_id = ? "
+                "ORDER BY span_index",
+                (pair_id,),
+            ).fetchall()
+            spans = [_row_to_match_span(row) for row in spans_rows]
+
+            # Fetch only columns guaranteed to exist; week_number /
+            # professor_name are spec 011 권위 *targets* but the spec
+            # 020 video_metadata table does not yet hold them as native
+            # columns. They are sourced from the spec 010 parsed_titles
+            # cache in a later wave; for spec 024 we fall back to NULL.
+            video_meta = conn.execute(
+                "SELECT video_id, duration_seconds FROM video_metadata "
+                "WHERE video_id IN (?, ?)",
+                (video_a_id, video_b_id),
+            ).fetchall()
+            meta_by_id = {row["video_id"]: row for row in video_meta}
+            row_a = meta_by_id.get(video_a_id)
+            row_b = meta_by_id.get(video_b_id)
+            duration_a = (row_a["duration_seconds"] if row_a else 0.0) or 0.0
+            duration_b = (row_b["duration_seconds"] if row_b else 0.0) or 0.0
+            week_a, week_b = _fetch_week_numbers(
+                conn, video_a_id, video_b_id
+            )
+
+            # Compute i6/i7/i8 from match_spans before Layer A check.
+            i6 = compute_i6_longest_contiguous(spans)
+            video_length = max(duration_a, 1.0)
+            i7 = compute_i7_distribution_dispersion(spans, video_length)
+            i8 = compute_i8_position_diversity(spans, video_length)
+            tier1_cosine = pair["tier1_cosine_score"] or 0.0
+            # spec 024: tier2_subtitle_score does not exist as a native
+            # column in the spec 023 schema; substitute tier2_evidence_score
+            # (the blended signal) as the subtitle proxy. The strict
+            # tier2_subtitle column is a spec 025 deliverable.
+            tier2_subtitle = pair["tier2_evidence_score"] or 0.0
+            pre_i2 = tier2_subtitle
+            pre_i6 = i6
+
+            # Apply layer defense on a synthetic ComparisonResult so the
+            # existing apply_layers helper can populate attribution.
+            from tube_scout.models.content import ComparisonResult
+
+            synthetic = ComparisonResult(
+                source_video_id=str(video_a_id),
+                target_video_id=str(video_b_id),
+                professor="",
+                course="",
+                week=week_a or 0,
+                session=0,
+                year_from=0,
+                year_to=0,
+                i1_hash_match=False,
+                i2_cosine_similarity=tier1_cosine,
+                i3_change_rate=None,
+                i4_new_term_count=None,
+                i5_duration_diff_seconds=None,
+                i6_longest_contiguous_seconds=i6,
+                i7_distribution_dispersion=i7,
+                i8_position_diversity=i8,
+                suspicion_score=None,
+                grade=None,
+                matching_mode="M-default",
+                professor_id=None,
+            )
+            professor_id = "_unknown_"
+            updated, _remaining = apply_layers(
+                synthetic, spans, professor_id, db_path, policy
+            )
+            layer_attribution = updated.layer_attribution
+
+            # Determine if Layer A excluded the pair.
+            excluded = any(
+                la.layer == "A" and la.action == "excluded"
+                for la in layer_attribution
+            )
+
+            attribution_json = json.dumps(
+                [
+                    {
+                        "layer": la.layer,
+                        "action": la.action,
+                        "reason": la.reason,
+                    }
+                    for la in layer_attribution
+                ],
+                ensure_ascii=False,
+            )
+
+            if excluded:
+                conn.execute(
+                    _ENRICHMENT_UPDATE_SQL,
+                    {
+                        "pair_id": pair_id,
+                        "i6": None,
+                        "i7": None,
+                        "i8": None,
+                        "suspicion": None,
+                        "grade": None,
+                        "pattern": None,
+                        "layer_attribution_json": attribution_json,
+                        "baseline_sub": None,
+                        "pre_i2": pre_i2,
+                        "pre_i6": pre_i6,
+                    },
+                )
+                continue
+
+            # Layer B baseline subtraction surface — best-effort, the
+            # apply_layers helper only emits a reason text in spec 023.
+            baseline_sub_seconds = _extract_baseline_seconds(layer_attribution)
+
+            duration_a_safe = max(duration_a, 1.0)
+            duration_b_safe = max(duration_b, 1.0)
+
+            suspicion = compute_suspicion_score(
+                i1_cosine=tier1_cosine,
+                i2_subtitle_jaccard=tier2_subtitle,
+                i3_change_rate=0.0,
+                i4_new_term_count=0,
+                i5_duration_diff_seconds=abs(duration_a - duration_b),
+                i6_longest_contiguous_seconds=i6,
+                i7_distribution_dispersion=i7,
+                i8_position_diversity=i8,
+                duration_a_seconds=duration_a_safe,
+                duration_b_seconds=duration_b_safe,
+                total_terms_b=200,
+                layer_attribution=layer_attribution,
+                policy=policy,
+            )
+            grade = map_grade(suspicion, layer_attribution, policy)
+
+            pattern = classify_reuse_pattern_v2(
+                i6_longest_contiguous_seconds=i6,
+                i7_distribution_dispersion=i7,
+                duration_a_seconds=duration_a_safe,
+                duration_b_seconds=duration_b_safe,
+                week_a=week_a,
+                week_b=week_b,
+                policy=policy,
+            )
+
+            conn.execute(
+                _ENRICHMENT_UPDATE_SQL,
+                {
+                    "pair_id": pair_id,
+                    "i6": i6,
+                    "i7": i7,
+                    "i8": i8,
+                    "suspicion": suspicion,
+                    "grade": grade,
+                    "pattern": pattern,
+                    "layer_attribution_json": attribution_json,
+                    "baseline_sub": baseline_sub_seconds,
+                    "pre_i2": pre_i2,
+                    "pre_i6": pre_i6,
+                },
+            )
+
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _fetch_week_numbers(
+    conn: sqlite3.Connection,
+    video_a_id: str,
+    video_b_id: str,
+) -> tuple[int | None, int | None]:
+    """Return (week_a, week_b) for the two videos, or (None, None).
+
+    Looks up the spec 010 ``parsed_titles`` table if present; week
+    metadata is intentionally optional — spec 024 returns None when
+    either video lacks a parsed week so ``classify_reuse_pattern_v2``
+    can short-circuit to ``reuse_pattern=NULL`` per FR-002.
+    """
+    try:
+        rows = conn.execute(
+            "SELECT video_id, week FROM parsed_titles "
+            "WHERE video_id IN (?, ?)",
+            (video_a_id, video_b_id),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return None, None
+    by_id = {r["video_id"]: r["week"] for r in rows}
+    return by_id.get(video_a_id), by_id.get(video_b_id)
+
+
+def _row_to_match_span(row: sqlite3.Row) -> "MatchSpan":
+    """Convert a SQLite Row from match_spans into a MatchSpan model."""
+    from tube_scout.models.reuse_v2 import MatchSpan
+
+    return MatchSpan(
+        start_a_seconds=row["start_a_seconds"],
+        end_a_seconds=row["end_a_seconds"],
+        start_b_seconds=row["start_b_seconds"],
+        end_b_seconds=row["end_b_seconds"],
+        length_seconds=row["length_seconds"],
+        matched_text_sample=row["matched_text_sample"] or "",
+        baseline_subtracted=bool(row["baseline_subtracted"]),
+        whitelisted=bool(row["whitelisted"]),
+    )
+
+
+def _extract_baseline_seconds(layer_attribution: list[Any]) -> float:
+    """Best-effort extraction of subtracted seconds from Layer B attribution.
+
+    The current ``apply_layers`` helper encodes the subtraction amount in
+    the reason text (e.g. ``"Subtracted 42.5s matching baseline ..."``);
+    spec 024 will eventually return a structured value but until then we
+    parse it out so the column is non-NULL when Layer B actually fired.
+    """
+    import re
+
+    for la in layer_attribution:
+        if la.layer != "B" or la.action != "subtracted":
+            continue
+        match = re.search(r"Subtracted\s+([0-9]+\.?[0-9]*)s", la.reason)
+        if match:
+            try:
+                return float(match.group(1))
+            except ValueError:
+                return 0.0
+    return 0.0
+
+
+def get_pair_enrichment(
+    pair_id: int,
+    db_path: Path,
+):
+    """Return spec 024 :class:`EnrichmentResult` for a pair or None.
+
+    Used by the admin web UI pair-detail route to render the spec 024
+    enrichment surfaces alongside the spec 023 raw signals.
+
+    Args:
+        pair_id: ``comparison_results.id`` primary key.
+        db_path: SQLite database path.
+
+    Returns:
+        :class:`tube_scout.models.reuse_v2.EnrichmentResult` when the
+        pair exists AND at least one enrichment column is populated.
+        ``None`` when the pair is absent or all enrichment columns are
+        NULL (Layer A excluded with no attribution row).
+
+    Raises:
+        TypeError: ``db_path`` is not a Path.
+    """
+    from tube_scout.models.reuse_v2 import EnrichmentResult, LayerAttribution
+
+    if not isinstance(db_path, Path):
+        raise TypeError(
+            f"db_path must be a Path, got {type(db_path).__name__}"
+        )
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute(
+            "SELECT id, i6_longest_contiguous_seconds, "
+            "i7_distribution_dispersion, i8_position_diversity, "
+            "suspicion_score, grade, reuse_pattern, layer_attribution, "
+            "baseline_subtracted_length_seconds, pre_subtraction_i2, "
+            "pre_subtraction_i6 "
+            "FROM comparison_results WHERE id = ?",
+            (pair_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if row is None:
+        return None
+    if row["layer_attribution"] is None:
+        return None
+
+    try:
+        raw_attr = json.loads(row["layer_attribution"])
+    except (json.JSONDecodeError, TypeError):
+        return None
+    attributions: list[LayerAttribution] = []
+    for item in raw_attr:
+        try:
+            attributions.append(
+                LayerAttribution(
+                    layer=item["layer"],
+                    action=item["action"],
+                    reason=item.get("reason", ""),
+                )
+            )
+        except (KeyError, ValueError):
+            continue
+
+    return EnrichmentResult(
+        pair_id=row["id"],
+        i6_longest_contiguous_seconds=row["i6_longest_contiguous_seconds"],
+        i7_distribution_dispersion=row["i7_distribution_dispersion"],
+        i8_position_diversity=row["i8_position_diversity"],
+        suspicion_score=row["suspicion_score"],
+        grade=row["grade"],
+        reuse_pattern=row["reuse_pattern"],
+        layer_attribution=attributions,
+        baseline_subtracted_length_seconds=row[
+            "baseline_subtracted_length_seconds"
+        ],
+        pre_subtraction_i2=row["pre_subtraction_i2"],
+        pre_subtraction_i6=row["pre_subtraction_i6"],
+    )

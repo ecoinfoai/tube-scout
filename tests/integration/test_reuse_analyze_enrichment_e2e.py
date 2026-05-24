@@ -65,23 +65,23 @@ def _seed_v9_db_with_pairs(
     )
     cur.execute(
         "INSERT INTO video_metadata (video_id, channel_id, title, duration_seconds, "
-        "week_number, source, ingested_at) VALUES (?, ?, ?, ?, ?, 'takeout', ?)",
-        ("vidA", "ch_nursing", "강의 A", 1800.0, 3, now),
+        "source, ingested_at) VALUES (?, ?, ?, ?, 'takeout', ?)",
+        ("vidA", "ch_nursing", "강의 A", 1800.0, now),
     )
     cur.execute(
         "INSERT INTO video_metadata (video_id, channel_id, title, duration_seconds, "
-        "week_number, source, ingested_at) VALUES (?, ?, ?, ?, ?, 'takeout', ?)",
-        ("vidB", "ch_nursing", "강의 B", 1820.0, 3, now),
+        "source, ingested_at) VALUES (?, ?, ?, ?, 'takeout', ?)",
+        ("vidB", "ch_nursing", "강의 B", 1820.0, now),
     )
     cur.execute(
         "INSERT INTO video_metadata (video_id, channel_id, title, duration_seconds, "
-        "week_number, source, ingested_at) VALUES (?, ?, ?, ?, ?, 'takeout', ?)",
-        ("vidC", "ch_nursing", "강의 C", 1500.0, 5, now),
+        "source, ingested_at) VALUES (?, ?, ?, ?, 'takeout', ?)",
+        ("vidC", "ch_nursing", "강의 C", 1500.0, now),
     )
     cur.execute(
         "INSERT INTO video_metadata (video_id, channel_id, title, duration_seconds, "
-        "week_number, source, ingested_at) VALUES (?, ?, ?, ?, ?, 'takeout', ?)",
-        ("vidD", "ch_nursing", "강의 D", 1600.0, 5, now),
+        "source, ingested_at) VALUES (?, ?, ?, ?, 'takeout', ?)",
+        ("vidD", "ch_nursing", "강의 D", 1600.0, now),
     )
     cur.execute(
         "INSERT INTO reuse_runs (run_id, department, mode, cosine_threshold, "
@@ -94,13 +94,13 @@ def _seed_v9_db_with_pairs(
     cur.execute(
         "INSERT INTO comparison_results ("
         "run_id, video_a_id, video_b_id, source_video_id, target_video_id, "
-        "tier1_cosine_score, tier1_fp_hamming, tier2_subtitle_score, "
-        "tier2_fingerprint_score, tier2_evidence_score, confidence, "
+        "tier1_cosine_score, tier1_fp_hamming, "
+        "tier2_evidence_score, confidence, "
         "evaluated_at, created_at, i1_hash_match, matching_mode"
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'M-default')",
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'M-default')",
         (
             run_id, "vidA", "vidB", "vidA", "vidB",
-            0.92, 800, 0.85, 0.80, 0.83, "high",
+            0.92, 800, 0.83, "high",
             now, now,
         ),
     )
@@ -121,13 +121,13 @@ def _seed_v9_db_with_pairs(
     cur.execute(
         "INSERT INTO comparison_results ("
         "run_id, video_a_id, video_b_id, source_video_id, target_video_id, "
-        "tier1_cosine_score, tier1_fp_hamming, tier2_subtitle_score, "
-        "tier2_fingerprint_score, tier2_evidence_score, confidence, "
+        "tier1_cosine_score, tier1_fp_hamming, "
+        "tier2_evidence_score, confidence, "
         "evaluated_at, created_at, i1_hash_match, matching_mode"
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'M-default')",
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'M-default')",
         (
             run_id, "vidC", "vidD", "vidC", "vidD",
-            0.55, 1500, 0.40, 0.35, 0.38, "low",
+            0.55, 1500, 0.38, "low",
             now, now,
         ),
     )
