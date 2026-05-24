@@ -33,6 +33,7 @@ from pathlib import Path
 _V5_SQL_PATH = Path(__file__).parent / "migrations" / "v5.sql"
 _V6_SQL_PATH = Path(__file__).parent / "migrations" / "v6.sql"
 _V7_SQL_PATH = Path(__file__).parent / "migrations" / "v7.sql"
+_V8_SQL_PATH = Path(__file__).parent / "migrations" / "v8.sql"
 
 # Spec 020 F-5: ``_schema_version`` (spec 011 authoritative form) replaces
 # the buggy ``schema_version`` (no-underscore) table spec 019 used to
@@ -591,6 +592,91 @@ def migrate_to_v7(db_path: Path) -> None:
             conn.execute(
                 "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
                 "VALUES ('spec-023', 'v1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+            )
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+
+
+def migrate_to_v8(db_path: Path) -> None:
+    """spec 023 closure carry-over: repair the match_spans dangling FK.
+
+    Operator boxes that landed the spec 023 wave BEFORE commit ``a1fbe59``
+    (the "drop + recreate match_spans inside v7.sql" fix) hit the v7
+    idempotent stamp guard on every subsequent invocation. Their
+    ``match_spans`` table therefore keeps the dangling FK that spec 022
+    F13's v6 rename-copy-drop left behind — referencing
+    ``_v5_comparison_results`` (which v6 dropped) instead of
+    ``comparison_results``. The Rust worker's ``INSERT_MATCH_SPAN_SQL``
+    fails at prepare time with ``no such table:
+    main._v5_comparison_results`` and no span rows are persisted.
+
+    This migration runs ``v8.sql`` (DROP + CREATE match_spans with the
+    correct FK) and stamps ``_schema_version`` with
+    ``('spec-023b', 'v1')``. The single-column PK on ``_schema_version``
+    (spec 020 F-5) blocks a second row under ``spec='spec-023'``, so
+    the new spec key mirrors the spec 022 F13 ``spec-022 v1`` precedent
+    for adding a v2 behaviour without colliding on the existing v7 stamp.
+
+    Boundary contract:
+
+    * Idempotent: if ``_schema_version`` already contains a
+      ``('spec-023b', 'v1')`` row, the function returns immediately.
+    * Tolerates a missing ``_schema_version`` table (e.g. a fresh DB);
+      the SQL file creates the table ``IF NOT EXISTS`` before the stamp.
+    * Writes ``<db_path>.v7.bak`` before any DDL runs so a manual
+      rollback is always possible.
+
+    Args:
+        db_path: Filesystem path to the SQLite database to upgrade.
+
+    Raises:
+        FileNotFoundError: ``db_path`` does not exist on disk.
+        sqlite3.Error: An underlying SQLite execution failure occurred.
+    """
+    db_path = Path(db_path)
+    if not db_path.exists():
+        raise FileNotFoundError(f"Database file not found at {db_path}")
+
+    # Idempotent guard: if v8 stamp is already present, this is a no-op.
+    # A missing ``_schema_version`` table surfaces as
+    # ``OperationalError: no such table`` — fall through to the migration
+    # body instead of crashing.
+    check_conn = sqlite3.connect(str(db_path))
+    try:
+        try:
+            row = check_conn.execute(
+                "SELECT 1 FROM _schema_version "
+                "WHERE spec='spec-023b' AND version='v1'"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if row is not None:
+            return
+    finally:
+        check_conn.close()
+
+    # Out-of-band backup before DDL (parity with v6/v7 .v5.bak / .v6.bak).
+    backup_path = db_path.with_suffix(db_path.suffix + ".v7.bak")
+    shutil.copy2(db_path, backup_path)
+
+    # Apply v8.sql inside an explicit transaction (autocommit mode).
+    conn = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("BEGIN")
+        try:
+            sql_text = _V8_SQL_PATH.read_text(encoding="utf-8")
+            for stmt in _split_statements(sql_text):
+                conn.execute(stmt)
+            # Stamp the migration under a new spec key to avoid the
+            # single-column ``spec`` PK collision with the v7 stamp.
+            conn.execute(
+                "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
+                "VALUES ('spec-023b', 'v1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
             )
             conn.execute("COMMIT")
         except BaseException:

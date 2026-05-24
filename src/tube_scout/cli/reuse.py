@@ -44,6 +44,7 @@ from tube_scout.storage.migrate import (
     migrate_to_v5,
     migrate_to_v6,
     migrate_to_v7,
+    migrate_to_v8,
 )
 
 __all__ = ["analyze", "app", "rebuild", "status"]
@@ -551,6 +552,10 @@ def analyze(
     # Spec 023 T008: chain v7 after v6. The runner is idempotent and has
     # no precondition guard of its own (additive DDL only).
     migrate_to_v7(db_path)
+    # Spec 023 closure carry-over: v8 repairs the dangling match_spans FK
+    # left behind on operator boxes that landed v7 before commit a1fbe59.
+    # Idempotent — no-op once spec-023b is stamped.
+    migrate_to_v8(db_path)
 
     resolved_output_dir = (
         Path(output_dir) if output_dir is not None else _default_output_dir(department)
@@ -1103,6 +1108,10 @@ def _ensure_v5_or_graceful_exit(db_path: Path, department: str | None) -> bool:
     # Spec 023 T008: chain v7 after v6. The runner is idempotent and has
     # no precondition guard of its own (additive DDL only).
     migrate_to_v7(db_path)
+    # Spec 023 closure carry-over: v8 repairs the dangling match_spans FK
+    # left behind on operator boxes that landed v7 before commit a1fbe59.
+    # Idempotent — no-op once spec-023b is stamped.
+    migrate_to_v8(db_path)
     return True
 
 
