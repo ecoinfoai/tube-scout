@@ -38,6 +38,7 @@ from rich.table import Table
 
 from tube_scout.cli._deprecation import resolve_alias
 from tube_scout.cli._disambiguation import CHANNEL_ID_DISAMBIGUATION
+from tube_scout.services.env_var_compat import resolve_youtube_channel_id_env
 
 LOGGER = logging.getLogger("tube_scout.cli.admin")
 
@@ -571,13 +572,12 @@ def _build_union_rows() -> list[dict[str, str | None]]:
             dept = depts[a]
             display_name = dept.display_name
             ch_channel_id = channels[a].channel_id
-            # Resolve dept channel_id via env var
-            dept_channel_id = (
-                os.environ.get(dept.channel_id_env) if dept.channel_id_env else None
-            )
+            # Spec 024 T060: resolve dept channel_id via the new
+            # YouTube channel ID env var (new name + 0.7.1 fallback).
+            dept_channel_id = resolve_youtube_channel_id_env(a)
             if dept_channel_id and ch_channel_id and dept_channel_id == ch_channel_id:
                 consistency = "ok"
-            elif dept.channel_id_env is None:
+            elif dept_channel_id is None:
                 consistency = "ok"
             else:
                 consistency = "mismatch"
@@ -591,16 +591,15 @@ def _build_union_rows() -> list[dict[str, str | None]]:
             source = "departments"
             dept = depts[a]
             display_name = dept.display_name
-            channel_id = (
-                os.environ.get(dept.channel_id_env) if dept.channel_id_env else None
-            )
+            # Spec 024 T060: unified resolver replaces the legacy
+            # ``dept.channel_id_env`` direct read (spec 008 attribute is
+            # None for spec 020 rows; the helper covers both env-var
+            # name generations).
+            channel_id = resolve_youtube_channel_id_env(a)
             consistency = "ok"
 
         if consistency == "mismatch":
-            dept = depts[a]
-            dept_id = (
-                os.environ.get(dept.channel_id_env) if dept.channel_id_env else None
-            )
+            dept_id = resolve_youtube_channel_id_env(a)
             err_console.print(
                 f"WARNING: alias '{a}' mismatch "
                 f"(channels.json={channels[a].channel_id}, "
@@ -860,9 +859,26 @@ def verify(
 
     console.print(f"verify: {alias} ({dept.display_name})")
 
-    missing = _check_envs_present(
-        dept.channel_id_env, dept.client_secret_env, dept.api_key_env
-    )
+    # Spec 024 T060: spec 020 ``DepartmentEntry`` rows do not carry the
+    # legacy spec 008 env-var name fields (``channel_id_env`` /
+    # ``client_secret_env`` / ``api_key_env``); the channel ID lives
+    # under the new ``TUBE_SCOUT_YOUTUBE_CHANNEL_ID_<ALIAS>`` env var
+    # with 0.7.1 fallback to the old name. We resolve the channel ID
+    # first and fall back to the legacy env-name probes only when the
+    # row predates spec 020.
+    resolved_channel_id = resolve_youtube_channel_id_env(alias)
+    legacy_envs = [
+        e
+        for e in (
+            dept.channel_id_env,
+            dept.client_secret_env,
+            dept.api_key_env,
+        )
+        if e
+    ]
+    missing = _check_envs_present(*legacy_envs) if legacy_envs else []
+    if resolved_channel_id is None and not legacy_envs:
+        missing = [f"TUBE_SCOUT_YOUTUBE_CHANNEL_ID_{alias.upper()}"]
     if missing:
         err_console.print(
             f"[red][✗] 환경변수 {missing[0]}가 정의되어 있지 않습니다.[/red]"
@@ -875,8 +891,10 @@ def verify(
         )
         raise typer.Exit(code=1)
     console.print("  [green][✓] 환경변수 채널 ID[/green]")
-    console.print("  [green][✓] 환경변수 클라이언트 시크릿[/green]")
-    console.print("  [green][✓] 환경변수 API 키[/green]")
+    if dept.client_secret_env:
+        console.print("  [green][✓] 환경변수 클라이언트 시크릿[/green]")
+    if dept.api_key_env:
+        console.print("  [green][✓] 환경변수 API 키[/green]")
 
     token = _read_token(alias)
     if token is None:
@@ -897,7 +915,12 @@ def verify(
         raise typer.Exit(code=1)
     console.print("  [green][✓] access token 유효[/green]")
 
-    channel_id = os.environ.get(dept.channel_id_env, "")
+    # Spec 024 T060: prefer the new env var; only fall back to the
+    # legacy ``channel_id_env`` attribute when the row predates spec 020
+    # (and the new env var is therefore not yet exported).
+    channel_id = resolve_youtube_channel_id_env(alias) or (
+        os.environ.get(dept.channel_id_env, "") if dept.channel_id_env else ""
+    )
     try:
         info = _youtube_api_probe(alias, channel_id)
     except Exception as exc:

@@ -2525,8 +2525,9 @@ def collect_takeout_command(
     """
     alias = resolve_alias(department=department, channel=channel)
 
-    import os as _os
-
+    from tube_scout.services.env_var_compat import (
+        resolve_youtube_channel_id_env,
+    )
     from tube_scout.services.takeout_ingest import ingest_takeout
 
     # FR-015: block collect if alias has a mismatch between registries
@@ -2537,11 +2538,10 @@ def collect_takeout_command(
         channels_reg = load_registry()
         depts_reg = {d.alias: d for d in DepartmentsRepo().list_all()}
         if alias in channels_reg and alias in depts_reg:
-            dept = depts_reg[alias]
             ch_channel_id = channels_reg[alias].channel_id
-            dept_channel_id = (
-                _os.environ.get(dept.channel_id_env) if dept.channel_id_env else None
-            )
+            # Spec 024 T060: unified resolver replaces the legacy
+            # ``dept.channel_id_env`` direct read (None for spec 020 rows).
+            dept_channel_id = resolve_youtube_channel_id_env(alias)
             if dept_channel_id and dept_channel_id != ch_channel_id:
                 console.print(
                     f"[red]Error: alias '{alias}' mismatch between registries "
