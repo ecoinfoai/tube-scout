@@ -1,0 +1,55 @@
+# spec 024 default policy — repo 안 권위.
+# 학과별 override 는 data/<dept>/02_analyze/reuse/policy.yaml (partial override 가능).
+# 모든 값은 spec 011 권위 + spec 023 chunked embedding default 와 정합.
+
+layer_a:
+  # 가장 긴 연속 일치 < N 초 → 자동 제외 (Layer A pre-filter)
+  min_contiguous_seconds: 30
+
+layer_b:
+  # earliest N videos per professor 에서 baseline phrase 자동 추출
+  # (Clarification Q3 / spec 011 권위)
+  bootstrap_videos: 5
+  # 그 N 영상 중 ≥M 영상에 등장 → baseline seed
+  bootstrap_phrase_min_occurrence: 3
+
+layer_c:
+  # I-2 가 이 band 안 + 분포 균일 + 시간 순서 보존 → moderate 강등 (점진 진화 demote)
+  evolution_band: [0.60, 0.75]
+  gradual_dispersion_threshold: 0.7
+  gradual_position_threshold: 0.6
+  cut_paste_dispersion_threshold: 0.4
+  cut_paste_position_threshold: 0.3
+
+layer_d:
+  # 운영자 등록 phrase / pair whitelist 적용 (FALSE_POSITIVE 자동 skip)
+  apply_phrase_whitelist: true
+  apply_pair_whitelist: true
+
+suspicion_score_weights:
+  # 가중합 default — spec 011 Assumption invariant 보존
+  # (whole-week reuse on its own → critical bucket).
+  # 합 = 100 (Pydantic validator).
+  i1: 25.0    # tier1_cosine_score × 25
+  i2: 20.0    # subtitle_jaccard × 20
+  i3: 10.0    # change_rate × 10
+  i4: 5.0     # new_term_count_normalized × 5
+  i5: 5.0     # duration_diff_normalized × 5
+  i6: 15.0    # longest_contiguous_normalized × 15
+  i7: 10.0    # distribution_dispersion × 10
+  i8: 10.0    # position_diversity × 10
+
+grade_thresholds:
+  # spec 011 권위 — Clarification Q2 채택.
+  # 순서 검증: critical > high > moderate > 0.
+  # < 40 → normal (별 임계값 없음).
+  critical: 80
+  high: 60
+  moderate: 40
+
+blend_weights:
+  # spec 023 default — subtitle 와 fingerprint 의 evidence_score blend.
+  # 합 = 1.0 (Pydantic validator).
+  # blend_input_enum 이 BOTH 가 아니면 evidence_score = 0 (spec 023 AND policy).
+  subtitle: 0.5
+  fingerprint: 0.5
