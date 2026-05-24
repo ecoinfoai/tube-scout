@@ -12,12 +12,6 @@ your role and follow the linked guide.
 | **2. Transcript-driven CQI support** | Faculty member / department chair | Per-video and per-channel analytics on retention, sentiment, transcript difficulty, and educational quality |
 | **3. YouTube caption extraction** | Engineer building another data pipeline | Clean transcript JSON / Markdown / JSONL that a downstream project can ingest |
 
-For each use case there is a dedicated walkthrough:
-
-- [Duplication detection →](use-cases/01-duplication-detection.md)
-- [CQI support →](use-cases/02-cqi-support.md)
-- [Caption extraction →](use-cases/03-caption-extraction.md)
-
 If you only have 10 minutes, the [Quickstart](quickstart.md) installs
 the toolkit and runs the smallest meaningful command for each use case.
 The [Tutorial](tutorial.md) is the long-form CLI reference for engineers

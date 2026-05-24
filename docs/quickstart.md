@@ -158,8 +158,6 @@ tube-scout report content-reuse --professor prof-hong --mode nc2 --format both
 The HTML + PDF report appears under
 `data/nursing/03_report/prof-hong_nC2_report.{html,pdf}`.
 
-Full walkthrough: [Use case 1 →](use-cases/01-duplication-detection.md)
-
 ---
 
 ## 4. Scenario 2 — CQI support
@@ -181,8 +179,6 @@ tube-scout report video   --video-id VIDEO_ID
 tube-scout report channel --department nursing --professor "Jane Smith"
 ```
 
-Full walkthrough: [Use case 2 →](use-cases/02-cqi-support.md)
-
 ---
 
 ## 5. Scenario 3 — Caption extraction
@@ -202,8 +198,6 @@ tube-scout transcript export-bulk \
   --output-dir ./output/kb-ingest/ \
   --format jsonl
 ```
-
-Full walkthrough: [Use case 3 →](use-cases/03-caption-extraction.md)
 
 ---
 

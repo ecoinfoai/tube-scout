@@ -36,11 +36,8 @@ theme:
 nav:
   - Home: index.md
   - Quickstart: quickstart.md
-  - Use cases:
-      - Duplication detection: use-cases/01-duplication-detection.md
-      - CQI support: use-cases/02-cqi-support.md
-      - Caption extraction: use-cases/03-caption-extraction.md
   - Tutorial: tutorial.md
+  - Migration guide: migration-channel-to-department.md
 
 markdown_extensions:
   - admonition
