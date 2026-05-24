@@ -48,7 +48,15 @@ from tube_scout.storage.migrate import (
     migrate_to_v9,
 )
 
-__all__ = ["analyze", "app", "metrics_guide_app", "rebuild", "status"]
+__all__ = [
+    "analyze",
+    "app",
+    "baseline_app",
+    "export",
+    "metrics_guide_app",
+    "rebuild",
+    "status",
+]
 
 app = typer.Typer(
     name="reuse",
@@ -65,6 +73,16 @@ metrics_guide_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(metrics_guide_app, name="metrics-guide")
+
+# Spec 024 Stream W (T045): baseline subcommand group exposing
+# operator-curated baseline.yaml CRUD. Mounted as
+# ``tube-scout reuse baseline {add,remove,list}``.
+baseline_app = typer.Typer(
+    name="baseline",
+    help="Operator-curated baseline phrase CRUD (FR-008).",
+    no_args_is_help=True,
+)
+app.add_typer(baseline_app, name="baseline")
 
 
 # Accepts ``YYYY-MM-DD`` or ``YYYY-MM-DDTHH:MM:SS`` per cli-commands.md §2.
@@ -705,6 +723,31 @@ def analyze(
         )
         report_path = str(artifacts.index_html)
 
+    # ── Spec 024 T043: auto-export hook (FR-020) ─────────────────────
+    # Drop a full XLSX export adjacent to the report so the operator
+    # always finds an up-to-date workbook. Export failure MUST NOT mask
+    # the analyze success — surface a stderr one-liner and keep going.
+    if outcome.status == "success":
+        try:
+            from tube_scout.services.reuse_export import (  # noqa: PLC0415
+                export_to_xlsx,
+            )
+
+            export_path = (
+                resolved_output_dir / "exports" / "full-export.xlsx"
+            )
+            export_to_xlsx(
+                department=department,
+                output_path=export_path,
+                run_id=outcome.run_id,
+                db_path=db_path,
+            )
+        except Exception as exc:  # noqa: BLE001 — boundary swallow per FR-020
+            typer.echo(
+                f"Auto-export failed (analyze success preserved): {exc}",
+                err=True,
+            )
+
     # ── Summary line (cli-commands.md §1.1) ──────────────────────────
     if outcome.status == "success":
         summary = (
@@ -1236,6 +1279,421 @@ def metrics_guide_render(
     typer.echo(
         f"PDF rendered: {output} ({size_kb:.1f} KB, {elapsed:.1f}s)"
     )
+
+
+# ---------------------------------------------------------------------------
+# Spec 024 Stream W (T042): ``reuse export`` subcommand
+# Contract: contracts/reuse_export_cli.md
+# ---------------------------------------------------------------------------
+
+
+@app.command("export")
+def export(
+    department: Annotated[
+        str,
+        typer.Option("--department", help="Department alias (data/<alias>/)."),
+    ],
+    format: Annotated[
+        str,
+        typer.Option(
+            "--format",
+            help="Output format: 'xlsx' (default 3-sheet) or 'csv'.",
+        ),
+    ] = "xlsx",
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            help=(
+                "Output file path. Default: "
+                "projects/<job-id>/reuse-department/<alias>/exports/"
+                "full-export.<ext>."
+            ),
+        ),
+    ] = None,
+    sheet: Annotated[
+        str,
+        typer.Option(
+            "--sheet",
+            help=(
+                "CSV sheet selector: 'video' (default), 'pair', or "
+                "'runmeta'. Ignored when --format=xlsx (XLSX always "
+                "writes all 3 sheets)."
+            ),
+        ),
+    ] = "video",
+    run_id: Annotated[
+        str | None,
+        typer.Option(
+            "--run-id",
+            help="Explicit reuse_runs.run_id; default = latest for the dept.",
+        ),
+    ] = None,
+    data_dir: Annotated[
+        Path,
+        typer.Option(
+            "--data-dir",
+            help="Root data directory (default ./data).",
+        ),
+    ] = Path("./data"),
+) -> None:
+    """Emit a per-department analysis export (FR-016 ~ FR-021).
+
+    Exit codes per contracts/reuse_export_cli.md:
+      * 0 — success
+      * 2 — argv error (typer-managed or boundary check below)
+      * 10 — department not registered under ``data_dir``
+      * 11 — no matching reuse run (analyze not yet run, or bad --run-id)
+      * 12 — export output directory write failure (OSError)
+      * 13 — SQLite DB absent or schema not yet at v9
+    """
+    if format not in ("xlsx", "csv"):
+        raise _error(
+            f"--format must be 'xlsx' or 'csv'; got {format!r}"
+        )
+    if sheet not in ("video", "pair", "runmeta"):
+        raise _error(
+            f"--sheet must be one of 'video', 'pair', 'runmeta'; got {sheet!r}"
+        )
+
+    dept_dir = data_dir / department
+    if not dept_dir.is_dir():
+        typer.echo(
+            f"Department {department!r} not found under {data_dir}/.",
+            err=True,
+        )
+        raise typer.Exit(code=10)
+
+    db_path = dept_dir / "02_analyze" / "content" / "content_reuse.db"
+    if not db_path.exists():
+        typer.echo(
+            f"SQLite database not found at {db_path}; "
+            f"run `tube-scout collect ingest --department {department}` first.",
+            err=True,
+        )
+        raise typer.Exit(code=13)
+
+    # Spec 024 T009 pattern: idempotent migration chain so a fresh
+    # operator's first export call finds the v9 VIEWs in place.
+    try:
+        migrate_to_v5(db_path)
+    except MigrationPreconditionError:
+        typer.echo(
+            f"Reuse schema is not yet at v5 (department {department!r}); "
+            "run `tube-scout reuse analyze` first.",
+            err=True,
+        )
+        raise typer.Exit(code=13) from None
+    try:
+        migrate_to_v6(db_path)
+    except MigrationPreconditionError:
+        pass
+    migrate_to_v7(db_path)
+    migrate_to_v8(db_path)
+    try:
+        migrate_to_v9(db_path)
+    except MigrationPreconditionError:
+        pass
+
+    # Default output path follows the per-job layout.
+    if output is None:
+        ext = "xlsx" if format == "xlsx" else "csv"
+        output = (
+            _default_output_dir(department) / "exports" / f"full-export.{ext}"
+        )
+
+    from tube_scout.services.reuse_export import (  # noqa: PLC0415
+        ExportError,
+        MissingRunError,
+        export_to_csv,
+        export_to_xlsx,
+    )
+
+    try:
+        if format == "xlsx":
+            result_path = export_to_xlsx(
+                department=department,
+                output_path=output,
+                run_id=run_id,
+                db_path=db_path,
+            )
+        else:
+            result_path = export_to_csv(
+                department=department,
+                output_path=output,
+                sheet=sheet,  # type: ignore[arg-type]
+                run_id=run_id,
+                db_path=db_path,
+            )
+    except MissingRunError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=11) from None
+    except OSError as exc:
+        typer.echo(
+            f"Export write failure at {output}: {exc}",
+            err=True,
+        )
+        raise typer.Exit(code=12) from None
+    except ExportError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=13) from None
+
+    typer.echo(f"Export written: {result_path}")
+
+
+# ---------------------------------------------------------------------------
+# Spec 024 Stream W (T045): ``reuse baseline {add,remove,list}`` subcommands
+# Contract: contracts/reuse_baseline_cli.md
+# ---------------------------------------------------------------------------
+
+
+def _resolve_baseline_dept_dir(
+    data_dir: Path, department: str
+) -> Path:
+    """Resolve ``data_dir/<department>``, raising exit-10 on miss."""
+    dept_dir = data_dir / department
+    if not dept_dir.is_dir():
+        typer.echo(
+            f"Department {department!r} not found under {data_dir}/.",
+            err=True,
+        )
+        raise typer.Exit(code=10)
+    return dept_dir
+
+
+def _validate_professor_known(
+    data_dir: Path, department: str, professor_id: str
+) -> None:
+    """Best-effort check that ``professor_id`` exists in ``professor_pool``.
+
+    If the table is absent (fresh DB pre-spec-011) the check is skipped
+    — we let the operator add phrases even when the pool is empty so
+    they can pre-curate before the first analyze run.
+    """
+    db_path = (
+        data_dir
+        / department
+        / "02_analyze"
+        / "content"
+        / "content_reuse.db"
+    )
+    if not db_path.exists():
+        return  # nothing to validate against; allow optimistically
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM professor_pool WHERE professor_id = ?",
+                (professor_id,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            # professor_pool absent — graceful skip.
+            return
+    finally:
+        conn.close()
+    if row is None:
+        typer.echo(
+            f"Unknown professor: {professor_id!r}. "
+            "Check professor_pool table or seed via bootstrap_baseline.",
+            err=True,
+        )
+        raise typer.Exit(code=11)
+
+
+@baseline_app.command("add")
+def baseline_add(
+    department: Annotated[
+        str,
+        typer.Option("--department", help="Department alias (data/<alias>/)."),
+    ],
+    professor: Annotated[
+        str,
+        typer.Option("--professor", help="professor_pool.professor_id."),
+    ],
+    phrase: Annotated[
+        str,
+        typer.Option(
+            "--phrase",
+            help="Baseline phrase text to append (duplicate is a no-op).",
+        ),
+    ],
+    data_dir: Annotated[
+        Path,
+        typer.Option(
+            "--data-dir",
+            help="Root data directory (default ./data).",
+        ),
+    ] = Path("./data"),
+) -> None:
+    """Append a phrase to ``professors[<id>].additional_phrases`` (FR-008)."""
+    from tube_scout.services.baseline_yaml_loader import (  # noqa: PLC0415
+        append_phrase,
+    )
+
+    dept_dir = _resolve_baseline_dept_dir(data_dir, department)
+    _validate_professor_known(data_dir, department, professor)
+
+    try:
+        append_phrase(dept_dir, professor, phrase)
+    except OSError as exc:
+        typer.echo(
+            f"baseline.yaml write failed: {exc}",
+            err=True,
+        )
+        raise typer.Exit(code=13) from None
+    typer.echo(f"baseline add: {professor} ← {phrase!r}")
+
+
+@baseline_app.command("remove")
+def baseline_remove(
+    department: Annotated[
+        str,
+        typer.Option("--department", help="Department alias (data/<alias>/)."),
+    ],
+    professor: Annotated[
+        str,
+        typer.Option("--professor", help="professor_pool.professor_id."),
+    ],
+    phrase: Annotated[
+        str,
+        typer.Option(
+            "--phrase",
+            help="Phrase text to remove (or mark removed when --mark-auto-removed).",
+        ),
+    ],
+    mark_auto_removed: Annotated[
+        bool,
+        typer.Option(
+            "--mark-auto-removed",
+            help=(
+                "Add the phrase to removed_auto_phrases instead of "
+                "removing from additional_phrases (subtracts an "
+                "auto-bootstrapped phrase from the corpus)."
+            ),
+        ),
+    ] = False,
+    data_dir: Annotated[
+        Path,
+        typer.Option(
+            "--data-dir",
+            help="Root data directory (default ./data).",
+        ),
+    ] = Path("./data"),
+) -> None:
+    """Remove a phrase from ``additional_phrases`` or mark it auto-removed."""
+    from tube_scout.models.reuse_baseline import (  # noqa: PLC0415
+        BaselineYAMLConfig,
+        ProfessorBaselineOverride,
+    )
+    from tube_scout.services.baseline_yaml_loader import (  # noqa: PLC0415
+        _atomic_write,
+        load_baseline_overrides,
+        remove_phrase,
+    )
+
+    dept_dir = _resolve_baseline_dept_dir(data_dir, department)
+    _validate_professor_known(data_dir, department, professor)
+
+    try:
+        if mark_auto_removed:
+            # Append to removed_auto_phrases; load → mutate → atomic write.
+            config = load_baseline_overrides(dept_dir)
+            professors = {
+                pid: ProfessorBaselineOverride(
+                    additional_phrases=list(entry.additional_phrases),
+                    removed_auto_phrases=list(entry.removed_auto_phrases),
+                )
+                for pid, entry in config.professors.items()
+            }
+            entry = professors.setdefault(
+                professor, ProfessorBaselineOverride()
+            )
+            if phrase not in entry.removed_auto_phrases:
+                professors[professor] = ProfessorBaselineOverride(
+                    additional_phrases=list(entry.additional_phrases),
+                    removed_auto_phrases=[
+                        *entry.removed_auto_phrases,
+                        phrase,
+                    ],
+                )
+                _atomic_write(
+                    dept_dir,
+                    BaselineYAMLConfig(professors=professors),
+                )
+            typer.echo(
+                f"baseline remove (mark-auto-removed): {professor} ← {phrase!r}"
+            )
+            return
+
+        removed = remove_phrase(dept_dir, professor, phrase)
+    except OSError as exc:
+        typer.echo(
+            f"baseline.yaml write failed: {exc}",
+            err=True,
+        )
+        raise typer.Exit(code=13) from None
+
+    if not removed:
+        typer.echo(
+            f"Phrase {phrase!r} not found in additional_phrases for "
+            f"professor {professor!r}.",
+            err=True,
+        )
+        raise typer.Exit(code=12)
+    typer.echo(f"baseline remove: {professor} ← {phrase!r}")
+
+
+@baseline_app.command("list")
+def baseline_list(
+    department: Annotated[
+        str,
+        typer.Option("--department", help="Department alias (data/<alias>/)."),
+    ],
+    professor: Annotated[
+        str | None,
+        typer.Option(
+            "--professor",
+            help="Filter by professor_id; omit to list every professor.",
+        ),
+    ] = None,
+    data_dir: Annotated[
+        Path,
+        typer.Option(
+            "--data-dir",
+            help="Root data directory (default ./data).",
+        ),
+    ] = Path("./data"),
+) -> None:
+    """List manual baseline phrases (auto-extracted phrases TBD by spec 025)."""
+    from rich.console import Console  # noqa: PLC0415 — lazy by design
+    from rich.table import Table  # noqa: PLC0415 — lazy by design
+
+    from tube_scout.services.baseline_yaml_loader import (  # noqa: PLC0415
+        load_baseline_overrides,
+    )
+
+    dept_dir = _resolve_baseline_dept_dir(data_dir, department)
+
+    config = load_baseline_overrides(dept_dir)
+
+    table = Table(title=f"baseline ({department})")
+    table.add_column("professor_id")
+    table.add_column("source")
+    table.add_column("phrase")
+
+    selected_ids = (
+        [professor] if professor is not None else sorted(config.professors)
+    )
+    for pid in selected_ids:
+        entry = config.professors.get(pid)
+        if entry is None:
+            continue
+        for p in entry.additional_phrases:
+            table.add_row(pid, "manual", p)
+        for p in entry.removed_auto_phrases:
+            table.add_row(pid, "removed_auto", p)
+
+    Console().print(table)
 
 
 if __name__ == "__main__":  # pragma: no cover — module-level dispatcher
