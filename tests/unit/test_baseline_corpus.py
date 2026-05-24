@@ -247,3 +247,151 @@ def test_bootstrap_baseline_seeded_flag_true(tmp_path: Path) -> None:
         phrases = list_baseline("prof-test", db)
         seeded_phrases = [p for p in phrases if p.seeded]
         assert len(seeded_phrases) > 0
+
+
+# ─── T018 RED — spec 024 bootstrap auto-extraction semantics ────────────────
+
+
+def _write_caption(
+    cap_dir: Path,
+    video_id: str,
+    phrases: list[str],
+    uploaded_at: str = "2024-01-01T00:00:00",
+) -> None:
+    """Write a caption JSON containing the given phrases as segments.
+
+    Args:
+        cap_dir: Destination directory.
+        video_id: Video identifier (also the JSON filename stem).
+        phrases: One segment is written per phrase.
+        uploaded_at: ISO timestamp embedded as ``uploaded_at`` for the
+            spec 024 earliest-N ordering.
+    """
+    segments = [
+        {"text": phrase, "start": float(i), "end": float(i + 1)}
+        for i, phrase in enumerate(phrases)
+    ]
+    payload = {
+        "video_id": video_id,
+        "uploaded_at": uploaded_at,
+        "segments": segments,
+    }
+    (cap_dir / f"{video_id}.json").write_text(json.dumps(payload))
+
+
+class TestSpec024BootstrapAlgorithm:
+    """Spec 024 Clarification Q3 bootstrap auto-extraction (T018 RED)."""
+
+    def test_bootstrap_uses_earliest_5_videos(self, tmp_path: Path) -> None:
+        """bootstrap sorts by uploaded_at ASC and takes the earliest N."""
+        from tube_scout.services.baseline_corpus import (
+            bootstrap_baseline,
+            list_baseline,
+        )
+
+        db = _make_db(tmp_path)
+        cap_dir = tmp_path / "captions"
+        cap_dir.mkdir()
+
+        # 7 videos, but only earliest 5 should be considered.
+        # Earliest 5 all share a phrase; later 2 share a *different*
+        # phrase that should NOT be picked up.
+        for i in range(5):
+            _write_caption(
+                cap_dir,
+                f"early_v{i}",
+                ["반복되는 도입 문장입니다"],
+                uploaded_at=f"2024-01-0{i + 1}T00:00:00",
+            )
+        for i in range(2):
+            _write_caption(
+                cap_dir,
+                f"late_v{i}",
+                ["나중 강의 문장입니다"],
+                uploaded_at=f"2024-06-0{i + 1}T00:00:00",
+            )
+
+        bootstrap_baseline(
+            "prof-test",
+            db,
+            cap_dir,
+            earliest_n=5,
+            min_occurrences=3,
+            registered_by="system",
+        )
+        phrases = list_baseline("prof-test", db)
+        raws = {p.phrase_raw for p in phrases}
+        # earliest-5 phrase must be present, late-2 phrase must NOT
+        assert any("반복" in r for r in raws)
+        assert not any("나중" in r for r in raws)
+
+    def test_bootstrap_requires_phrase_in_at_least_3_of_5(
+        self, tmp_path: Path
+    ) -> None:
+        """Phrase appearing in only 2 of 5 videos is rejected (below threshold)."""
+        from tube_scout.services.baseline_corpus import (
+            bootstrap_baseline,
+            list_baseline,
+        )
+
+        db = _make_db(tmp_path)
+        cap_dir = tmp_path / "captions"
+        cap_dir.mkdir()
+
+        # Phrase A appears in 3/5 (included), phrase B appears in 2/5 (excluded).
+        _write_caption(cap_dir, "v1", ["phrase A 포함", "phrase B 포함"], "2024-01-01T00:00:00")
+        _write_caption(cap_dir, "v2", ["phrase A 포함", "phrase B 포함"], "2024-01-02T00:00:00")
+        _write_caption(cap_dir, "v3", ["phrase A 포함"], "2024-01-03T00:00:00")
+        _write_caption(cap_dir, "v4", ["다른 내용입니다"], "2024-01-04T00:00:00")
+        _write_caption(cap_dir, "v5", ["또 다른 문장입니다"], "2024-01-05T00:00:00")
+
+        bootstrap_baseline(
+            "prof-test",
+            db,
+            cap_dir,
+            earliest_n=5,
+            min_occurrences=3,
+            registered_by="system",
+        )
+        raws = {p.phrase_raw.lower() for p in list_baseline("prof-test", db)}
+        assert any("phrase a" in r for r in raws)
+        assert not any("phrase b" in r for r in raws)
+
+    def test_bootstrap_respects_policy_override(self, tmp_path: Path) -> None:
+        """earliest_n override (e.g. 10) lets bootstrap scan more videos."""
+        from tube_scout.services.baseline_corpus import (
+            bootstrap_baseline,
+            list_baseline,
+        )
+
+        db = _make_db(tmp_path)
+        cap_dir = tmp_path / "captions"
+        cap_dir.mkdir()
+
+        # 10 videos; phrase appears in #6..#10 (5 of last 5).
+        # earliest_n=5 → phrase NOT seen. earliest_n=10 → phrase seen.
+        for i in range(5):
+            _write_caption(
+                cap_dir,
+                f"early_v{i}",
+                ["고유한 도입 문장입니다 " + str(i)],
+                uploaded_at=f"2024-01-0{i + 1}T00:00:00",
+            )
+        for i in range(5):
+            _write_caption(
+                cap_dir,
+                f"late_v{i}",
+                ["나중에 반복되는 표준 표현입니다"],
+                uploaded_at=f"2024-01-1{i}T00:00:00",
+            )
+
+        bootstrap_baseline(
+            "prof-test",
+            db,
+            cap_dir,
+            earliest_n=10,
+            min_occurrences=3,
+            registered_by="system",
+        )
+        raws = {p.phrase_raw for p in list_baseline("prof-test", db)}
+        assert any("나중에 반복" in r for r in raws)

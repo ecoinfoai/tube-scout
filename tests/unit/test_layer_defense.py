@@ -254,3 +254,218 @@ class TestApplyLayersPipeline:
         assert len(result_comparison.layer_attribution) >= 1
         for attr in result_comparison.layer_attribution:
             assert isinstance(attr, LayerAttribution)
+
+
+# ─── T015 RED — spec 024 Stream X enrichment boundary cases ─────────────────
+
+
+class TestSpec024LayerBoundaries:
+    """Spec 024 boundary cases for Layer A/B/C/D (T015 RED).
+
+    Tests the new boundary semantics introduced by spec 024 enrichment:
+    Layer A min seconds, baseline subtraction, Layer C gradual vs cut-paste,
+    Layer D phrase + pair whitelist application.
+    """
+
+    def test_layer_a_excludes_below_min_seconds(self, tmp_path: Path) -> None:
+        """Spec 024: Layer A excludes pairs with i6 < layer_a_min_seconds.
+
+        After exclusion, suspicion_score = None per
+        contracts/enrichment_columns.md §"Layer A 미통과 페어".
+        """
+        from tube_scout.services.layer_defense import apply_layers
+
+        db = _make_db(tmp_path)
+        policy = PolicyConfig(layer_a_min_seconds=30.0)
+        comparison = _comparison(
+            i6_longest_contiguous_seconds=10.0,
+            suspicion_score=50.0,
+            grade="moderate",
+        )
+        spans = [_span(0.0, 10.0)]
+
+        result_comparison, _ = apply_layers(
+            comparison, spans, "prof-test", db, policy
+        )
+        a_attrs = [
+            la for la in result_comparison.layer_attribution if la.layer == "A"
+        ]
+        assert len(a_attrs) >= 1
+        assert any(la.action == "excluded" for la in a_attrs)
+
+    def test_layer_b_subtracts_baseline_phrases(self, tmp_path: Path) -> None:
+        """Spec 024: Layer B subtracts baseline-matching spans.
+
+        Sum of removed-span lengths is recorded somewhere
+        (baseline_subtracted_length_seconds or reason text).
+        """
+        from tube_scout.services.baseline_corpus import add_baseline_phrase
+        from tube_scout.services.layer_defense import apply_layers
+
+        db = _make_db(tmp_path)
+        add_baseline_phrase(
+            "prof-test", "여러분 안녕하세요", db, None, "system"
+        )
+
+        policy = PolicyConfig()
+        comparison = _comparison(
+            i6_longest_contiguous_seconds=120.0,
+            suspicion_score=70.0,
+        )
+        spans = [
+            _span(0.0, 30.0, "여러분 안녕하세요"),
+            _span(60.0, 180.0, "전혀 다른 내용입니다"),
+        ]
+
+        result_comparison, remaining = apply_layers(
+            comparison, spans, "prof-test", db, policy
+        )
+        b_attrs = [
+            la for la in result_comparison.layer_attribution if la.layer == "B"
+        ]
+        assert len(b_attrs) >= 1
+        # spec 024: when baseline phrases match, the action is "subtracted"
+        assert any(la.action == "subtracted" for la in b_attrs)
+
+    def test_layer_c_demotes_gradual_evolution(self, tmp_path: Path) -> None:
+        """Spec 024: Layer C demotes pairs with high dispersion + position diversity.
+
+        Per contracts/enrichment_columns.md / data-model.md:
+            i7 >= gradual_dispersion_threshold AND
+            i8 >= gradual_position_threshold AND
+            cosine in evolution_band → demoted (gradual-evolution).
+        """
+        from tube_scout.services.layer_defense import apply_layers
+
+        db = _make_db(tmp_path)
+        policy = PolicyConfig(
+            layer_c_evolution_band=(0.60, 0.75),
+            layer_c_gradual_dispersion_threshold=0.7,
+            layer_c_gradual_position_threshold=0.6,
+        )
+        comparison = _comparison(
+            i2_cosine_similarity=0.67,
+            i6_longest_contiguous_seconds=1200.0,
+            i7_distribution_dispersion=0.9,
+            i8_position_diversity=0.9,
+            suspicion_score=85.0,
+            grade="critical",
+        )
+        spans = [_span(0.0, 1200.0)]
+
+        result_comparison, _ = apply_layers(
+            comparison, spans, "prof-test", db, policy
+        )
+        c_attrs = [
+            la for la in result_comparison.layer_attribution if la.layer == "C"
+        ]
+        assert len(c_attrs) >= 1
+        assert any(la.action == "demoted" for la in c_attrs)
+
+    def test_layer_c_does_not_demote_cut_paste(self, tmp_path: Path) -> None:
+        """Spec 024: Layer C does NOT demote pairs with low dispersion + low diversity.
+
+        Cut-paste pattern (i7 <= cut_paste_dispersion AND
+        i8 <= cut_paste_position) is preserved unchanged — no demotion.
+        """
+        from tube_scout.services.layer_defense import apply_layers
+
+        db = _make_db(tmp_path)
+        policy = PolicyConfig(
+            layer_c_evolution_band=(0.60, 0.75),
+            layer_c_cut_paste_dispersion_threshold=0.4,
+            layer_c_cut_paste_position_threshold=0.3,
+        )
+        comparison = _comparison(
+            i2_cosine_similarity=0.67,  # in evolution band
+            i6_longest_contiguous_seconds=1200.0,
+            i7_distribution_dispersion=0.2,  # below cut_paste threshold
+            i8_position_diversity=0.2,
+            suspicion_score=85.0,
+            grade="critical",
+        )
+        spans = [_span(0.0, 1200.0)]
+
+        result_comparison, _ = apply_layers(
+            comparison, spans, "prof-test", db, policy
+        )
+        c_attrs = [
+            la for la in result_comparison.layer_attribution if la.layer == "C"
+        ]
+        # spec 024: cut-paste pattern means no demotion
+        assert all(la.action != "demoted" for la in c_attrs)
+        assert result_comparison.grade == "critical"
+
+    def test_layer_d_skips_phrase_whitelist(self, tmp_path: Path) -> None:
+        """Spec 024: Layer D subtracts spans matching the phrase whitelist."""
+        from tube_scout.services.layer_defense import apply_layers
+        from tube_scout.services.phrase_whitelist import add_phrase_whitelist
+
+        db = _make_db(tmp_path)
+        add_phrase_whitelist(
+            "prof-test",
+            "여러분 안녕하세요 오늘은",
+            "test reason",
+            db,
+            "system",
+        )
+
+        policy = PolicyConfig(layer_d_apply_phrase_whitelist=True)
+        comparison = _comparison(
+            i6_longest_contiguous_seconds=120.0,
+            suspicion_score=70.0,
+        )
+        spans = [
+            _span(0.0, 30.0, "여러분 안녕하세요 오늘은"),
+            _span(60.0, 180.0, "다른 내용"),
+        ]
+
+        result_comparison, _ = apply_layers(
+            comparison, spans, "prof-test", db, policy
+        )
+        d_attrs = [
+            la for la in result_comparison.layer_attribution if la.layer == "D"
+        ]
+        assert len(d_attrs) >= 1
+        assert any(la.action == "subtracted" for la in d_attrs)
+
+    def test_layer_d_skips_pair_whitelist(self, tmp_path: Path) -> None:
+        """Spec 024: Layer D detects FALSE_POSITIVE review_status pairs.
+
+        Pairs already marked FALSE_POSITIVE in comparison_results
+        produce a Layer D 'applied' attribution with the pair-whitelist
+        reason — they should not contribute to the active surface.
+        """
+        from tube_scout.services.layer_defense import filter_pair_whitelisted
+        from tube_scout.models.reuse_v2 import CandidatePair
+
+        db = _make_db(tmp_path)
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO comparison_results "
+            "(source_video_id, target_video_id, professor, course, week, "
+            " session, year_from, year_to, review_status, created_at) "
+            "VALUES ('v1','v2','x','y',1,1,2024,2024,'FALSE_POSITIVE','2026-01-01')"
+        )
+        conn.commit()
+        conn.close()
+
+        candidates = [
+            CandidatePair(
+                source_video_id="v1",
+                target_video_id="v2",
+                cosine=0.95,
+                professor_id="prof-test",
+            ),
+            CandidatePair(
+                source_video_id="v3",
+                target_video_id="v4",
+                cosine=0.90,
+                professor_id="prof-test",
+            ),
+        ]
+        filtered = filter_pair_whitelisted(candidates, db)
+        # FALSE_POSITIVE pair filtered out, the other survives
+        ids = {(c.source_video_id, c.target_video_id) for c in filtered}
+        assert ("v1", "v2") not in ids
+        assert ("v3", "v4") in ids

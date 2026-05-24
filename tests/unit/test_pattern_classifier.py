@@ -270,3 +270,85 @@ def test_classify_tail_update_when_i8_drops() -> None:
     assert result == ReusePatternLabel.TAIL_UPDATE, (
         f"Expected TAIL_UPDATE when content concentrated in first half only, got {result}"
     )
+
+
+# ─── T016 RED — spec 024 Stream X 4-pattern classification ──────────────────
+
+
+class TestSpec024PatternClassification:
+    """Spec 024 4-pattern formula per enrichment_columns.md lines 67-81 (T016 RED).
+
+    Tests ``classify_reuse_pattern_v2`` (new spec 024 entry) with the
+    week_eq + whole_ratio formula. ``None`` is returned when either video
+    lacks ``week_number`` metadata.
+    """
+
+    def test_whole_same_week(self) -> None:
+        """whole_ratio >= 0.75 + week_eq=True → 'whole-same-week'."""
+        from tube_scout.services.pattern_classifier import (
+            classify_reuse_pattern_v2,
+        )
+        from tube_scout.models.reuse_v2 import PolicyConfig
+
+        policy = PolicyConfig()
+        # i6 = 1800, min_duration = 2000 → whole_ratio = 0.9 >= 0.75
+        result = classify_reuse_pattern_v2(
+            i6_longest_contiguous_seconds=1800.0,
+            i7_distribution_dispersion=0.5,
+            duration_a_seconds=2000.0,
+            duration_b_seconds=2400.0,
+            week_a=3,
+            week_b=3,
+            policy=policy,
+        )
+        assert result == "whole-same-week"
+
+    def test_scattered_different_week(self) -> None:
+        """whole_ratio < 0.60 + week_eq=False → 'scattered-different-week'."""
+        from tube_scout.services.pattern_classifier import (
+            classify_reuse_pattern_v2,
+        )
+        from tube_scout.models.reuse_v2 import PolicyConfig
+
+        policy = PolicyConfig()
+        # i6 = 100, min_duration = 2000 → whole_ratio = 0.05 < 0.60
+        result = classify_reuse_pattern_v2(
+            i6_longest_contiguous_seconds=100.0,
+            i7_distribution_dispersion=0.3,
+            duration_a_seconds=2000.0,
+            duration_b_seconds=2400.0,
+            week_a=2,
+            week_b=5,
+            policy=policy,
+        )
+        assert result == "scattered-different-week"
+
+    def test_week_number_missing_returns_null(self) -> None:
+        """Missing week metadata in either video → None (unclassified)."""
+        from tube_scout.services.pattern_classifier import (
+            classify_reuse_pattern_v2,
+        )
+        from tube_scout.models.reuse_v2 import PolicyConfig
+
+        policy = PolicyConfig()
+        result = classify_reuse_pattern_v2(
+            i6_longest_contiguous_seconds=1800.0,
+            i7_distribution_dispersion=0.5,
+            duration_a_seconds=2000.0,
+            duration_b_seconds=2400.0,
+            week_a=None,
+            week_b=3,
+            policy=policy,
+        )
+        assert result is None
+
+        result2 = classify_reuse_pattern_v2(
+            i6_longest_contiguous_seconds=1800.0,
+            i7_distribution_dispersion=0.5,
+            duration_a_seconds=2000.0,
+            duration_b_seconds=2400.0,
+            week_a=3,
+            week_b=None,
+            policy=policy,
+        )
+        assert result2 is None
