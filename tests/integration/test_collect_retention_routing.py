@@ -101,7 +101,7 @@ class TestCollectRetentionChannelFlag:
                 [
                     "collect",
                     "retention",
-                    "--channel",
+                    "--department",
                     "nursing",
                     "--project",
                     str(project_env["project"]),
@@ -124,7 +124,7 @@ class TestCollectRetentionChannelFlag:
                     [
                         "collect",
                         "retention",
-                        "--channel",
+                        "--department",
                         "nursing",
                         "--project",
                         str(project_env["project"]),
@@ -156,7 +156,7 @@ class TestCollectRetentionChannelFlag:
                     [
                         "collect",
                         "retention",
-                        "--channel",
+                        "--department",
                         "nursing",
                         "--project",
                         str(project_env["project"]),
@@ -187,7 +187,7 @@ class TestCollectRetentionLatestProject:
                     [
                         "collect",
                         "retention",
-                        "--channel",
+                        "--department",
                         "nursing",
                         "--project",
                         "latest",
@@ -208,7 +208,7 @@ class TestCollectRetentionLatestProject:
             [
                 "collect",
                 "retention",
-                "--channel",
+                "--department",
                 "../evil",
                 "--project",
                 str(project_env["project"]),

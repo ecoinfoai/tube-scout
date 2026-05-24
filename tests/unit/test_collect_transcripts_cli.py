@@ -32,7 +32,7 @@ def test_source_default_is_api(tmp_path) -> None:
     ):
         runner.invoke(
             app,
-            ["collect", "transcripts", "--channel", "test-alias", "--source", "api"],
+            ["collect", "transcripts", "--department", "test-alias", "--source", "api"],
             env=env,
         )
 
@@ -57,7 +57,7 @@ def test_flag_overrides_env(tmp_path) -> None:
     ):
         runner.invoke(
             app,
-            ["collect", "transcripts", "--source", "api", "--channel", "test-alias"],
+            ["collect", "transcripts", "--source", "api", "--department", "test-alias"],
             env=env,
         )
 
@@ -68,7 +68,7 @@ def test_channel_and_all_channels_mutual_exclusion() -> None:
     """Scenario 4: --channel + --all-channels → exit 2 + actionable stderr."""
     result = runner.invoke(
         app,
-        ["collect", "transcripts", "--channel", "test", "--all-channels"],
+        ["collect", "transcripts", "--department", "test", "--all-channels"],
     )
     assert result.exit_code == 2
 
@@ -81,7 +81,7 @@ def test_unknown_channel_alias_exit_5() -> None:
     ):
         result = runner.invoke(
             app,
-            ["collect", "transcripts", "--channel", "unregistered-alias"],
+            ["collect", "transcripts", "--department", "unregistered-alias"],
         )
 
     assert result.exit_code == 5

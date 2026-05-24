@@ -139,7 +139,7 @@ class TestCollectTakeoutErrorCases:
         result = _run(
             ["collect", "takeout",
              "--takeout-dir", str(archive),
-             "--channel", "nonexistent_alias"],
+             "--department", "nonexistent_alias"],
             env=registered_alias_env,
         )
         assert result.returncode == 1
@@ -152,7 +152,7 @@ class TestCollectTakeoutErrorCases:
         result = _run(
             ["collect", "takeout",
              "--takeout-dir", str(missing_path),
-             "--channel", "testch"],
+             "--department", "testch"],
             env=registered_alias_env,
         )
         assert result.returncode == 1
@@ -172,7 +172,7 @@ class TestCollectTakeoutErrorCases:
         result = _run(
             ["collect", "takeout",
              "--takeout-dir", str(tmp_path),
-             "--channel", "testch"],
+             "--department", "testch"],
             env=registered_alias_env,
         )
         assert result.returncode == 1
@@ -192,7 +192,7 @@ class TestCollectTakeoutErrorCases:
         result = _run(
             ["collect", "takeout",
              "--takeout-dir", str(tmp_path),
-             "--channel", "testch"],
+             "--department", "testch"],
             env=registered_alias_env,
         )
         assert result.returncode == 1
@@ -216,7 +216,7 @@ class TestCollectTakeoutErrorCases:
         result = _run(
             ["collect", "takeout",
              "--takeout-dir", str(tmp_path),
-             "--channel", "testch"],
+             "--department", "testch"],
             env=registered_alias_env,
         )
         assert result.returncode == 1
@@ -239,7 +239,7 @@ class TestCollectTakeoutErrorCases:
         result = _run(
             ["collect", "takeout",
              "--takeout-dir", str(tmp_path),
-             "--channel", "testch"],
+             "--department", "testch"],
             env=registered_alias_env,
         )
         assert result.returncode == 1

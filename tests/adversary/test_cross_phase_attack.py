@@ -378,7 +378,7 @@ class TestAnalyzeReportRace:
             app,
             [
                 "report", "content-reuse",
-                "--channel", "adv",
+                "--department", "adv",
                 "--professor", "Adv Prof",
                 "--db-path", str(db),
                 "--output", str(tmp_path / "out"),
@@ -420,7 +420,7 @@ class TestAnalyzeReportRace:
                 app,
                 [
                     "report", "content-reuse",
-                    "--channel", "adv",
+                    "--department", "adv",
                     "--professor", "Adv Prof",
                     "--db-path", str(db),
                     "--output", str(tmp_path / "out"),

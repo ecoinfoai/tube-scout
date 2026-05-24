@@ -105,7 +105,7 @@ def test_process_audio_wav_deleted_after_processing(tmp_path: Path) -> None:
          patch("tube_scout.storage.content_db.insert_audio_fingerprint"):
         result = runner.invoke(app, [
             "collect", "process-audio",
-            "--channel", channel,
+            "--department", channel,
             "--video-ids", video_id,
             "--preset", "poc-laptop",
             "--data-dir", str(data_dir),
@@ -152,7 +152,7 @@ def test_process_audio_keep_audio_flag(tmp_path: Path) -> None:
          patch("tube_scout.storage.content_db.insert_audio_fingerprint"):
         result = runner.invoke(app, [
             "collect", "process-audio",
-            "--channel", channel,
+            "--department", channel,
             "--video-ids", video_id,
             "--preset", "poc-laptop",
             "--keep-audio",
@@ -197,7 +197,7 @@ def test_process_audio_skip_asr(tmp_path: Path) -> None:
          patch("tube_scout.storage.content_db.insert_audio_fingerprint"):
         result = runner.invoke(app, [
             "collect", "process-audio",
-            "--channel", channel,
+            "--department", channel,
             "--video-ids", video_id,
             "--preset", "poc-laptop",
             "--skip-asr",
@@ -247,7 +247,7 @@ def test_process_audio_transcript_json_written(tmp_path: Path) -> None:
          patch("tube_scout.storage.content_db.insert_audio_fingerprint"):
         runner.invoke(app, [
             "collect", "process-audio",
-            "--channel", channel,
+            "--department", channel,
             "--video-ids", video_id,
             "--preset", "poc-laptop",
             "--data-dir", str(data_dir),

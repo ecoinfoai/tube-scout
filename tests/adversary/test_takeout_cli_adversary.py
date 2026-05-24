@@ -158,7 +158,7 @@ class TestPathLunatic:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(missing),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -175,7 +175,7 @@ class TestPathLunatic:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(empty),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -194,7 +194,7 @@ class TestPathLunatic:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(f),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -215,7 +215,7 @@ class TestPathLunatic:
             [
                 "collect", "takeout",
                 "--takeout-dir", "../../etc/this_should_not_exist",
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -236,7 +236,7 @@ class TestAliasInjection:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "totally_unregistered_alias",
+                "--department", "totally_unregistered_alias",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -252,7 +252,7 @@ class TestAliasInjection:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "",
+                "--department", "",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -270,7 +270,7 @@ class TestAliasInjection:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "../escape",
+                "--department", "../escape",
                 "--data-dir", str(data_root),
             ],
         )
@@ -292,7 +292,7 @@ class TestAliasInjection:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "аdv",  # Cyrillic а + dv
+                "--department", "аdv",  # Cyrillic а + dv
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -328,7 +328,7 @@ class TestCsvDemolition:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -360,7 +360,7 @@ class TestCsvDemolition:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -393,7 +393,7 @@ class TestCsvDemolition:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -421,7 +421,7 @@ class TestCsvDemolition:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -443,7 +443,7 @@ class TestDryRunBypass:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--dry-run",
                 "--data-dir", str(data_dir),
             ],
@@ -465,7 +465,7 @@ class TestDryRunBypass:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--dry-run",
                 "--data-dir", str(data_dir),
             ],
@@ -489,7 +489,7 @@ class TestDryRunBypass:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--dry-run",
                 "--data-dir", str(data_dir),
             ],
@@ -530,7 +530,7 @@ class TestEvidenceScoreGaslighting:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -561,7 +561,7 @@ class TestEvidenceScoreGaslighting:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -597,7 +597,7 @@ class TestEvidenceScoreGaslighting:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -626,7 +626,7 @@ class TestIdempotency:
                 [
                     "collect", "takeout",
                     "--takeout-dir", str(root),
-                    "--channel", "adv",
+                    "--department", "adv",
                     "--data-dir", str(data_dir),
                 ],
             )
@@ -656,7 +656,7 @@ class TestDbPathAttack:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
                 "--db-path", str(deep),
             ],
@@ -679,7 +679,7 @@ class TestDbPathAttack:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
                 "--db-path", str(bad_dir),
             ],
@@ -707,7 +707,7 @@ class TestIgnoredPolicy:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -735,7 +735,7 @@ class TestIgnoredPolicy:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--dry-run",
                 "--data-dir", str(tmp_path / "data"),
             ],
@@ -825,7 +825,7 @@ class TestPrivacyAndTimestamp:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -856,7 +856,7 @@ class TestPrivacyAndTimestamp:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -890,7 +890,7 @@ class TestPrivacyAndTimestamp:
             [
                 "collect", "takeout",
                 "--takeout-dir", str(root),
-                "--channel", "adv",
+                "--department", "adv",
                 "--data-dir", str(tmp_path / "data"),
             ],
         )
@@ -912,7 +912,7 @@ class TestPrivacyAndTimestamp:
 class TestRequiredOptions:
     def test_missing_takeout_dir_flag(self, runner: CliRunner, fake_registry) -> None:
         """Missing --takeout-dir must be Typer usage error (exit 2)."""
-        result = runner.invoke(app, ["collect", "takeout", "--channel", "adv"])
+        result = runner.invoke(app, ["collect", "takeout", "--department", "adv"])
         assert result.exit_code != 0
         # Typer usage errors for missing required options exit 2
         assert result.exit_code == 2

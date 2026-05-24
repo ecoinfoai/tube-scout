@@ -100,7 +100,7 @@ class TestBrowserRedirectTimeout:
 
         exc = BrowserRedirectTimeout(alias="nursing")
         assert "auth" in exc.next_command
-        assert "nursing" in exc.next_command or "--channel" in exc.next_command
+        assert "nursing" in exc.next_command or "--department" in exc.next_command
 
     def test_browser_redirect_timeout_closes_socket(
         self, monkeypatch: pytest.MonkeyPatch

@@ -96,7 +96,7 @@ def test_collect_all_signature_preserved() -> None:
 
     channel = _option_info(collect_all_command, "channel")
     assert channel.default is None
-    assert "--channel" in (channel.param_decls or ())
+    assert "--department" in (channel.param_decls or ())
 
 
 def test_collect_videos_keeps_force_refresh_and_channel() -> None:

@@ -82,7 +82,7 @@ def test_normal_ingest_exit_0(tmp_path: Path) -> None:
         result = runner.invoke(app, [
             "collect", "ingest",
             "--takeout-dir", str(archive),
-            "--channel", "nursing",
+            "--department", "nursing",
             "--data-dir", str(work_root),
             "--db-path", str(db_path),
         ])
@@ -109,7 +109,7 @@ def test_delete_source_yes_unlinks(tmp_path: Path) -> None:
         result = runner.invoke(app, [
             "collect", "ingest",
             "--takeout-dir", str(archive),
-            "--channel", "nursing",
+            "--department", "nursing",
             "--delete-source",
             "--data-dir", str(work_root),
             "--db-path", str(db_path),
@@ -137,7 +137,7 @@ def test_delete_source_no_preserves(tmp_path: Path) -> None:
         result = runner.invoke(app, [
             "collect", "ingest",
             "--takeout-dir", str(archive),
-            "--channel", "nursing",
+            "--department", "nursing",
             "--delete-source",
             "--data-dir", str(work_root),
             "--db-path", str(db_path),
@@ -160,7 +160,7 @@ def test_alias_unregistered_exit_1(tmp_path: Path) -> None:
         result = runner.invoke(app, [
             "collect", "ingest",
             "--takeout-dir", str(archive),
-            "--channel", "unknown_dept",
+            "--department", "unknown_dept",
         ])
 
     assert result.exit_code == 1, (
@@ -183,7 +183,7 @@ def test_alias_mismatch_blocks_exit_1(tmp_path: Path) -> None:
         result = runner.invoke(app, [
             "collect", "ingest",
             "--takeout-dir", str(archive),
-            "--channel", "nursing",
+            "--department", "nursing",
         ])
 
     assert result.exit_code == 1, (
@@ -199,7 +199,7 @@ def test_takeout_dir_missing_exit_1(tmp_path: Path) -> None:
     result = runner.invoke(app, [
         "collect", "ingest",
         "--takeout-dir", str(nonexistent),
-        "--channel", "nursing",
+        "--department", "nursing",
     ])
 
     assert result.exit_code == 1, (
@@ -221,7 +221,7 @@ def test_dry_run_no_db_write(tmp_path: Path) -> None:
         result = runner.invoke(app, [
             "collect", "ingest",
             "--takeout-dir", str(archive),
-            "--channel", "nursing",
+            "--department", "nursing",
             "--dry-run",
             "--data-dir", str(work_root),
             "--db-path", str(db_path),
@@ -260,7 +260,7 @@ def test_partial_failure_with_delete_source(tmp_path: Path) -> None:
         result = runner.invoke(app, [
             "collect", "ingest",
             "--takeout-dir", str(archive),
-            "--channel", "nursing",
+            "--department", "nursing",
             "--delete-source",
             "--data-dir", str(work_root),
             "--db-path", str(db_path),
@@ -293,7 +293,7 @@ def test_idempotent_second_run(tmp_path: Path) -> None:
         runner.invoke(app, [
             "collect", "ingest",
             "--takeout-dir", str(archive),
-            "--channel", "nursing",
+            "--department", "nursing",
             "--data-dir", str(work_root),
             "--db-path", str(db_path),
         ])
@@ -301,7 +301,7 @@ def test_idempotent_second_run(tmp_path: Path) -> None:
         result = runner.invoke(app, [
             "collect", "ingest",
             "--takeout-dir", str(archive),
-            "--channel", "nursing",
+            "--department", "nursing",
             "--data-dir", str(work_root),
             "--db-path", str(db_path),
         ])

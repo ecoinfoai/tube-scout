@@ -169,7 +169,7 @@ def test_cli_review_mark_concurrent_exits_3(tmp_path: Path) -> None:
             [
                 "review",
                 "--project", str(tmp_path),
-                "--channel", "ch-test",
+                "--department", "ch-test",
                 "--mark", f"{comp_id} FALSE_POSITIVE",
             ],
             catch_exceptions=True,

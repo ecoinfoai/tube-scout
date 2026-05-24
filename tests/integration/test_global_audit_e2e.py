@@ -466,7 +466,7 @@ class TestE2E2DepartmentReport:
             [
                 "report",
                 "department",
-                "--channel",
+                "--department",
                 CHANNEL_ID,
                 "--format",
                 "xlsx",

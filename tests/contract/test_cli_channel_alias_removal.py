@@ -66,15 +66,27 @@ class TestCollectRejectsChannelFlag:
     def test_collect_channel_flag_raises_typer_error(
         self, runner: CliRunner
     ) -> None:
-        from tube_scout.cli.collect import collect_app
+        from tube_scout.cli.main import app
 
         # ``collect ingest`` is the canonical Takeout entry point and
         # carries the alias on its argv surface (spec 021 closure
         # parity). Pass only `--channel` so we exercise the rejection
         # path even with no other args; typer parsing must short-circuit
         # before the function body runs.
+        # ``--takeout-dir`` is required, so typer's "Missing option"
+        # check would otherwise short-circuit before ``resolve_alias``
+        # runs. Supply a placeholder path so parsing reaches the
+        # callback body and the channel-removal rejection fires.
         result = runner.invoke(
-            collect_app, ["ingest", "--channel", "nursing"]
+            app,
+            [
+                "collect",
+                "ingest",
+                "--channel",
+                "nursing",
+                "--takeout-dir",
+                "/tmp/nonexistent-takeout",
+            ],
         )
         assert result.exit_code != 0, (
             "collect ingest --channel must fail in 0.7.0 (spec 024 "

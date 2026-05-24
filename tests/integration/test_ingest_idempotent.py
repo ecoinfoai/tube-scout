@@ -49,7 +49,7 @@ class TestIngestIdempotent:
         common_args = [
             "collect", "ingest",
             "--takeout-dir", str(_ARCHIVE_ROOT),
-            "--channel", "nursing",
+            "--department", "nursing",
             "--data-dir", str(work_root),
             "--db-path", str(db_path),
         ]

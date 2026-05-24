@@ -128,7 +128,7 @@ def test_analyze_cli_persists_match_spans_with_data_dir(
         [
             "analyze",
             "content-reuse",
-            "--channel", _CHANNEL_ALIAS,
+            "--department", _CHANNEL_ALIAS,
             "--professor", _PROFESSOR,
             "--mode", "M-nC2",
             "--layer-a-seconds", "30.0",
@@ -184,7 +184,7 @@ def test_analyze_cli_without_data_dir_skips_match_spans(
         [
             "analyze",
             "content-reuse",
-            "--channel", _CHANNEL_ALIAS,
+            "--department", _CHANNEL_ALIAS,
             "--professor", _PROFESSOR,
             "--mode", "M-nC2",
             "--layer-a-seconds", "30.0",

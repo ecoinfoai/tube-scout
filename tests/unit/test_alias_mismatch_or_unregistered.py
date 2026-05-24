@@ -36,7 +36,7 @@ def test_alias_absent_both_registries_exits_1(tmp_path: Path) -> None:
         result = runner.invoke(app, [
             "collect", "ingest",
             "--takeout-dir", str(archive),
-            "--channel", "ghost_alias",
+            "--department", "ghost_alias",
         ])
 
     assert result.exit_code == 1, (
@@ -68,7 +68,7 @@ def test_alias_in_channels_only_proceeds(tmp_path: Path) -> None:
         result = runner.invoke(app, [
             "collect", "ingest",
             "--takeout-dir", str(archive),
-            "--channel", "nursing",
+            "--department", "nursing",
         ])
 
     # CLI B-9 check passes (one-sided registration is not CLI-level blocked)

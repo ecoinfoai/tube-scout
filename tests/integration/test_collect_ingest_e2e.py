@@ -71,7 +71,7 @@ class TestCollectIngestE2E:
             result = runner.invoke(app, [
                 "collect", "ingest",
                 "--takeout-dir", str(_ARCHIVE_ROOT),
-                "--channel", "nursing",
+                "--department", "nursing",
                 "--data-dir", str(work_root),
                 "--db-path", str(db_path),
                 # No --preset override here: resolve_preset() auto-detects

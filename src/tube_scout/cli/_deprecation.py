@@ -29,38 +29,38 @@ def resolve_alias(
     old_flag: str = "--channel",
     removal_version: str = "0.7.0",
 ) -> str:
-    """Resolve the department alias from --department / --channel pair.
+    """Resolve the department alias from the ``--department`` option.
+
+    Spec 024 Phase 7 (0.7.0 cutover) removed the ``--channel`` alias.
+    Any caller that still passes ``channel != None`` receives a hard
+    typer error with a one-line "Use ``--department`` instead" hint;
+    the resolver no longer falls through to the legacy value.
 
     Args:
-        department: Value from the canonical --department option.
-        channel: Value from the deprecated --channel alias.
+        department: Value from the canonical ``--department`` option.
+        channel: Value from the now-removed ``--channel`` alias. Must
+            be ``None`` — any other value triggers the rejection path.
         new_flag: Canonical flag name (for messages).
-        old_flag: Deprecated flag name (for messages).
-        removal_version: Release in which old_flag is removed.
+        old_flag: Removed flag name (for messages).
+        removal_version: Release in which ``old_flag`` was removed.
 
     Returns:
         The resolved alias string.
 
     Raises:
-        typer.BadParameter: If neither option was provided.
-        typer.Exit: With code=2, if both options were provided.
+        typer.BadParameter: If ``channel`` is non-None (spec 024
+            cutover) or if neither option was provided.
     """
-    if department is not None and channel is not None:
-        message = (
-            f"Error: Conflicting options: {old_flag} is the deprecated "
-            f"alias for {new_flag}; pass only one."
+    if channel is not None:
+        raise typer.BadParameter(
+            f"Use `{new_flag}` instead — `{old_flag}` was removed in "
+            f"{removal_version} (spec 024 cutover; see "
+            "docs/migration-channel-to-department.md)."
         )
-        sys.stderr.write(message + "\n")
-        raise typer.Exit(code=2)
     if department is not None:
         return department
-    if channel is not None:
-        _emit_warning(
-            old_flag=old_flag, new_flag=new_flag, removal=removal_version
-        )
-        return channel
     raise typer.BadParameter(
-        f"Either {new_flag} or (deprecated) {old_flag} is required."
+        f"{new_flag} <alias> is required."
     )
 
 

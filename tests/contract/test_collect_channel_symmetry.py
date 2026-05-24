@@ -1,10 +1,10 @@
-"""Contract tests for FR-006/FR-007 — symmetric --channel API across collect commands.
+"""Contract tests for symmetric ``--department`` API across collect commands.
 
-Every `tube-scout collect <subcommand>` MUST accept `--channel <alias>`.
-Help text MUST mention it. Invalid alias MUST raise UserFacingError with
-non-empty next_command.
-
-Spec 009 Phase 5 (US3) — T029.
+Spec 009 (T029) originally asserted ``--channel`` symmetry. Spec 021
+introduced ``--department`` as the canonical name with ``--channel`` as
+a deprecation alias. Spec 024 Phase 7 removed the alias entirely; this
+file was rewritten then so the symmetric-help assertion targets
+``--department`` and the invalid-alias path uses the canonical flag.
 """
 
 from __future__ import annotations
@@ -48,14 +48,14 @@ SUBCOMMANDS = (
 
 
 @pytest.mark.parametrize("subcmd", SUBCOMMANDS)
-def test_subcommand_help_mentions_channel_option(
+def test_subcommand_help_mentions_department_option(
     runner: CliRunner, subcmd: str
 ) -> None:
-    """Every collect subcommand's --help text MUST mention --channel."""
+    """Every collect subcommand's --help text MUST mention --department."""
     result = runner.invoke(app, ["collect", subcmd, "--help"])
     assert result.exit_code == 0, f"--help failed for collect {subcmd}: {result.output}"
-    assert "--channel" in _strip_ansi(result.output), (
-        f"collect {subcmd} --help does not mention --channel option"
+    assert "--department" in _strip_ansi(result.output), (
+        f"collect {subcmd} --help does not mention --department option"
     )
 
 
@@ -70,7 +70,7 @@ def test_subcommand_rejects_invalid_alias_format(
     args = [
         "collect",
         subcmd,
-        "--channel",
+        "--department",
         "../evil",
         "--project-dir",
         str(tmp_path / "projects"),

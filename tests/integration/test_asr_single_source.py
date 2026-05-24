@@ -31,7 +31,7 @@ class TestYoutubeSourceDeprecated:
         runner = CliRunner()
         result = runner.invoke(
             app,
-            ["collect", "transcripts", "--channel", "test-channel", "--source", "youtube"],
+            ["collect", "transcripts", "--department", "test-channel", "--source", "youtube"],
         )
         assert result.exit_code == 2, (
             f"Expected exit code 2 for --source youtube, got {result.exit_code}. "
@@ -49,7 +49,7 @@ class TestYoutubeSourceDeprecated:
         runner = CliRunner()
         result = runner.invoke(
             app,
-            ["collect", "transcripts", "--channel", "test-channel", "--source", "youtube"],
+            ["collect", "transcripts", "--department", "test-channel", "--source", "youtube"],
         )
         assert "2026-05-12" in result.output, (
             f"Expected '2026-05-12' in deprecation message. "
@@ -74,7 +74,7 @@ class TestYoutubeSourceDeprecated:
         ):
             result = runner.invoke(
                 app,
-                ["collect", "transcripts", "--channel", "test-channel", "--source", "youtube"],
+                ["collect", "transcripts", "--department", "test-channel", "--source", "youtube"],
             )
 
         assert asr_called == [], (
@@ -121,7 +121,7 @@ class TestDefaultSourceIsAsr:
         ):
             runner.invoke(
                 app,
-                ["collect", "transcripts", "--channel", "test-channel"],
+                ["collect", "transcripts", "--department", "test-channel"],
             )
 
         assert api_called == [], (
@@ -154,7 +154,7 @@ class TestDefaultSourceIsAsr:
         ):
             runner.invoke(
                 app,
-                ["collect", "transcripts", "--channel", "test-channel", "--source", "asr"],
+                ["collect", "transcripts", "--department", "test-channel", "--source", "asr"],
             )
 
         assert len(asr_called) > 0, (
@@ -253,7 +253,7 @@ class TestCollectTranscriptsContract:
         runner = CliRunner()
         result = runner.invoke(
             app,
-            ["collect", "transcripts", "--channel", "any-alias", "--source", "youtube"],
+            ["collect", "transcripts", "--department", "any-alias", "--source", "youtube"],
         )
         assert result.exit_code == 2, (
             f"--source youtube must exit 2, got {result.exit_code}"
