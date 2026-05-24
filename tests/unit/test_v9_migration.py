@@ -24,7 +24,6 @@ by Constitution §4.1 (TDD mandate).
 
 from __future__ import annotations
 
-import shutil
 import sqlite3
 from pathlib import Path
 from unittest.mock import patch
@@ -32,7 +31,6 @@ from unittest.mock import patch
 import pytest
 
 from tube_scout.storage.migrate import migrate_to_v9
-
 
 # ---------------------------------------------------------------------------
 # Helpers — seed a post-spec-023b ("v8 era") DB the v9 migration expects.

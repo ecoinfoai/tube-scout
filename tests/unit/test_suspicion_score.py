@@ -9,8 +9,6 @@ Implements the contract in contracts/enrichment_columns.md lines 84-132.
 
 from __future__ import annotations
 
-import pytest
-
 from tube_scout.models.reuse_v2 import LayerAttribution, PolicyConfig
 
 

@@ -285,10 +285,10 @@ class TestSpec024PatternClassification:
 
     def test_whole_same_week(self) -> None:
         """whole_ratio >= 0.75 + week_eq=True → 'whole-same-week'."""
+        from tube_scout.models.reuse_v2 import PolicyConfig
         from tube_scout.services.pattern_classifier import (
             classify_reuse_pattern_v2,
         )
-        from tube_scout.models.reuse_v2 import PolicyConfig
 
         policy = PolicyConfig()
         # i6 = 1800, min_duration = 2000 → whole_ratio = 0.9 >= 0.75
@@ -305,10 +305,10 @@ class TestSpec024PatternClassification:
 
     def test_scattered_different_week(self) -> None:
         """whole_ratio < 0.60 + week_eq=False → 'scattered-different-week'."""
+        from tube_scout.models.reuse_v2 import PolicyConfig
         from tube_scout.services.pattern_classifier import (
             classify_reuse_pattern_v2,
         )
-        from tube_scout.models.reuse_v2 import PolicyConfig
 
         policy = PolicyConfig()
         # i6 = 100, min_duration = 2000 → whole_ratio = 0.05 < 0.60
@@ -325,10 +325,10 @@ class TestSpec024PatternClassification:
 
     def test_week_number_missing_returns_null(self) -> None:
         """Missing week metadata in either video → None (unclassified)."""
+        from tube_scout.models.reuse_v2 import PolicyConfig
         from tube_scout.services.pattern_classifier import (
             classify_reuse_pattern_v2,
         )
-        from tube_scout.models.reuse_v2 import PolicyConfig
 
         policy = PolicyConfig()
         result = classify_reuse_pattern_v2(

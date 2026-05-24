@@ -449,8 +449,8 @@ class TestSpec024LayerBoundaries:
         produce a Layer D 'applied' attribution with the pair-whitelist
         reason — they should not contribute to the active surface.
         """
-        from tube_scout.services.layer_defense import filter_pair_whitelisted
         from tube_scout.models.reuse_v2 import CandidatePair
+        from tube_scout.services.layer_defense import filter_pair_whitelisted
 
         db = _make_db(tmp_path)
         conn = sqlite3.connect(str(db))

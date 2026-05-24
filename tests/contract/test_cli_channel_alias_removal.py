@@ -20,7 +20,6 @@ import re
 import pytest
 from typer.testing import CliRunner
 
-
 _USE_DEPARTMENT_PATTERN: re.Pattern[str] = re.compile(
     r"Use `?--department`? instead", re.IGNORECASE
 )

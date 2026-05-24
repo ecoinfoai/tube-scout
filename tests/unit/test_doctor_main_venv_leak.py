@@ -18,7 +18,7 @@ the failure detail must contain the byte-stable recovery command
 from __future__ import annotations
 
 import subprocess
-from typing import Callable
+from collections.abc import Callable
 
 import pytest
 

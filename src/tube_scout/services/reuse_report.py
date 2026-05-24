@@ -460,7 +460,8 @@ def _summarize_enrichment(db_path: Path, run_id: str) -> dict[str, Any]:
         score = row["suspicion_score"]
         if score is not None:
             for idx, (low, high) in enumerate(_SCORE_BINS):
-                if low <= score < high or (idx == len(_SCORE_BINS) - 1 and score == high):
+                is_last_bin = idx == len(_SCORE_BINS) - 1
+                if low <= score < high or (is_last_bin and score == high):
                     histogram[idx] += 1
                     break
         attribution_json = row["layer_attribution"]

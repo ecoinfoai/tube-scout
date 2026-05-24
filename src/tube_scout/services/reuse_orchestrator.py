@@ -44,9 +44,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, TYPE_CHECKING, Any
 
 from tube_scout.models.reuse import AnalysisInput
+
+if TYPE_CHECKING:
+    from tube_scout.models.reuse_v2 import MatchSpan
 from tube_scout.services.audit_writer import AuditWriter
 from tube_scout.services.reuse_lock import ConcurrentRunError, acquire_department_lock
 from tube_scout.storage import reuse_db
@@ -1159,7 +1162,6 @@ def _apply_enrichment_layer(
             the transaction is rolled back.
     """
     # Lazy imports keep main `.venv` lean and prevent import cycles.
-    from tube_scout.models.reuse_v2 import MatchSpan
     from tube_scout.services.layer_defense import apply_layers
     from tube_scout.services.match_metrics import (
         compute_i6_longest_contiguous,
@@ -1387,7 +1389,7 @@ def _fetch_week_numbers(
     return by_id.get(video_a_id), by_id.get(video_b_id)
 
 
-def _row_to_match_span(row: sqlite3.Row) -> "MatchSpan":
+def _row_to_match_span(row: sqlite3.Row) -> MatchSpan:
     """Convert a SQLite Row from match_spans into a MatchSpan model."""
     from tube_scout.models.reuse_v2 import MatchSpan
 

@@ -51,7 +51,7 @@ def _is_lean_venv() -> bool:
 )
 def test_after_uv_sync_no_extras_passes() -> None:
     """The doctor probe must report PASS when the dev .venv is lean."""
-    from tube_scout.cli.doctor import _check_main_venv_leak, _PASS
+    from tube_scout.cli.doctor import _PASS, _check_main_venv_leak
 
     result = _check_main_venv_leak()
     assert result.status == _PASS, (
