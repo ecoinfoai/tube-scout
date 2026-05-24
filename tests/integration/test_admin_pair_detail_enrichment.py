@@ -86,11 +86,11 @@ def _seed_db_with_enrichment(
         "VALUES (?, ?, 'takeout', ?)",
         ("ch_nursing", DEPT, now),
     )
-    for vid, dur, week in (("vidA", 1800.0, 3), ("vidB", 1820.0, 3), ("vidC", 1500.0, 5), ("vidD", 1500.0, 5)):
+    for vid, dur in (("vidA", 1800.0), ("vidB", 1820.0), ("vidC", 1500.0), ("vidD", 1500.0)):
         cur.execute(
             "INSERT INTO video_metadata (video_id, channel_id, title, duration_seconds, "
-            "week_number, source, ingested_at) VALUES (?, ?, ?, ?, ?, 'takeout', ?)",
-            (vid, "ch_nursing", f"강의 {vid}", dur, week, now),
+            "source, ingested_at) VALUES (?, ?, ?, ?, 'takeout', ?)",
+            (vid, "ch_nursing", f"강의 {vid}", dur, now),
         )
 
     cur.execute(
@@ -115,13 +115,13 @@ def _seed_db_with_enrichment(
     cur.execute(
         "INSERT INTO comparison_results ("
         "run_id, video_a_id, video_b_id, source_video_id, target_video_id, "
-        "tier1_cosine_score, tier1_fp_hamming, tier2_subtitle_score, "
-        "tier2_fingerprint_score, tier2_evidence_score, confidence, "
+        "tier1_cosine_score, tier1_fp_hamming, "
+        "tier2_evidence_score, confidence, "
         "evaluated_at, created_at, i1_hash_match, matching_mode"
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'M-default')",
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'M-default')",
         (
             "run-spec024-ui-001", "vidA", "vidB", "vidA", "vidB",
-            0.95, 600, 0.92, 0.88, 0.90, "high",
+            0.95, 600, 0.90, "high",
             now, now,
         ),
     )
@@ -138,13 +138,13 @@ def _seed_db_with_enrichment(
     cur.execute(
         "INSERT INTO comparison_results ("
         "run_id, video_a_id, video_b_id, source_video_id, target_video_id, "
-        "tier1_cosine_score, tier1_fp_hamming, tier2_subtitle_score, "
-        "tier2_fingerprint_score, tier2_evidence_score, confidence, "
+        "tier1_cosine_score, tier1_fp_hamming, "
+        "tier2_evidence_score, confidence, "
         "evaluated_at, created_at, i1_hash_match, matching_mode"
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'M-default')",
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'M-default')",
         (
             "run-spec024-ui-001", "vidC", "vidD", "vidC", "vidD",
-            0.55, 1500, 0.40, 0.35, 0.38, "low",
+            0.55, 1500, 0.38, "low",
             now, now,
         ),
     )

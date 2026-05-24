@@ -116,7 +116,67 @@
 
 <section class="layer-attribution">
   <h3>FR-C-5 · Layer attribution</h3>
-  <p>{{ pair.layer_attribution_placeholder_msg }}</p>
+  {% if enrichment is none %}
+    <p>Layer A pre-filter 미통과 — 적격 페어 아님 (적격 페어 한정 enrichment 적재).</p>
+  {% else %}
+    {# Spec 024 T029 — enrichment surface per contracts/admin_pair_detail_columns.md #}
+    <table class="enrichment-metrics">
+      <tbody>
+        <tr><th>i6 (longest_contiguous_seconds)</th>
+            <td>{% if enrichment.i6_longest_contiguous_seconds is not none %}{{ "%.2f"|format(enrichment.i6_longest_contiguous_seconds) }}{% else %}—{% endif %}</td></tr>
+        <tr><th>i7 (distribution_dispersion)</th>
+            <td>{% if enrichment.i7_distribution_dispersion is not none %}{{ "%.3f"|format(enrichment.i7_distribution_dispersion) }}{% else %}—{% endif %}</td></tr>
+        <tr><th>i8 (position_diversity)</th>
+            <td>{% if enrichment.i8_position_diversity is not none %}{{ "%.3f"|format(enrichment.i8_position_diversity) }}{% else %}—{% endif %}</td></tr>
+        <tr><th>reuse_pattern</th>
+            <td>
+              {% if enrichment.reuse_pattern == "whole-same-week" %}전체-같은주
+              {% elif enrichment.reuse_pattern == "scattered-same-week" %}분산-같은주
+              {% elif enrichment.reuse_pattern == "whole-different-week" %}전체-다른주
+              {% elif enrichment.reuse_pattern == "scattered-different-week" %}분산-다른주
+              {% else %}— (주차 메타 부재){% endif %}
+              {% if enrichment.reuse_pattern %}<small>({{ enrichment.reuse_pattern }})</small>{% endif %}
+            </td></tr>
+        <tr><th>suspicion_score</th>
+            <td>{% if enrichment.suspicion_score is not none %}{{ "%.2f"|format(enrichment.suspicion_score) }} / 100{% else %}—{% endif %}</td></tr>
+        <tr><th>grade</th>
+            <td>
+              {% if enrichment.grade %}
+                <span class="grade-{{ enrichment.grade }}">{{ enrichment.grade }}</span>
+              {% else %}—{% endif %}
+            </td></tr>
+      </tbody>
+    </table>
+
+    <h4>Layer A/B/C/D 작동 이력</h4>
+    <table class="layer-attribution-table">
+      <thead><tr><th>Layer</th><th>action</th><th>reason</th></tr></thead>
+      <tbody>
+      {% for la in enrichment.layer_attribution %}
+        <tr class="layer-{{ la.layer | lower }}">
+          <td>Layer {{ la.layer }}</td>
+          <td>{{ la.action }}</td>
+          <td>{{ la.reason }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+
+    <h4>baseline 차감 전후</h4>
+    <table class="baseline-before-after">
+      <thead><tr><th></th><th>차감 전</th><th>차감 후</th></tr></thead>
+      <tbody>
+        <tr><th>i2 (subtitle)</th>
+            <td>{% if enrichment.pre_subtraction_i2 is not none %}{{ "%.3f"|format(enrichment.pre_subtraction_i2) }}{% else %}—{% endif %}</td>
+            <td>{% if pair.tier2_subtitle_score is not none %}{{ "%.3f"|format(pair.tier2_subtitle_score) }}{% else %}—{% endif %}</td></tr>
+        <tr><th>i6 (longest_contiguous)</th>
+            <td>{% if enrichment.pre_subtraction_i6 is not none %}{{ "%.2f"|format(enrichment.pre_subtraction_i6) }}{% else %}—{% endif %}</td>
+            <td>{% if enrichment.i6_longest_contiguous_seconds is not none %}{{ "%.2f"|format(enrichment.i6_longest_contiguous_seconds) }}{% else %}—{% endif %}</td></tr>
+        <tr><th>baseline_subtracted_length_seconds</th>
+            <td colspan="2">{% if enrichment.baseline_subtracted_length_seconds is not none %}{{ "%.2f"|format(enrichment.baseline_subtracted_length_seconds) }} s{% else %}—{% endif %}</td></tr>
+      </tbody>
+    </table>
+  {% endif %}
 </section>
 
 <section class="narrative">

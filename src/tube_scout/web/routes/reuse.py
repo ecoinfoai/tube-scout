@@ -219,11 +219,24 @@ async def get_pair_detail(request: Request) -> Response:
     if pair is None:
         return _render_pair_404(request)
 
+    # Spec 024 T029 — fetch enrichment surface (None when Layer A
+    # excluded the pair or enrichment has not yet been computed).
+    from tube_scout.services.reuse_orchestrator import get_pair_enrichment
+
+    try:
+        enrichment = get_pair_enrichment(pair_id, db_path)
+    except Exception:  # noqa: BLE001 - enrichment is read-only; never block render
+        LOGGER.exception(
+            "reuse: get_pair_enrichment failed for pair_id=%s", pair_id
+        )
+        enrichment = None
+
     return render_template(
         request,
         "reuse_pair_detail.html",
         {
             "pair": pair,
+            "enrichment": enrichment,
             "csrf_token": _csrf_token(request),
         },
         status_code=200,
