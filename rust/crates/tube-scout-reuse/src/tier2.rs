@@ -41,9 +41,18 @@ use serde::{Deserialize, Serialize};
 use tube_scout_core::types::{ConfidenceLabel, Pair};
 
 /// Caption segment as ingested by spec 013/017 (timeline + text).
+///
+/// Accepts both the legacy `start_sec`/`end_sec` field names (used by
+/// integration test fixtures + the spec 013 design sketch) and the
+/// spec 013/017 production ASR writer's `start`/`end` keys (see
+/// `services/asr.py::transcribe` line 671). Operator-side transcripts
+/// landed before spec 023 use `start`/`end`; the alias keeps the Rust
+/// loader compatible without forcing a re-encode of every transcript.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CaptionSegment {
+    #[serde(alias = "start")]
     pub start_sec: f64,
+    #[serde(alias = "end")]
     pub end_sec: f64,
     pub text: String,
 }

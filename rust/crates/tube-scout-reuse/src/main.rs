@@ -27,6 +27,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Parser;
 use rusqlite::Connection;
+use serde::Deserialize;
 
 use tube_scout_core::db::{
     insert_match_spans, open_writable, MatchSpanRow, DELETE_CHECKPOINT,
@@ -918,6 +919,19 @@ fn load_fingerprints(conn: &Connection) -> Result<HashMap<String, Vec<u8>>> {
     Ok(out)
 }
 
+/// Object-form transcript wrapper used by the production ASR writer.
+///
+/// The spec 013/017 `services/asr.py::transcribe` (line 671) writes the
+/// caption JSON as `{video_id, source, language, duration, segments:
+/// [{start, end, text, ...}]}`. The Rust loader treats this wrapper as
+/// a fallback parse path so the `Vec<CaptionSegment>` top-level form
+/// (used by integration fixtures + the spec 013 design sketch) keeps
+/// working unchanged.
+#[derive(Debug, Deserialize)]
+struct TranscriptDocument {
+    segments: Vec<CaptionSegment>,
+}
+
 /// Best-effort caption JSON loader, keyed by video_id.
 ///
 /// Looks for `<db_dir>/transcripts/<video_id>.json` first and then
@@ -956,7 +970,20 @@ fn load_captions_for_pool(
             // stderr warning. Without it an operator with a corrupt
             // transcript would see a silently smaller candidate set
             // and have no breadcrumb to investigate.
-            match serde_json::from_str::<Vec<CaptionSegment>>(&raw) {
+            // Spec 023 closure carry-over: caption JSON ships in two
+            // shapes — the legacy ``Vec<CaptionSegment>`` top-level array
+            // (integration fixtures + spec 013 design sketch) AND the
+            // production ASR writer's object form ``{video_id, segments:
+            // [...]}`` (``services/asr.py::transcribe`` line 671). Try
+            // the array form first (cheaper), then fall back to the
+            // object form so operators with v013/v017-era transcripts
+            // don't see silent caption misses.
+            let parsed_result = serde_json::from_str::<Vec<CaptionSegment>>(&raw)
+                .or_else(|_| {
+                    serde_json::from_str::<TranscriptDocument>(&raw)
+                        .map(|doc| doc.segments)
+                });
+            match parsed_result {
                 Ok(parsed) => {
                     out.insert(vid.clone(), parsed);
                     break;
