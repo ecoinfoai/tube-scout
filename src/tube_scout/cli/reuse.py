@@ -45,6 +45,7 @@ from tube_scout.storage.migrate import (
     migrate_to_v6,
     migrate_to_v7,
     migrate_to_v8,
+    migrate_to_v9,
 )
 
 __all__ = ["analyze", "app", "rebuild", "status"]
@@ -556,6 +557,16 @@ def analyze(
     # left behind on operator boxes that landed v7 before commit a1fbe59.
     # Idempotent — no-op once spec-023b is stamped.
     migrate_to_v8(db_path)
+    # Spec 024 T009: v9 renames channel_metadata.channel_id →
+    # youtube_channel_id (FR-029) and lands the operator-facing export
+    # VIEWs (FR-019). Idempotent — no-op once spec-024 is stamped.
+    # MigrationPreconditionError is tolerated here for the same reason
+    # as the v6 path: a DB without channel_metadata is a pre-ingest
+    # state already guarded by the v5 precondition above.
+    try:
+        migrate_to_v9(db_path)
+    except MigrationPreconditionError:
+        pass
 
     resolved_output_dir = (
         Path(output_dir) if output_dir is not None else _default_output_dir(department)
@@ -1112,6 +1123,13 @@ def _ensure_v5_or_graceful_exit(db_path: Path, department: str | None) -> bool:
     # left behind on operator boxes that landed v7 before commit a1fbe59.
     # Idempotent — no-op once spec-023b is stamped.
     migrate_to_v8(db_path)
+    # Spec 024 T009: v9 renames channel_metadata.channel_id →
+    # youtube_channel_id (FR-029) and lands the operator-facing export
+    # VIEWs (FR-019). Idempotent — no-op once spec-024 is stamped.
+    try:
+        migrate_to_v9(db_path)
+    except MigrationPreconditionError:
+        pass  # channel_metadata absent — tolerate in status path
     return True
 
 
