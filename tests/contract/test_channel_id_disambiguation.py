@@ -26,6 +26,7 @@ Reference: ``contracts/cli-options.md`` (FR-006), ``research.md`` R-3,
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -35,6 +36,27 @@ from tube_scout.cli._disambiguation import CHANNEL_ID_DISAMBIGUATION
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TUBE_SCOUT_BIN = REPO_ROOT / ".venv" / "bin" / "tube-scout"
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_BOX_CHARS_RE = re.compile(r"[│╭╮╰╯─━┃┏┓┗┛┌┐└┘├┤┬┴┼|]")
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _normalize_help_surface(text: str) -> str:
+    """Strip ANSI + box-drawing chars + collapse whitespace.
+
+    Typer/Rich help output wraps long strings at terminal width and
+    inserts ``│`` borders and newlines mid-phrase. This makes literal
+    substring assertions fragile across CI environments with different
+    detected terminal widths. We normalise to a single-spaced ASCII
+    surface so a contiguous phrase like
+    ``"YouTube channel ID (not a department alias)"`` matches even when
+    the rendered output split it across two lines.
+    """
+    text = _ANSI_RE.sub("", text)
+    text = _BOX_CHARS_RE.sub(" ", text)
+    text = _WHITESPACE_RE.sub(" ", text)
+    return text.strip()
 
 
 def _run_help(*subcmd: str) -> str:
@@ -90,7 +112,8 @@ def _run_doctor() -> str:
 def test_disambiguation_in_add_department_help() -> None:
     """Surface 1 — ``admin add-department --help`` advertises the phrase."""
     surface = _run_help("admin", "add-department")
-    assert CHANNEL_ID_DISAMBIGUATION in surface, (
+    normalised = _normalize_help_surface(surface)
+    assert CHANNEL_ID_DISAMBIGUATION in normalised, (
         "`tube-scout admin add-department --help` must include the "
         f"standard disambiguation phrase {CHANNEL_ID_DISAMBIGUATION!r}; "
         "captured surface:\n" + surface
@@ -100,7 +123,8 @@ def test_disambiguation_in_add_department_help() -> None:
 def test_disambiguation_in_update_department_help() -> None:
     """Surface 2 — ``admin update-department --help`` advertises the phrase."""
     surface = _run_help("admin", "update-department")
-    assert CHANNEL_ID_DISAMBIGUATION in surface, (
+    normalised = _normalize_help_surface(surface)
+    assert CHANNEL_ID_DISAMBIGUATION in normalised, (
         "`tube-scout admin update-department --help` must include the "
         f"standard disambiguation phrase {CHANNEL_ID_DISAMBIGUATION!r}; "
         "captured surface:\n" + surface
@@ -141,7 +165,8 @@ def test_disambiguation_in_oauth_error_message() -> None:
 def test_disambiguation_in_doctor_output() -> None:
     """Surface 4 — ``tube-scout doctor`` stdout includes the env-var hint."""
     surface = _run_doctor()
-    assert CHANNEL_ID_DISAMBIGUATION in surface, (
+    normalised = _normalize_help_surface(surface)
+    assert CHANNEL_ID_DISAMBIGUATION in normalised, (
         "`tube-scout doctor` must surface the env-var hint row carrying "
         f"the disambiguation phrase {CHANNEL_ID_DISAMBIGUATION!r}; "
         "captured surface:\n" + surface
