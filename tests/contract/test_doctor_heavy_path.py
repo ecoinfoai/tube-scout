@@ -208,18 +208,22 @@ def test_embed_heavy_path_fail_on_c10_error(
     assert r.status == _FAIL, r
     # Root-cause hint: first stderr line surfaced.
     assert "c10" in r.detail.lower() or "c10" in (r.verbose_detail or "").lower(), r
-    # Recovery wording: must direct operator at uv sync --extra embed
-    # --force-resync.
+    # Recovery wording: must direct operator at the authoritative
+    # `tube-scout doctor --sync-isolated-venvs` entry point. The earlier
+    # `uv sync --extra embed --force-resync` wording was wrong on two
+    # counts (`--force-resync` is not a uv flag; the command would leak
+    # the embed extra into the main `.venv`, violating Invariant §5)
+    # and was replaced after operator onboarding on aidongju surfaced
+    # the bug.
     detail_blob = (r.detail + " " + (r.verbose_detail or "")).lower()
-    assert "uv sync" in detail_blob, r
-    assert "--extra embed" in detail_blob, r
-    assert "--force-resync" in detail_blob, r
+    assert "tube-scout doctor --sync-isolated-venvs" in detail_blob, r
+    assert "--force-resync" not in detail_blob, r
 
 
 def test_asr_heavy_path_fail_recovery_wording(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ASR venv subprocess fail → FAIL + `uv sync --extra asr --force-resync`."""
+    """ASR venv subprocess fail → FAIL + `tube-scout doctor --sync-isolated-venvs`."""
     from tube_scout.cli import doctor as doctor_mod
     from tube_scout.cli.doctor import _FAIL
 
@@ -245,9 +249,10 @@ def test_asr_heavy_path_fail_recovery_wording(
     r = doctor_mod._check_asr_venv_heavy()
     assert r.status == _FAIL, r
     detail_blob = (r.detail + " " + (r.verbose_detail or "")).lower()
-    assert "uv sync" in detail_blob, r
-    assert "--extra asr" in detail_blob, r
-    assert "--force-resync" in detail_blob, r
+    # See sibling test for the rationale on dropping the
+    # `--force-resync` wording (operator onboarding bug surfaced 2026-05-24).
+    assert "tube-scout doctor --sync-isolated-venvs" in detail_blob, r
+    assert "--force-resync" not in detail_blob, r
 
 
 # ---------------------------------------------------------------------------

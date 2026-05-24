@@ -73,8 +73,9 @@ def test_embed_heavy_path_subprocess_hang_surfaces_timeout_row(
     assert ">10s" in r.detail or "10s" in r.detail, (
         f"timeout FAIL must surface the budget; got {r.detail!r}"
     )
-    assert "uv sync" in detail_lower, (
-        f"timeout FAIL must include recovery command; got {r.detail!r}"
+    assert "tube-scout doctor --sync-isolated-venvs" in detail_lower, (
+        f"timeout FAIL must include the authoritative recovery command; "
+        f"got {r.detail!r}"
     )
 
 
@@ -100,7 +101,10 @@ def test_asr_heavy_path_subprocess_hang_surfaces_timeout_row(
     r = doctor_mod._check_asr_venv_heavy()
     assert r.status == _FAIL, r
     assert "timeout" in r.detail.lower(), r.detail
-    assert "uv sync --extra asr" in r.detail, r.detail
+    # Recovery wording: authoritative entry point (the earlier
+    # `uv sync --extra asr --force-resync` was a documented operator
+    # onboarding bug — replaced 2026-05-24).
+    assert "tube-scout doctor --sync-isolated-venvs" in r.detail, r.detail
 
 
 def test_embed_heavy_path_when_venv_absent_returns_fail_row(
@@ -124,8 +128,10 @@ def test_embed_heavy_path_when_venv_absent_returns_fail_row(
         f"FAIL detail should include the venv path so the operator can "
         f"grep their logs; got {r.detail!r}"
     )
-    assert "uv sync --extra embed --force-resync" in r.detail, (
-        f"recovery wording must reference the canonical resync; "
+    assert "tube-scout doctor --sync-isolated-venvs" in r.detail, (
+        f"recovery wording must reference the authoritative entry point "
+        f"(operator onboarding bug surfaced 2026-05-24 — the earlier "
+        f"`uv sync --extra embed --force-resync` wording was wrong); "
         f"got {r.detail!r}"
     )
 
@@ -144,7 +150,7 @@ def test_asr_heavy_path_when_venv_absent_returns_fail_row(
     r = _check_asr_venv_heavy()
     assert r.status == _FAIL, r
     assert "absent" in r.detail.lower()
-    assert "uv sync --extra asr --force-resync" in r.detail
+    assert "tube-scout doctor --sync-isolated-venvs" in r.detail
 
 
 def test_embed_heavy_path_oserror_during_subprocess_surfaces_fail(
@@ -174,4 +180,4 @@ def test_embed_heavy_path_oserror_during_subprocess_surfaces_fail(
     assert "permission denied" in detail_lower or "errno" in detail_lower, (
         f"OSError FAIL must surface the underlying message; got {r.detail!r}"
     )
-    assert "uv sync" in detail_lower
+    assert "tube-scout doctor --sync-isolated-venvs" in detail_lower

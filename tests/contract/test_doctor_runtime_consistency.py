@@ -104,7 +104,13 @@ def test_check_isolated_venvs_asr_ok_when_venv_resolves(
 def test_check_isolated_venvs_fail_when_venv_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Missing venv directory → FAIL with `uv sync --extra` remediation."""
+    """Missing venv directory → FAIL with `tube-scout doctor --sync-isolated-venvs`.
+
+    The earlier remediation wording (`uv sync --extra {asr,embed}`) was a
+    documented operator onboarding bug — running it standalone leaks the heavy
+    ML extras into the main `.venv` (Invariant §5 violation). The authoritative
+    entry point is the doctor CLI flag.
+    """
     from tube_scout.cli import doctor as doctor_mod
     from tube_scout.cli.doctor import _FAIL
 
@@ -123,10 +129,9 @@ def test_check_isolated_venvs_fail_when_venv_missing(
     asr_row = rows["ASR venv"]
     embed_row = rows["Embed venv"]
     assert asr_row.status == _FAIL
-    assert "uv sync" in asr_row.detail
-    assert "--extra asr" in asr_row.detail
+    assert "tube-scout doctor --sync-isolated-venvs" in asr_row.detail
     assert embed_row.status == _FAIL
-    assert "--extra embed" in embed_row.detail
+    assert "tube-scout doctor --sync-isolated-venvs" in embed_row.detail
 
 
 # ---------------------------------------------------------------------------

@@ -251,8 +251,8 @@ def _probe_isolated_venv_version(
         return _CheckResult(
             label,
             _FAIL,
-            f"absent at {vp} — run `uv sync --extra {extra}` (force-resync "
-            f"via `tube-scout doctor --sync-isolated-venvs`)",
+            f"absent at {vp} — run `tube-scout doctor --sync-isolated-venvs` "
+            "(creates the isolated venv; preserves main .venv lean per Invariant §5)",
         )
     # bin/python existence is implied by a successful subprocess return.
     # OSError on missing interpreter is captured in the except branch
@@ -284,7 +284,7 @@ def _probe_isolated_venv_version(
             label,
             _FAIL,
             f"{import_target} import failed inside {vp} — run "
-            f"`uv sync --extra {extra}`",
+            "`tube-scout doctor --sync-isolated-venvs`",
             result.stderr.strip()[:300],
         )
 
@@ -500,7 +500,10 @@ def _check_asr_venv_heavy() -> _CheckResult:
         ``_CheckResult`` with label ``"ASR venv heavy-path"``. PASS when
         subprocess exits 0 and stdout contains ``OK`` (latency noted in
         detail); FAIL otherwise, with a 1-line root-cause hint plus the
-        recovery command ``uv sync --extra asr --force-resync``.
+        recovery command ``tube-scout doctor --sync-isolated-venvs``.
+        Timeout FAILs additionally surface a HuggingFace cache pre-warm
+        one-liner so operators don't waste a venv rebuild on what is
+        actually a first-run model download.
     """
     from pathlib import Path  # noqa: PLC0415
 
@@ -514,7 +517,7 @@ def _check_asr_venv_heavy() -> _CheckResult:
             _FAIL,
             (
                 f"absent at {vp} — run "
-                "`uv sync --extra asr --force-resync`"
+                "`tube-scout doctor --sync-isolated-venvs`"
             ),
         )
     python_bin = vp / "bin" / "python"
@@ -539,8 +542,11 @@ def _check_asr_venv_heavy() -> _CheckResult:
             label,
             _FAIL,
             (
-                "model load timeout (>10s) — try "
-                "`uv sync --extra asr --force-resync`"
+                "model load timeout (>10s) — likely first-run HuggingFace "
+                f"download. Pre-warm: `{python_bin} -c \"from faster_whisper "
+                "import WhisperModel; WhisperModel('tiny')\"`, then re-run "
+                "`tube-scout doctor`. If timeout persists after cache hit, "
+                "run `tube-scout doctor --sync-isolated-venvs`."
             ),
             f"venv={vp}",
         )
@@ -549,8 +555,8 @@ def _check_asr_venv_heavy() -> _CheckResult:
             label,
             _FAIL,
             (
-                f"probe failed: {exc} — try "
-                "`uv sync --extra asr --force-resync`"
+                f"probe failed: {exc} — run "
+                "`tube-scout doctor --sync-isolated-venvs`"
             ),
             f"venv={vp}",
         )
@@ -570,8 +576,8 @@ def _check_asr_venv_heavy() -> _CheckResult:
         label,
         _FAIL,
         (
-            f"{first_line[:200]} — try "
-            "`uv sync --extra asr --force-resync`"
+            f"{first_line[:200]} — check stderr; if venv broken, run "
+            "`tube-scout doctor --sync-isolated-venvs`"
         ),
         stderr[:500],
     )
@@ -596,7 +602,10 @@ def _check_embed_venv_heavy() -> _CheckResult:
         when subprocess exits 0 and stdout contains ``OK`` (latency
         noted in detail); FAIL otherwise, with a 1-line root-cause hint
         plus the recovery command
-        ``uv sync --extra embed --force-resync``.
+        ``tube-scout doctor --sync-isolated-venvs``. Timeout FAILs
+        additionally surface a HuggingFace cache pre-warm one-liner
+        so operators don't waste a venv rebuild on a first-run
+        model download.
     """
     from pathlib import Path  # noqa: PLC0415
 
@@ -610,7 +619,7 @@ def _check_embed_venv_heavy() -> _CheckResult:
             _FAIL,
             (
                 f"absent at {vp} — run "
-                "`uv sync --extra embed --force-resync`"
+                "`tube-scout doctor --sync-isolated-venvs`"
             ),
         )
     python_bin = vp / "bin" / "python"
@@ -638,8 +647,11 @@ def _check_embed_venv_heavy() -> _CheckResult:
             label,
             _FAIL,
             (
-                "model load timeout (>10s) — try "
-                "`uv sync --extra embed --force-resync`"
+                "model load timeout (>10s) — likely first-run HuggingFace download. "
+                f"Pre-warm: `{python_bin} -c \"from sentence_transformers import "
+                "SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')\"`, "
+                "then re-run `tube-scout doctor`. If timeout persists after "
+                "cache hit, run `tube-scout doctor --sync-isolated-venvs`."
             ),
             f"venv={vp}",
         )
@@ -648,8 +660,8 @@ def _check_embed_venv_heavy() -> _CheckResult:
             label,
             _FAIL,
             (
-                f"probe failed: {exc} — try "
-                "`uv sync --extra embed --force-resync`"
+                f"probe failed: {exc} — run "
+                "`tube-scout doctor --sync-isolated-venvs`"
             ),
             f"venv={vp}",
         )
@@ -669,8 +681,8 @@ def _check_embed_venv_heavy() -> _CheckResult:
         label,
         _FAIL,
         (
-            f"{first_line[:200]} — try "
-            "`uv sync --extra embed --force-resync`"
+            f"{first_line[:200]} — check stderr; if venv broken, run "
+            "`tube-scout doctor --sync-isolated-venvs`"
         ),
         stderr[:500],
     )
