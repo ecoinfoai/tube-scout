@@ -240,21 +240,87 @@ class PairCheckpoint(BaseModel):
     status: Literal["in_progress", "completed", "aborted"]
 
 
+_SPEC024_SUSPICION_KEYS: frozenset[str] = frozenset(
+    {"i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8"}
+)
+
+_SPEC024_GRADE_KEYS: tuple[str, str, str] = ("critical", "high", "moderate")
+
+_SPEC024_BLEND_KEYS: frozenset[str] = frozenset({"subtitle", "fingerprint"})
+
+
+def _default_suspicion_score_weights() -> dict[str, float]:
+    """Return the spec 011 권위 default suspicion-score weights (sum=100)."""
+    return {
+        "i1": 25.0,
+        "i2": 20.0,
+        "i3": 10.0,
+        "i4": 5.0,
+        "i5": 5.0,
+        "i6": 15.0,
+        "i7": 10.0,
+        "i8": 10.0,
+    }
+
+
+def _default_grade_thresholds() -> dict[str, int]:
+    """Return the spec 011 권위 default grade thresholds (descending)."""
+    return {"critical": 80, "high": 60, "moderate": 40}
+
+
+def _default_blend_weights() -> dict[str, float]:
+    """Return the spec 023 default subtitle/fingerprint blend weights (sum=1.0)."""
+    return {"subtitle": 0.5, "fingerprint": 0.5}
+
+
 class PolicyConfig(BaseModel):
     """Project-level policy thresholds loaded from policy.yaml.
 
+    Spec 023 era keeps ``composite_weights`` (sum-to-1.0) as the
+    backward-compat surface for legacy callers in ``cli/content.py``.
+    Spec 024 adds the authoritative vocabulary
+    (``suspicion_score_weights`` sum=100, ``grade_thresholds``
+    descending, ``blend_weights`` sum=1.0) per data-model.md §3.1 +
+    contracts/policy_yaml_schema.md.
+
     Attributes:
         layer_a_min_seconds: Minimum contiguous match length to clear Layer A.
+        layer_b_bootstrap_videos: Earliest N videos to seed baseline corpus.
+        layer_b_bootstrap_phrase_min_occurrence: Min N-of-bootstrap_videos
+            occurrence threshold for a phrase to seed.
         layer_c_evolution_band: (low, high) cosine band that demotes to moderate.
+        layer_c_gradual_dispersion_threshold: Gradual evolution dispersion ceiling.
+        layer_c_gradual_position_threshold: Gradual evolution position-diversity
+            ceiling.
+        layer_c_cut_paste_dispersion_threshold: Cut-paste detection dispersion floor.
+        layer_c_cut_paste_position_threshold: Cut-paste detection position-diversity
+            floor.
+        layer_d_apply_phrase_whitelist: Apply operator-registered phrase whitelist.
+        layer_d_apply_pair_whitelist: Apply operator-registered pair whitelist.
         matching_cosine_cull: Cosine threshold for the 1st-pass candidate filter.
         pattern_whole_threshold_ratio: I-6/min_duration ratio for whole vs scattered.
-        composite_weights: Per-indicator weights (i1..i8) summing to 1.0 ± 0.01.
+        composite_weights: Legacy per-indicator weights (i1..i8) summing to 1.0
+            (kept for backward compatibility with the spec 011 era surface).
+        suspicion_score_weights: Spec 024 authoritative per-indicator weights
+            (i1..i8) summing to 100.0 ± 0.01 per FR-006.
+        grade_thresholds: Spec 024 absolute grade thresholds — must satisfy
+            critical > high > moderate > 0 per FR-007.
+        blend_weights: Spec 023 권위 subtitle/fingerprint blend weights
+            (sum to 1.0 per the AND policy).
     """
 
     model_config = {"frozen": True}
 
-    layer_a_min_seconds: float = Field(default=60.0, gt=0.0)
+    layer_a_min_seconds: float = Field(default=30.0, gt=0.0)
+    layer_b_bootstrap_videos: int = Field(default=5, ge=1)
+    layer_b_bootstrap_phrase_min_occurrence: int = Field(default=3, ge=1)
     layer_c_evolution_band: tuple[float, float] = (0.60, 0.75)
+    layer_c_gradual_dispersion_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
+    layer_c_gradual_position_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
+    layer_c_cut_paste_dispersion_threshold: float = Field(default=0.4, ge=0.0, le=1.0)
+    layer_c_cut_paste_position_threshold: float = Field(default=0.3, ge=0.0, le=1.0)
+    layer_d_apply_phrase_whitelist: bool = True
+    layer_d_apply_pair_whitelist: bool = True
     matching_cosine_cull: float = Field(default=0.55, ge=0.0, le=1.0)
     pattern_whole_threshold_ratio: float = Field(default=0.50, gt=0.0, lt=1.0)
     composite_weights: dict[str, float] = Field(
@@ -268,6 +334,15 @@ class PolicyConfig(BaseModel):
             "i7": 0.10,
             "i8": 0.10,
         }
+    )
+    suspicion_score_weights: dict[str, float] = Field(
+        default_factory=_default_suspicion_score_weights
+    )
+    grade_thresholds: dict[str, int] = Field(
+        default_factory=_default_grade_thresholds
+    )
+    blend_weights: dict[str, float] = Field(
+        default_factory=_default_blend_weights
     )
 
     @field_validator("layer_c_evolution_band")
@@ -286,6 +361,54 @@ class PolicyConfig(BaseModel):
         if abs(total - 1.0) > 0.01:
             raise ValueError(
                 f"composite_weights must sum to 1.0 ± 0.01, got {total:.4f}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _suspicion_weights_sum_to_100(self) -> "PolicyConfig":
+        missing = _SPEC024_SUSPICION_KEYS - self.suspicion_score_weights.keys()
+        if missing:
+            raise ValueError(
+                "suspicion_score_weights missing required keys: "
+                f"{sorted(missing)}"
+            )
+        total = sum(self.suspicion_score_weights.values())
+        if abs(total - 100.0) > 0.01:
+            raise ValueError(
+                "suspicion_score_weights must sum to 100 (spec 011 권위 0-100 "
+                f"range), got {total:.4f}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _grade_thresholds_descending(self) -> "PolicyConfig":
+        missing = set(_SPEC024_GRADE_KEYS) - self.grade_thresholds.keys()
+        if missing:
+            raise ValueError(
+                f"grade_thresholds missing required keys: {sorted(missing)}"
+            )
+        critical = self.grade_thresholds["critical"]
+        high = self.grade_thresholds["high"]
+        moderate = self.grade_thresholds["moderate"]
+        if not (critical > high > moderate > 0):
+            raise ValueError(
+                "grade_thresholds must be descending critical > high > "
+                f"moderate > 0, got {self.grade_thresholds}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _blend_weights_sum_to_one(self) -> "PolicyConfig":
+        missing = _SPEC024_BLEND_KEYS - self.blend_weights.keys()
+        if missing:
+            raise ValueError(
+                f"blend_weights missing required keys: {sorted(missing)}"
+            )
+        total = sum(self.blend_weights.values())
+        if abs(total - 1.0) > 0.01:
+            raise ValueError(
+                "blend_weights must sum to 1.0 (subtitle + fingerprint), "
+                f"got {total:.4f}"
             )
         return self
 
@@ -702,3 +825,69 @@ class ChunkSpec(BaseModel):
                 f"({_MAX_E5_SEQ_LENGTH})"
             )
         return self
+
+
+# ---------------------------------------------------------------------------
+# spec 024 wave — Stream X enrichment result (T012, data-model.md §3.3)
+# ---------------------------------------------------------------------------
+
+
+class EnrichmentResult(BaseModel):
+    """Per-pair spec 024 enrichment result — the DB UPDATE input.
+
+    Filled by the Stream X orchestrator after the Rust worker emits
+    raw tier1/tier2 signals (spec 019/023). The 4 enrichment columns
+    + suspicion_score + grade + reuse_pattern + layer_attribution
+    + baseline subtraction surface populate the spec 011 권위
+    enrichment vocabulary that the spec 023 wave left NULL.
+
+    All numeric/Literal fields are nullable except :attr:`pair_id`
+    and :attr:`layer_attribution` (which must always be present even
+    when Layer A excludes the pair — the attribution records the
+    exclusion reason).
+
+    Attributes:
+        pair_id: Primary key from ``comparison_results.id``.
+        i6_longest_contiguous_seconds: Longest contiguous match seconds
+            from match_spans; NULL when Layer A excludes the pair.
+        i7_distribution_dispersion: Stddev/mean of match-span lengths;
+            NULL when Layer A excludes the pair.
+        i8_position_diversity: Spread across early/middle/late thirds
+            in [0.0, 1.0]; NULL when Layer A excludes the pair.
+        suspicion_score: Weighted i1..i8 composite in [0.0, 100.0];
+            NULL when Layer A excludes the pair (FR-006).
+        grade: One of {critical, high, moderate, normal} or NULL
+            (per FR-007 + Clarification Q2).
+        reuse_pattern: One of {whole-same-week, scattered-same-week,
+            whole-different-week, scattered-different-week} or NULL
+            (NULL when week metadata is absent, per FR-002).
+        layer_attribution: Ordered list of LayerAttribution records
+            (one per Layer A/B/C/D pass) — always populated.
+        baseline_subtracted_length_seconds: Seconds removed by Layer B;
+            0.0 when Layer B made no subtraction, NULL when Layer A
+            excluded the pair.
+        pre_subtraction_i2: I-2 value BEFORE Layer B subtraction (audit).
+        pre_subtraction_i6: I-6 value BEFORE Layer B subtraction (audit).
+    """
+
+    model_config = {"frozen": True}
+
+    pair_id: int
+    i6_longest_contiguous_seconds: float | None = None
+    i7_distribution_dispersion: float | None = None
+    i8_position_diversity: float | None = None
+    suspicion_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    grade: Literal["critical", "high", "moderate", "normal"] | None = None
+    reuse_pattern: (
+        Literal[
+            "whole-same-week",
+            "scattered-same-week",
+            "whole-different-week",
+            "scattered-different-week",
+        ]
+        | None
+    ) = None
+    layer_attribution: list[LayerAttribution]
+    baseline_subtracted_length_seconds: float | None = None
+    pre_subtraction_i2: float | None = None
+    pre_subtraction_i6: float | None = None
