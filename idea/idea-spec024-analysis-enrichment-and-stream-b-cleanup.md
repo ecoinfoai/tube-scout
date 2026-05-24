@@ -368,6 +368,231 @@ wave* 의 closure 게이트에 다음 의무 추가:
 
 ---
 
+### Stream W — 영상별 전수 데이터 export 표 (★ 운영자 추가 요청 2026-05-24)
+
+**Source**: spec 023 closure 후 운영자 검토 시점에 발견된 *데이터 제공 surface 누락*.
+spec 023 의 보고서가 *의심쌍 표 + 페어별 상세 페이지* 만 제공하고, *영상별로 추출된 모든 데이터를 일괄 표로 export 하는 surface 부재*.
+
+#### 운영자 facing 가치
+
+교무과 / 관리자가 *재사용 분석 결과* 외에도 *다른 분석을 위한 인사이트 발굴* 을 원할 때, 다음을 *spreadsheet 1개 또는 SQLite view 1개* 로 받아 *외부 도구* (Excel, R, pandas, Tableau 등) 에서 자체 분석 가능해야 함:
+
+#### 산출물 — 영상별 전수 데이터 표 (column 후보)
+
+##### A. 영상 identity + metadata (운영자 facing 식별 정보)
+
+| Column | 의미 | 출처 |
+|---|---|---|
+| `video_id` | YouTube 영상 ID | `video_metadata` |
+| `video_title` | 영상 제목 | `video_metadata` |
+| `professor_name` | 교수자명 | `video_metadata` 또는 `parsed_titles` |
+| `course_name` | 과목명 | `parsed_titles` |
+| `academic_year` | 학년도 (예: 2026) | `parsed_titles` |
+| `semester` | 학기 (1/2) | `parsed_titles` |
+| `week_number` | 주차 | `parsed_titles` |
+| `session_number` | 차시 | `parsed_titles` |
+| `duration_seconds` | 영상 길이 | `video_metadata` |
+| `uploaded_at` | 업로드 일시 | `video_metadata` |
+
+##### B. 추출 데이터의 메타 정보 (저장 위치 + 식별자 + 용량 + 추출일)
+
+| Column | 의미 | 비고 |
+|---|---|---|
+| `caption_storage_path` | 자막 JSON 파일 절대 경로 | `data/<dept>/02_analyze/transcripts/<video_id>.json` |
+| `caption_file_size_bytes` | 자막 파일 용량 | OS stat |
+| `caption_extracted_at` | 자막 추출 일시 | JSON 안 timestamp 또는 file mtime |
+| `caption_source` | 자막 추출 방식 (ASR / YouTube 원본 / 수동) | `processing_status.caption_source_detail` |
+| `caption_segment_count` | 자막 segment 수 | JSON parse |
+| `caption_total_chars` | 자막 총 글자 수 | JSON aggregate |
+| `fingerprint_db_id` | 음향 지문 DB row 식별자 | `audio_fingerprint.video_id` (PK 자체) |
+| `fingerprint_byte_length` | 음향 지문 바이트 수 | `audio_fingerprint.fingerprint_blob` BLOB length |
+| `fingerprint_extracted_at` | 음향 지문 추출 일시 | `audio_fingerprint.extracted_at` |
+| `embedding_parquet_path` | 임베딩 Parquet 파일 경로 | `data/<dept>/02_analyze/reuse/embeddings.parquet` |
+| `embedding_chunk_count` | 본 영상의 chunk 수 (spec 023 chunked schema) | Parquet WHERE `video_id = X` row 수 |
+| `embedding_vector_dim` | 벡터 차원 (1024 — e5-large) | Parquet schema |
+| `embedding_computed_at` | 임베딩 계산 일시 | Parquet `computed_at` |
+
+##### C. 중간 산물 데이터 (메트릭 계산 과정에서 산출)
+
+| Column | 의미 |
+|---|---|
+| `cosine_distribution_p25` | 본 영상이 *다른 모든 영상* 과 비교될 때 cosine 분포의 P25 |
+| `cosine_distribution_p50` | 동일 P50 |
+| `cosine_distribution_p95` | 동일 P95 |
+| `cosine_distribution_max` | 본 영상의 *최고 cosine 페어 상대 영상 ID* + 그 cosine 값 |
+| `fp_hamming_distribution_p25` | 음향 지문 hamming 분포 P25 |
+| `fp_hamming_distribution_p95` | 동일 P95 |
+| `total_pairs_evaluated` | 본 영상이 분석에 사용된 페어 수 (N-1 개 다른 영상과 페어링) |
+| `pairs_passed_tier1` | tier1 통과 페어 수 |
+| `pairs_classified_high` | high 분류 페어 수 |
+| `pairs_classified_medium` | medium 분류 페어 수 |
+| `pairs_classified_low` | low 분류 페어 수 |
+| `is_skipped_short_duration` | 0/1 — 짧은 영상 filter 로 skip 됐는지 |
+
+##### D. 페어 단위 reuse 결정 메트릭 (페어별 row — 위 영상별 표와 별도 sheet)
+
+| Column | 의미 |
+|---|---|
+| `pair_id` | 페어 식별자 (`comparison_results.id`) |
+| `video_a_id`, `video_b_id` | 페어 영상 ID |
+| `video_a_title`, `video_b_title` | 영상 제목 (운영자 가독성) |
+| `video_a_professor`, `video_b_professor` | 교수자명 |
+| `video_a_week`, `video_b_week` | 주차 (4-pattern 분류 입력) |
+| `tier1_cosine_score` | tier1 자막 cosine 유사도 |
+| `tier1_fp_hamming` | tier1 음향 지문 hamming 거리 |
+| `tier1_fp_best_offset_seconds` | 음향 지문 best alignment offset |
+| `tier2_subtitle_score` | tier2 자막 Jaccard 기반 score |
+| `tier2_fingerprint_score` | tier2 음향 지문 score |
+| `tier2_evidence_score` | blend 후 최종 evidence score |
+| `subtitle_weight`, `fingerprint_weight` | blend 가중치 (현재 0.5/0.5) |
+| `blend_input_enum` | BOTH / SUBTITLE_ONLY / FP_ONLY / NEITHER |
+| `i6_longest_contiguous_seconds` | 가장 긴 연속 일치 구간 길이 (spec 024 enrichment) |
+| `i7_distribution_dispersion` | 일치 구간 분포 분산도 (spec 024 enrichment, 짜깁기 vs 점진 업데이트 구분) |
+| `i8_position_diversity` | 일치 구간 위치 다양성 (spec 024 enrichment) |
+| `reuse_pattern` | 4 패턴 분류 (전체-같은주 / 일부-같은주 / 전체-다른주 / 일부-다른주, spec 024 enrichment) |
+| `layer_attribution_json` | 어느 layer (A/B/C/D) 가 어떻게 작용했는지 (spec 024 enrichment) |
+| `baseline_subtracted_length_seconds` | Layer B 가 차감한 일치 분량 (spec 024 enrichment) |
+| `confidence` | high/medium/low 최종 등급 |
+| `review_status` | 운영자 검토 상태 (UNREVIEWED/PENDING/CONFIRMED_DUPLICATE/FALSE_POSITIVE) |
+| `run_id` | 산출 분석 run 식별자 |
+| `evaluated_at` | 페어 평가 일시 |
+
+##### Export surface (운영자 사용 방법)
+
+다음 3 가지 형식 *모두* 제공 (spec 023 의 페어별 export 와 보완):
+
+- **CSV**: `tube-scout reuse export --department nursing --format csv > nursing-2026-1학기.csv`
+- **XLSX**: `tube-scout reuse export --department nursing --format xlsx --output nursing-2026-1학기.xlsx` (영상별 sheet + 페어별 sheet + run metadata sheet 3개)
+- **SQLite view**: `data/<dept>/02_analyze/content/content_reuse.db` 안 view 1개 자동 생성 (`v_video_analysis_export`, `v_pair_analysis_export`) — 외부 도구 (DBeaver / Datasette) 직접 연결 가능
+
+##### 의무 산출 시점
+
+`tube-scout reuse analyze` 완료 시 자동 생성 (운영자 별도 명령 불필요). 또는 `tube-scout reuse export` 단독 명령으로 *기존 run 결과* 를 후처리 export.
+
+---
+
+### Stream V — 메트릭 산출 설명 문서 (★ 운영자 추가 요청 2026-05-24)
+
+**Source**: 운영자 정확 인용 *"reuse 임을 판단하는데 사용하는 메트릭 값이 어떤 방식으로 산출되는지 설명하는 설명서가 필요합니다. 교무과 담당자에게 설명을 해 줘야 합니다."*
+
+#### 운영자 facing 가치
+
+교무과 직원이 *분류기 결과를 신뢰할지 결정* 할 때, *어떤 공식으로 어떤 값이 산출됐는지* 명확히 알아야 함. 현재 spec 023 의 보고서 surface 는 *raw 값* 만 노출하고 *공식 + 가중치 + 임계값 근거* 는 *별도 문서 없이* 운영자가 코드/CLAUDE.md 를 직접 읽어야 함.
+
+#### 산출물 — `docs/reuse-metrics-guide.md` (운영자 facing 가이드)
+
+다음 5 section 의무:
+
+##### Section 1. 무엇을 분석하는가 (1 페이지 overview)
+
+- 본 분석기는 *학과 안* 모든 강의 영상을 *두 개씩 묶어* 비교 (페어 분석)
+- 각 페어에 대해 *자막* + *음향 지문* 두 가지 신호로 *얼마나 비슷한지* 측정
+- 결과는 *high / medium / low* 3 등급으로 표시
+- 4 가지 *재사용 패턴* (전체-같은주, 일부-같은주, 전체-다른주, 일부-다른주) 자동 분류 (spec 024)
+- 교수별 *공통 어휘 (인사말 등)* 는 자동 제외 (spec 024 Layer B)
+
+##### Section 2. 메트릭 표 — 산출 공식 + 의미 (가장 중요)
+
+| 메트릭 | 약칭 | 공식 (이해 가능 수준) | 의미 |
+|---|---|---|---|
+| Cosine similarity | `tier1_cosine_score` | 두 영상 자막을 *의미 벡터* 로 변환 후 *코사인 유사도* 계산. 0 (전혀 다름) ~ 1 (의미 동일). | "자막의 *의미* 가 얼마나 비슷한가" — 같은 어휘 안 써도 의미 유사하면 높음 |
+| Audio fingerprint hamming | `tier1_fp_hamming` | 두 영상 음향을 *지문 (작은 바이너리)* 로 변환 후 *비트 차이* 개수. 0 (완전 동일) ~ 큰 수 (전혀 다름). | "음향이 얼마나 같은가" — 같은 음원이면 0 또는 매우 작음 |
+| Subtitle Jaccard score | `tier2_subtitle_score` | 두 자막을 *문장 단위 (segment)* 로 쪼개고, *공통 단어 비율* 평균. 0 ~ 1. | "자막 단어가 얼마나 겹치는가" — 음성 인식 오차 영향 받음 |
+| Fingerprint align score | `tier2_fingerprint_score` | `1 - (음향 지문 비트 차이 / 짧은 쪽 비트 총수)`. 0 (전혀 다름) ~ 1 (완전 동일). | "음향이 얼마나 정렬되는가" — 시간 offset 보정 후 |
+| Evidence score (blend) | `tier2_evidence_score` | `0.5 × subtitle_score + 0.5 × fingerprint_score`. 둘 다 있을 때만 계산. **둘 중 하나만 있으면 0** (AND 정책). | 두 신호 *모두 일치* 할 때만 의심도 높음 |
+| Longest contiguous match | `i6_longest_contiguous_seconds` | 자막에서 *가장 긴 연속 일치 구간* 의 길이 (초). | "복사-붙여넣기 흔적" — 한 번에 이어지는 일치 |
+| Distribution dispersion | `i7_distribution_dispersion` | 일치 구간들이 영상 전체에 *얼마나 균일하게* 분포하는지 측정. | "점진적 업데이트 (균일) vs 짜깁기 (편중) 구분" |
+| Position diversity | `i8_position_diversity` | 일치 구간이 영상의 *도입부/중반/결말* 중 몇 곳에 존재하는지. 0 ~ 1. | "전반 일치 (점진적) vs 일부 시간대 집중 (짜깁기) 구분" |
+
+##### Section 3. 가중치 — 왜 0.5 / 0.5 인가
+
+```
+evidence_score = 0.5 × subtitle_score + 0.5 × fingerprint_score
+```
+
+- **0.5 / 0.5 (현재 default)**: 자막과 음향을 *동등하게* 취급.
+- **근거**: 자막 (의미적 신호) + 음향 (물리적 신호) 은 *상보적* 관계. 자막 단독은 ASR 오차 영향, 음향 단독은 음악/배경음 영향. 한쪽 가중치 높이면 그쪽 결함이 그대로 결과에 반영됨.
+- **운영자 조정 가능**: 학과 특성에 따라 (예: ASR 품질이 매우 낮은 학과는 음향 가중치 ↑) `--subtitle-weight 0.3 --fingerprint-weight 0.7` flag 로 변경 가능 (spec 024 가 노출).
+- **단일 신호 (AND 정책)**: 둘 중 하나가 부재하면 evidence_score = 0. *한쪽 신호만으로 high 분류 차단* — false positive 방지.
+
+##### Section 4. 임계값 — high/medium/low 판정 기준
+
+```
+high   if evidence_score >= 0.75 AND evidence_score >= run-level p95
+medium if evidence_score >= 0.60 AND evidence_score >= run-level p80
+low    otherwise
+```
+
+| 등급 | 절대 임계값 (hard floor) | 분포 percentile | 의미 |
+|---|---|---|---|
+| **high** | ≥ 0.75 | 상위 5% | "재사용 강력 의심 — 우선 검토" |
+| **medium** | ≥ 0.60 | 상위 20% | "재사용 의심 — 회의 검토" |
+| **low** | < 0.60 | 그 외 | "재사용 가능성 낮음 — 검토 대상 아님" |
+
+**기준값 근거**:
+- `0.75 (high floor)`: 자막 + 음향 *둘 다 75% 일치* 시점부터 *자연스러운 강의 반복으로 보기 어려운* 임계값. 단순 인사말 + 매너리즘 (Layer B baseline) 만으로는 0.75 도달 불가능.
+- `0.60 (medium floor)`: 부분 일치 (예: 40% 자막 + 80% 음향) 가능 영역. 회의 검토 필요.
+- **Dynamic percentile (상위 5%/20%)**: *분포 collapse 시 hard floor 만으로는 모든 페어가 high* 가 되는 패턴 차단. 본 run 의 분포 상위에 있어야 분류.
+- **두 조건 AND**: 절대값 + 분포 모두 만족해야 함. *cluster collapse* (분포 좁음) 시 보고서 상단에 *fail-mode warning* 자동 노출.
+
+**기준값은 *운영자 조정 가능*** — `--high-cutoff 0.80 --medium-cutoff 0.65` CLI flag. 단 변경 시 *분포 + 기존 학과 데이터* 와의 일관성 검증 의무.
+
+##### Section 5. 4-패턴 분류 + Layer A/B/C/D 의 의사결정 흐름 (spec 024)
+
+다음 의사결정 트리 형식 그림:
+
+```
+페어 (영상A, 영상B) 입력
+   │
+   ▼
+[ Layer A: 가장 긴 연속 일치 < 30초? → 자동 제외 (low) ]
+   │
+   ▼
+[ tier1: cosine ≥ 0.55 OR hamming ≤ 50 ? → 통과 ]
+   │
+   ▼
+[ tier2: subtitle + fingerprint 둘 다 있음? → 계산 ]
+   │
+   ▼
+[ Layer B: baseline 어휘 차감 후 evidence_score 재계산 ]
+   │
+   ▼
+[ Layer C: 일치율 60-75% + 분포 균일 + 위치 다양 → 점진적 업데이트, 등급 ↓ ]
+   │       (분포 편중 또는 위치 낮음 → 짜깁기 의심, 등급 유지 또는 ↑)
+   ▼
+[ Layer D: 과거 운영자가 FALSE_POSITIVE 표시한 페어 → 자동 skip ]
+   │
+   ▼
+[ 4-패턴 분류: 일치율 + 주차 비교 → 전체-같은주 / 일부-같은주 / 전체-다른주 / 일부-다른주 ]
+   │
+   ▼
+[ 최종 등급: high / medium / low ]
+```
+
+##### 출판 형식
+
+- **권위 위치**: `docs/reuse-metrics-guide.md` (Markdown).
+- **부가 산출**: `docs/reuse-metrics-guide.pdf` (자동 변환, 회의 자료 인쇄 가능).
+- **참조 link**: spec 023 의 `index.html` 보고서 상단에 *"메트릭 산출 방식 보기"* link 추가 → 가이드 문서 열기.
+- **언어**: 한국어 중심 (운영자 facing), 코드 식별자만 영문.
+
+---
+
+### 추가 carry-over — Stream X 의 C 단계 짜깁기 detector 보강 (운영자 2026-05-24 추가 지적)
+
+spec 011 권위의 Layer C *"점진적 업데이트로 보고 등급 낮춤"* 규칙은 단순 percentage (60-75%) 만으로 *짜깁기* 와 *점진 업데이트* 구분 불가. **i7_distribution_dispersion + i8_position_diversity + 시간 순서 보존도 (chromaprint best_offset 일관성)** 의 3 추가 지표 결합 필요:
+
+| 시나리오 | 일치율 | i7 분산도 | i8 위치 다양성 | 시간 순서 | 자동 판정 |
+|---|---|---|---|---|---|
+| 점진적 업데이트 | 60-75% | 균일 (≥ 0.7) | 높음 (≥ 0.6) | 보존 | Layer C 적용 → 등급 ↓ |
+| **짜깁기 (다른 영상 합성)** | 60-75% | 편중 (≤ 0.4) | 낮음 (≤ 0.3) | 비보존 | **Layer C 미적용 → 등급 유지 또는 강조** ★ |
+| 의도적 재방송 (전체-다른주) | 80%+ | 균일 | 높음 | 보존 | reuse_pattern 분류 → 운영자 검토 |
+| 무관한 영상 | < 30% | — | — | — | 자동 low |
+
+Stream X 의 Layer C 구현 시 *위 4 시나리오 분류 logic* 반영 의무.
+
+---
+
 ## Recommended `/speckit.specify` framing
 
 1. **wave 분리 결정** (Stream X 단독 vs Stream X+Y+Z 묶음). 권장: Stream X
