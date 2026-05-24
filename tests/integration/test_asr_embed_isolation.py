@@ -335,6 +335,7 @@ def test_embed_wrapper_main_returns_zero_on_success(tmp_path: Path) -> None:
     stdin_obj = {
         "transcripts_dir": str(transcripts_dir),
         "output_path": str(output_path),
+        "department": "nursing",
         "model_name": "intfloat/multilingual-e5-large",
         "force": False,
     }
@@ -342,7 +343,7 @@ def test_embed_wrapper_main_returns_zero_on_success(tmp_path: Path) -> None:
     stdout = io.StringIO()
     stderr = io.StringIO()
 
-    fake_report = {"total": 3, "encoded": 3, "skipped": 0}
+    fake_report = {"total": 3, "encoded": 3, "chunks": 3, "skipped": 0}
 
     def fake_build(*args: object, **kwargs: object) -> dict:
         return fake_report
@@ -388,6 +389,7 @@ def test_embed_wrapper_main_returns_two_on_runtime_error(tmp_path: Path) -> None
     stdin_obj = {
         "transcripts_dir": str(tmp_path / "transcripts"),
         "output_path": str(tmp_path / "embeddings.parquet"),
+        "department": "nursing",
         "model_name": "intfloat/multilingual-e5-large",
         "force": False,
     }

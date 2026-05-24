@@ -289,6 +289,36 @@ def content_fingerprint_command(
     )
 
 
+def _is_legacy_flat_parquet(parquet_path: Path) -> bool:
+    """Return True when ``parquet_path`` carries the spec 011 flat schema.
+
+    The spec 023 chunked schema (R-1) has a ``chunk_index`` column; the
+    legacy spec 011 surface has only ``(video_id, embedding)``. We use a
+    schema-only peek (``polars.read_parquet_schema``) so the check stays
+    in the millisecond range and does not load any vector data.
+
+    Args:
+        parquet_path: Existing embeddings parquet file path. Caller must
+            have already verified ``parquet_path.exists()``.
+
+    Returns:
+        True if the parquet is detected as legacy flat (no
+        ``chunk_index`` column). False on any read failure or when the
+        chunked column is present — failure-safe defaults to "not
+        legacy" so a transient read error never destroys the existing
+        file.
+    """
+    try:
+        import polars as pl  # noqa: PLC0415 — boundary-only import
+    except ImportError:
+        return False
+    try:
+        schema = pl.read_parquet_schema(parquet_path)
+    except Exception:  # noqa: BLE001 — never re-raise from a probe
+        return False
+    return "chunk_index" not in schema
+
+
 @content_app.command(name="embed")
 def content_embed_command(
     department: str = typer.Option(
@@ -348,6 +378,33 @@ def content_embed_command(
         )
         raise typer.Exit(code=2)
 
+    # Spec 023 contract `contracts/embeddings_parquet.md` §5: existing
+    # spec 011 flat parquet (no `chunk_index` column) must be auto-
+    # migrated — back up + force-regen with chunked schema — instead of
+    # the silent coverage-skip that would leave doctor's `Embedding
+    # chunked schema` probe FAILing forever (operator walkthrough bug).
+    effective_force = force
+    if not force and output_path.exists():
+        if _is_legacy_flat_parquet(output_path):
+            backup_path = output_path.with_suffix(".parquet.spec011.bak")
+            if backup_path.exists():
+                console.print(
+                    f"[yellow]Detected legacy spec 011 flat schema in "
+                    f"{output_path}. Existing backup {backup_path.name} "
+                    f"preserved; regenerating with spec 023 chunked "
+                    f"schema...[/yellow]"
+                )
+            else:
+                import shutil  # noqa: PLC0415 — boundary-only import
+
+                shutil.copy2(output_path, backup_path)
+                console.print(
+                    f"[yellow]Detected legacy spec 011 flat schema in "
+                    f"{output_path}. Backing up to {backup_path.name} and "
+                    f"regenerating with spec 023 chunked schema...[/yellow]"
+                )
+            effective_force = True
+
     console.print(
         f"[bold]Embedding {department!r} transcripts → {output_path}[/bold]\n"
         f"  model: {model_name}"
@@ -357,8 +414,9 @@ def content_embed_command(
     stdin_json = _json.dumps({
         "transcripts_dir": str(transcripts_dir),
         "output_path": str(output_path),
+        "department": department,
         "model_name": model_name,
-        "force": force,
+        "force": effective_force,
     })
     # Spec 022 FR-001 (ZB-1): NixOS glibc-2.42-61 + the torch wheel
     # shipped with [embed] hits a C10 ApproximateClock assert when the

@@ -10,13 +10,19 @@ The wrapper expects this stdin payload::
     {
         "transcripts_dir": "<absolute path to transcripts dir>",
         "output_path": "<absolute path to embeddings.parquet>",
+        "department": "<spec 020 권위 alias, e.g. nursing>",
         "model_name": "<HuggingFace model id>",  // optional
         "force": false                            // optional
     }
 
-It returns ``{"total": N, "encoded": K, "skipped": 0|1}`` on stdout —
-the same dict that ``tube_scout.services.reuse_embed.build_embeddings``
-returns directly.
+It returns ``{"total": N, "encoded": K, "chunks": M, "skipped": 0|1}``
+on stdout — the same dict that
+``tube_scout.services.reuse_embed.build_chunked_embeddings`` returns
+directly. Spec 023 R-1 wire-up: this wrapper now invokes the chunked
+build (영상×chunk multi-row schema) instead of the legacy spec 011
+flat surface so ``tube-scout doctor``'s
+``Embedding chunked schema`` probe lands on the chunked column once an
+operator runs ``content embed``.
 
 ``sentence_transformers`` and the heavy ``reuse_embed`` module are
 imported lazily inside :func:`_build_embeddings`, so this file is
@@ -36,19 +42,24 @@ def _build_embeddings(
     *,
     transcripts_dir: Path,
     output_path: Path,
+    department: str,
     model_name: str,
     force: bool,
 ) -> dict[str, int]:
-    """Invoke ``reuse_embed.build_embeddings`` with the given args.
+    """Invoke ``reuse_embed.build_chunked_embeddings`` with the given args.
 
     Lazy import so the wrapper module is free to import in the main
-    venv.
+    venv. Spec 023 R-1: the chunked builder produces the
+    ``(video_id, chunk_index, department, chunk_start_token,
+    chunk_end_token, vector, computed_at)`` schema required by the
+    Rust worker's chunked tier1 cosine GEMM (max-pool per pair).
     """
     from tube_scout.services import reuse_embed  # noqa: PLC0415
 
-    return reuse_embed.build_embeddings(
+    return reuse_embed.build_chunked_embeddings(
         transcripts_dir=transcripts_dir,
         output_path=output_path,
+        department=department,
         model_name=model_name,
         force=force,
     )
@@ -107,6 +118,7 @@ def main(
     try:
         transcripts_dir = Path(payload["transcripts_dir"])
         output_path = Path(payload["output_path"])
+        department = str(payload["department"])
     except KeyError as exc:
         stderr.write(f"stdin payload missing key: {exc}\n")
         return 1
@@ -120,6 +132,7 @@ def main(
         report = _build_embeddings(
             transcripts_dir=transcripts_dir,
             output_path=output_path,
+            department=department,
             model_name=model_name,
             force=force,
         )

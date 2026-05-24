@@ -1,10 +1,12 @@
-"""Contract tests for ``tube-scout content embed`` (spec 020 follow-up F-2 RED).
+"""Contract tests for ``tube-scout content embed`` (spec 023 R-1 chunked).
 
-The reuse pipeline (spec 011/019) expects an embeddings.parquet input at
-``data/<alias>/02_analyze/reuse/embeddings.parquet`` produced by a caption
-embedding step. Two existing pointers in the codebase advertised that step
-(`nc2_matcher.py:447` and `cli/reuse.py:113`), but neither pointed at a
-command that actually exists.
+The reuse pipeline (spec 011/019/023) expects an embeddings.parquet
+input at ``data/<alias>/02_analyze/reuse/embeddings.parquet`` produced
+by a caption embedding step. The spec 023 wave (R-1) replaces the
+spec 011 single-vector-per-video schema with a chunked
+``(video_id, chunk_index, department, chunk_start_token,
+chunk_end_token, vector, computed_at)`` multi-row schema consumed by
+the Rust worker's chunked tier1 cosine GEMM.
 
 These contracts pin the following:
 
@@ -14,14 +16,14 @@ These contracts pin the following:
    ``"intfloat/multilingual-e5-large"`` and ``EMBEDDING_DIM`` = ``1024``,
    matching the operator decision (2026-05-20).
 3. With a monkey-patched fake encoder, running the command against a
-   department's transcripts directory writes an embeddings.parquet whose
-   schema is ``(video_id: Utf8, embedding: List<Float64>)`` and whose row
-   count equals the number of input transcripts.
-4. Re-running without ``--force`` is a no-op skip; with ``--force`` it
-   regenerates.
+   department's transcripts directory writes an embeddings.parquet
+   carrying the spec 023 chunked schema (``chunk_index`` column
+   present) with at least one row per input transcript.
+4. Re-running without ``--force`` is a no-op skip on chunked output;
+   with ``--force`` it regenerates.
 
-A separate slow/opt-in test (not here) is the place to exercise the real
-1024-dim model — these contracts must stay fast and offline.
+A separate slow/opt-in test (not here) is the place to exercise the
+real 1024-dim model — these contracts must stay fast and offline.
 """
 
 import json
@@ -51,17 +53,33 @@ def _write_transcript(path: Path, video_id: str, text: str) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
+class _FakeTokenizer:
+    """Token-passthrough tokenizer for deterministic chunked encoder fakes.
+
+    One token per whitespace-delimited word — predictable token counts
+    drive the spec 023 sliding-window chunker without paying for a
+    downloaded SentencePiece model.
+    """
+
+    def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+        return [abs(hash(w)) % 32000 for w in text.split()]
+
+    def decode(self, ids: list[int]) -> str:
+        return " ".join(f"t{i}" for i in ids)
+
+
 class _FakeEncoder:
     """Deterministic offline stand-in for sentence-transformers ``encode``.
 
-    Returns a fixed-dimension vector derived from the input text length so
-    that the test does not depend on a downloaded model. The dimension is
-    overridable so we can guard against silent regressions in
-    ``EMBEDDING_DIM``.
+    Returns a fixed-dimension vector derived from the input text length
+    so that the test does not depend on a downloaded model. Exposes a
+    minimal ``tokenizer`` so :func:`reuse_embed.build_chunked_embeddings`
+    can slide its window without a real SentencePiece model.
     """
 
     def __init__(self, dim: int) -> None:
         self._dim = dim
+        self.tokenizer = _FakeTokenizer()
 
     def encode(
         self,
@@ -104,14 +122,15 @@ def nursing_transcripts(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def stub_embed_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Spec 020 F-3 cutover: route invoke_wrapper back to in-process build.
+    """Route invoke_wrapper back to in-process chunked build (spec 023).
 
-    The post-spec-020 ``content embed`` shells out to the isolated
-    ``[embed]`` venv via ``isolated_venv.invoke_wrapper``. For these
+    The post-spec-023 ``content embed`` shells out to the isolated
+    ``[embed]`` venv via ``isolated_venv.invoke_wrapper``, which then
+    invokes ``reuse_embed.build_chunked_embeddings``. For these
     contract tests we want the *contract output* (parquet on disk)
     without paying the cost of spawning a real subprocess — so the
     wrapper invocation is short-circuited to call
-    ``reuse_embed.build_embeddings`` in-process, which the per-test
+    ``build_chunked_embeddings`` in-process, which the per-test
     ``_load_encoder`` monkeypatch already covers.
     """
     from tube_scout.services import isolated_venv, reuse_embed
@@ -128,9 +147,10 @@ def stub_embed_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
         env: dict[str, str] | None = None,
     ) -> dict[str, int]:
         payload = json.loads(stdin_json)
-        return reuse_embed.build_embeddings(
+        return reuse_embed.build_chunked_embeddings(
             transcripts_dir=Path(payload["transcripts_dir"]),
             output_path=Path(payload["output_path"]),
+            department=payload["department"],
             model_name=payload["model_name"],
             force=bool(payload.get("force", False)),
         )
@@ -163,7 +183,7 @@ def test_embed_writes_parquet_with_contract_schema(
     monkeypatch: pytest.MonkeyPatch,
     stub_embed_isolation: None,
 ) -> None:
-    """3 transcripts in → 3-row parquet out, schema matches nc2_matcher."""
+    """3 transcripts in → chunked parquet out per spec 023 R-1 schema."""
     from tube_scout.services import reuse_embed
 
     monkeypatch.setattr(reuse_embed, "_load_encoder", _stub_loader)
@@ -191,13 +211,25 @@ def test_embed_writes_parquet_with_contract_schema(
     assert parquet_path.exists(), f"expected parquet at {parquet_path}"
 
     df = pl.read_parquet(parquet_path)
-    assert df.height == 3, f"expected 3 rows, got {df.height}"
-    assert set(df.columns) == {"video_id", "embedding"}
+    # Spec 023 chunked schema: every short caption yields exactly one
+    # chunk row (n <= window=256), so 3 transcripts → 3 chunk rows.
+    expected_cols = {
+        "video_id",
+        "chunk_index",
+        "department",
+        "chunk_start_token",
+        "chunk_end_token",
+        "vector",
+    }
+    assert expected_cols.issubset(set(df.columns)), (
+        f"expected chunked schema cols {expected_cols}, got {df.columns}"
+    )
     assert df.schema["video_id"] == pl.Utf8
-    assert df.schema["embedding"] == pl.List(pl.Float64)
+    assert df.schema["chunk_index"] == pl.Int32
     assert set(df["video_id"].to_list()) == {"vidA", "vidB", "vidC"}
+    assert df.height >= 3
 
-    first_vec: Iterable[float] = df["embedding"][0].to_list()
+    first_vec: Iterable[float] = df["vector"][0].to_list()
     assert len(list(first_vec)) == 1024, (
         "embedding dimension must equal EMBEDDING_DIM (1024)"
     )
