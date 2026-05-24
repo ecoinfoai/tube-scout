@@ -407,31 +407,44 @@ def test_migrate_v9_fk_off_on_boundary(tmp_path: Path) -> None:
 def test_migrate_v9_partial_failure_rollback(tmp_path: Path) -> None:
     """Mid-transaction failure must ROLLBACK — original DB preserved.
 
-    Simulated by monkey-patching ``conn.execute`` to fail at a known
-    point in the DDL stream. The original ``channel_metadata`` table
-    (with the legacy ``channel_id`` column) must survive and no
+    Simulated by replacing one of the DDL statements in v9.sql with
+    invalid SQL via monkey-patching the module-level
+    ``_V9_SQL_PATH.read_text`` step. The original ``channel_metadata``
+    table (with the legacy ``channel_id`` column) must survive and no
     ``('spec-024','v1')`` stamp must be written.
     """
     db = tmp_path / "rollback.db"
     _seed_v8_database(db)
 
-    original_execute = sqlite3.Connection.execute
-    call_counter = {"n": 0}
+    # Inject a broken v9.sql whose last statement references a
+    # non-existent SOURCE table — SQLite validates the SELECT target
+    # at view-creation time, so this fails mid-transaction and the
+    # runner's ROLLBACK must restore the pre-DDL state.
+    broken_sql = """
+PRAGMA foreign_keys = OFF;
+PRAGMA legacy_alter_table = ON;
+ALTER TABLE channel_metadata RENAME TO _v8_channel_metadata;
+CREATE TABLE channel_metadata (
+    youtube_channel_id TEXT PRIMARY KEY,
+    channel_alias TEXT NOT NULL,
+    title TEXT,
+    country TEXT,
+    privacy_status TEXT,
+    source TEXT NOT NULL,
+    takeout_root_hint TEXT,
+    ingested_at TEXT NOT NULL
+);
+INSERT INTO channel_metadata SELECT * FROM _v8_channel_metadata;
+DROP TABLE _v8_channel_metadata;
+CREATE VIEW v_video_analysis_export AS SELECT * FROM totally_nonexistent_table;
+DROP TABLE this_table_does_not_exist_and_drop_strict_fails;
+"""
+    broken_path = tmp_path / "broken_v9.sql"
+    broken_path.write_text(broken_sql)
 
-    def _flaky_execute(self: sqlite3.Connection, sql: str, *args, **kwargs):
-        call_counter["n"] += 1
-        # Allow BEGIN, PRAGMA, idempotent probe and the first few DDL
-        # statements to run, then explode in the middle of the migration.
-        if (
-            call_counter["n"] > 8
-            and "CREATE VIEW" in sql.upper()
-        ):
-            raise sqlite3.OperationalError(
-                "simulated mid-migration failure for rollback test"
-            )
-        return original_execute(self, sql, *args, **kwargs)
-
-    with patch.object(sqlite3.Connection, "execute", _flaky_execute):
+    with patch(
+        "tube_scout.storage.migrate._V9_SQL_PATH", broken_path
+    ):
         with pytest.raises(sqlite3.OperationalError):
             migrate_to_v9(db)
 

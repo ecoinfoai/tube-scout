@@ -34,6 +34,7 @@ _V5_SQL_PATH = Path(__file__).parent / "migrations" / "v5.sql"
 _V6_SQL_PATH = Path(__file__).parent / "migrations" / "v6.sql"
 _V7_SQL_PATH = Path(__file__).parent / "migrations" / "v7.sql"
 _V8_SQL_PATH = Path(__file__).parent / "migrations" / "v8.sql"
+_V9_SQL_PATH = Path(__file__).parent / "migrations" / "v9.sql"
 
 # Spec 020 F-5: ``_schema_version`` (spec 011 authoritative form) replaces
 # the buggy ``schema_version`` (no-underscore) table spec 019 used to
@@ -677,6 +678,119 @@ def migrate_to_v8(db_path: Path) -> None:
             conn.execute(
                 "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
                 "VALUES ('spec-023b', 'v1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+            )
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+
+
+_V9_PRECONDITION_MESSAGE = (
+    "channel_metadata table missing — fresh DB requires base schema. "
+    "Run `tube-scout collect ingest --department <alias>` first to "
+    "populate the v4+ schema (spec 011/013/017/018), then retry."
+)
+
+
+def migrate_to_v9(db_path: Path) -> None:
+    """spec 024: rename channel_metadata.channel_id → youtube_channel_id.
+
+    Also creates the two operator-facing export VIEWs
+    (``v_video_analysis_export`` and ``v_pair_analysis_export``) that
+    Stream W (FR-019) consumes. The migration follows the rename-copy-
+    drop pattern established by spec 022 F13 (v6.sql) so the column
+    move is explicit, auditable, and idempotent.
+    Stamps ``_schema_version`` with ``('spec-024', 'v1')`` after a
+    successful COMMIT.
+    See ``specs/024-reuse-enrichment-cleanup/contracts/sqlite_schema_v9.md``
+    for the full boundary contract.
+    Boundary contract:
+    * Idempotent: if ``_schema_version`` already contains a
+      ``('spec-024', 'v1')`` row, the function returns immediately
+      without touching the schema or writing a backup.
+    * Tolerates a missing ``_schema_version`` table (e.g. a fresh DB
+      that never ran an earlier migration); the SQL file creates the
+      table ``IF NOT EXISTS`` before the stamp INSERT.
+    * Requires ``channel_metadata`` to exist — otherwise raises
+      :class:`MigrationPreconditionError` (a fresh DB that has not
+      run the spec 013 ingest path).
+    * Writes ``<db_path>.v8.bak`` (an out-of-band byte-identical copy)
+      before any DDL runs, mirroring the v8 runner's ``.v7.bak``
+      precedent so a manual rollback is always possible.
+    * Wraps the entire SQL file in a single ``BEGIN`` / ``COMMIT`` so
+      a mid-migration failure rolls back cleanly (no half-applied
+      state).
+
+    Args:
+        db_path: Filesystem path to the SQLite database to upgrade.
+
+    Raises:
+        FileNotFoundError: ``db_path`` does not exist on disk.
+        MigrationPreconditionError: The ``channel_metadata`` table is
+            absent from the database (pre-ingest state). A missing
+            ``_schema_version`` table alone is *not* a precondition
+            failure — the runner creates it.
+        sqlite3.Error: An underlying SQLite execution failure occurred
+            (the transaction is rolled back before the exception
+            propagates).
+    """
+    db_path = Path(db_path)
+    if not db_path.exists():
+        raise FileNotFoundError(f"Database file not found at {db_path}")
+
+    # Idempotent guard: if v9 stamp is already present, this is a no-op.
+    # A missing ``_schema_version`` table surfaces as
+    # ``OperationalError: no such table`` — that is a legitimate
+    # boundary case (fresh DB, never migrated) and must fall through to
+    # the precondition check instead of crashing.
+    check_conn = sqlite3.connect(str(db_path))
+    try:
+        try:
+            row = check_conn.execute(
+                "SELECT 1 FROM _schema_version "
+                "WHERE spec='spec-024' AND version='v1'"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if row is not None:
+            return
+    finally:
+        check_conn.close()
+
+    # Precondition: channel_metadata must exist.
+    pre_conn = sqlite3.connect(str(db_path))
+    try:
+        tables = {
+            r[0]
+            for r in pre_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "channel_metadata" not in tables:
+            raise MigrationPreconditionError(_V9_PRECONDITION_MESSAGE)
+    finally:
+        pre_conn.close()
+
+    # Out-of-band backup before any destructive DDL (parity with the
+    # v6/v7/v8 .v5.bak / .v6.bak / .v7.bak precedents).
+    backup_path = db_path.with_suffix(db_path.suffix + ".v8.bak")
+    shutil.copy2(db_path, backup_path)
+
+    # Apply v9.sql inside an explicit transaction (autocommit mode).
+    conn = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("BEGIN")
+        try:
+            sql_text = _V9_SQL_PATH.read_text(encoding="utf-8")
+            for stmt in _split_statements(sql_text):
+                conn.execute(stmt)
+            # Stamp the migration in the authoritative version table.
+            conn.execute(
+                "INSERT OR IGNORE INTO _schema_version (spec, version, applied_at) "
+                "VALUES ('spec-024', 'v1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
             )
             conn.execute("COMMIT")
         except BaseException:
