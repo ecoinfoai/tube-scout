@@ -73,6 +73,9 @@ ml = [
 # emission paths (department_report.py / bundle_report.py).
 pdf = [
     "weasyprint>=62.0",
+    # spec 024 FR-013 — Korean reuse-metrics-guide Markdown → HTML → PDF
+    # rendering via services/reuse_metrics_guide.py::render_pdf (R-9).
+    "markdown>=3.5",
 ]
 # ─── 격리 venv 운영 정책 (spec 020 F-3 / Clarifications Q4 / B-4) ───
 # [asr] 와 [embed] 는 둘 다 CUDA 런타임(ctranslate2 / torch)을 dlopen 하지만

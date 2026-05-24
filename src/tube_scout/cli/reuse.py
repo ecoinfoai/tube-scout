@@ -48,13 +48,23 @@ from tube_scout.storage.migrate import (
     migrate_to_v9,
 )
 
-__all__ = ["analyze", "app", "rebuild", "status"]
+__all__ = ["analyze", "app", "metrics_guide_app", "rebuild", "status"]
 
 app = typer.Typer(
     name="reuse",
     help="Department-scope reuse detection (spec 019).",
     no_args_is_help=True,
 )
+
+# Spec 024 Stream V (T035): metrics-guide subcommand group. Mounted as
+# ``tube-scout reuse metrics-guide <command>`` so the operator-facing
+# PDF render path stays adjacent to ``reuse analyze`` / ``reuse status``.
+metrics_guide_app = typer.Typer(
+    name="metrics-guide",
+    help="Render the 교무과 facing 메트릭 산출 설명서 (FR-013).",
+    no_args_is_help=True,
+)
+app.add_typer(metrics_guide_app, name="metrics-guide")
 
 
 # Accepts ``YYYY-MM-DD`` or ``YYYY-MM-DDTHH:MM:SS`` per cli-commands.md §2.
@@ -1144,6 +1154,87 @@ def _print_graceful(message: str) -> None:
     from rich.console import Console  # noqa: PLC0415 — lazy by design
 
     Console().print(f"[yellow]{message}[/yellow]")
+
+
+# ---------------------------------------------------------------------------
+# Spec 024 Stream V (T035): ``reuse metrics-guide render`` subcommand
+# Contract: contracts/reuse_metrics_guide_cli.md
+# ---------------------------------------------------------------------------
+
+
+@metrics_guide_app.command("render")
+def metrics_guide_render(
+    source: Annotated[
+        Path,
+        typer.Option(
+            "--source",
+            help="Source Markdown path. Default: docs/reuse-metrics-guide.md.",
+        ),
+    ] = Path("docs/reuse-metrics-guide.md"),
+    output: Annotated[
+        Path,
+        typer.Option(
+            "--output",
+            help="Output PDF path. Default: docs/reuse-metrics-guide.pdf.",
+        ),
+    ] = Path("docs/reuse-metrics-guide.pdf"),
+) -> None:
+    """Render the Korean metrics-guide Markdown to PDF (FR-013, FR-014).
+
+    Exit codes (contracts/reuse_metrics_guide_cli.md §"Exit codes"):
+      * 0 — success
+      * 2 — argv error (typer-managed)
+      * 11 — source Markdown missing
+      * 12 — output write failure (OSError)
+      * 13 — markdown or weasyprint library missing
+    """
+    import time  # noqa: PLC0415 — lazy by design
+    from tube_scout.services.reuse_metrics_guide import (  # noqa: PLC0415
+        render_pdf,
+    )
+
+    if not source.exists():
+        typer.echo(
+            f"source not found: {source}",
+            err=True,
+        )
+        typer.echo(
+            "한국어 안내: 가이드 Markdown 파일이 존재하지 않습니다. "
+            "spec 024 Phase 4 T033 가 적용된 브랜치인지 확인하세요.",
+            err=True,
+        )
+        raise typer.Exit(code=11)
+
+    start = time.perf_counter()
+    try:
+        ok = render_pdf(source, output)
+    except OSError as exc:
+        typer.echo(
+            f"output write failed: {output} ({exc})",
+            err=True,
+        )
+        typer.echo(
+            "한국어 안내: 출력 경로의 쓰기 권한 또는 디스크 공간을 확인하세요.",
+            err=True,
+        )
+        raise typer.Exit(code=12) from None
+
+    if not ok:
+        typer.echo(
+            "PDF rendering libraries unavailable (markdown or weasyprint).",
+            err=True,
+        )
+        typer.echo(
+            "한국어 안내: PDF 변환은 `uv sync --extra pdf` 후 재생성 가능합니다.",
+            err=True,
+        )
+        raise typer.Exit(code=13)
+
+    elapsed = time.perf_counter() - start
+    size_kb = output.stat().st_size / 1024.0
+    typer.echo(
+        f"PDF rendered: {output} ({size_kb:.1f} KB, {elapsed:.1f}s)"
+    )
 
 
 if __name__ == "__main__":  # pragma: no cover — module-level dispatcher
