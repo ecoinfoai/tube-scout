@@ -54,7 +54,7 @@
 
     <section>
         <h2>의심 쌍 상위 {{ pair_rows | length }} 건</h2>
-        <table>
+        <table id="pair-table">
             <thead>
                 <tr>
                     <th class="numeric">#</th>
@@ -69,7 +69,7 @@
                     <th>review</th>
                 </tr>
             </thead>
-            <tbody>
+            <tbody class="pair-rows">
                 {% for pair in pair_rows %}
                 <tr{% if pair.visually_demoted %} class="visually-demoted"{% endif %}>
                     <td class="numeric">{{ loop.index }}</td>
@@ -87,6 +87,62 @@
             </tbody>
         </table>
     </section>
+
+    {% if enrichment_summary %}
+    <section id="reuse-pattern-distribution">
+        <h2>재사용 패턴 분포</h2>
+        {% if enrichment_summary.pattern_counts %}
+        <table>
+            <thead><tr><th>패턴</th><th class="numeric">건수</th></tr></thead>
+            <tbody>
+            {% for pattern, count in enrichment_summary.pattern_counts.items() %}
+                <tr><td>{{ pattern }}</td><td class="numeric">{{ count }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p>분류된 패턴이 없습니다 (Layer A 통과 + 주차 메타 보유 페어 0건).</p>
+        {% endif %}
+    </section>
+
+    <section id="layer-action-distribution">
+        <h2>Layer A/B/C/D 작동 분포</h2>
+        <table>
+            <thead><tr><th>Layer</th><th>action</th><th class="numeric">건수</th></tr></thead>
+            <tbody>
+            {% for layer, actions in enrichment_summary.layer_action_counts.items() %}
+                {% for action, count in actions.items() %}
+                    <tr><td>Layer {{ layer }}</td><td>{{ action }}</td><td class="numeric">{{ count }}</td></tr>
+                {% endfor %}
+            {% endfor %}
+            </tbody>
+        </table>
+    </section>
+
+    <section id="grade-distribution">
+        <h2>등급 분포 (critical / high / moderate / normal)</h2>
+        <table>
+            <thead><tr><th>grade</th><th class="numeric">건수</th></tr></thead>
+            <tbody>
+            {% for grade, count in enrichment_summary.grade_counts.items() %}
+                <tr><td class="grade-{{ grade }}">{{ grade }}</td><td class="numeric">{{ count }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </section>
+
+    <section id="suspicion-score-distribution">
+        <h2>의심 점수 분포 (0~100, 10 bin)</h2>
+        <table>
+            <thead><tr><th>bin</th><th class="numeric">건수</th></tr></thead>
+            <tbody>
+            {% for label, count in enrichment_summary.score_histogram %}
+                <tr><td>{{ label }}</td><td class="numeric">{{ count }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </section>
+    {% endif %}
 
     <footer>
         Generated {% if generated_at %}{{ generated_at }}{% else %}{{ ended_at or started_at }}{% endif %} by <code>tube-scout reuse analyze</code>.

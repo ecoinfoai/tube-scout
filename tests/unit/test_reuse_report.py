@@ -70,20 +70,21 @@ _FP_DISTANCE_THRESHOLD: int = 50
 
 
 class _TableRowCounter(HTMLParser):
-    """Count ``<tr>`` tags inside any element that semantically holds rows.
+    """Count ``<tr>`` tags inside the pair-rows tbody (spec 023 + 024).
 
-    Picks up ``<tbody>`` first when present (template is expected to
-    use a proper table). When no ``<tbody>`` is present the counter
-    falls back to counting top-level ``<tr>`` tags minus a single
-    header row, so the contract assertion (count of pair rows) survives
-    template churn that drops ``<tbody>`` (Constitution §3.3 — tolerate
-    layout details, fix the contract).
+    Prefers ``<tbody class="pair-rows">`` (the dedicated pair table)
+    so the spec 024 enrichment summary sections that introduce
+    additional ``<tbody>`` blocks do not pollute the count. Falls
+    back to first-encountered ``<tbody>`` (legacy templates), then
+    to top-level ``<tr>`` count minus a single header row.
     """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._depth_in_tbody: int = 0
+        self._depth_in_pair_tbody: int = 0
         self.rows_in_tbody: int = 0
+        self.rows_in_pair_tbody: int = 0
         self.rows_anywhere: int = 0
 
     def handle_starttag(
@@ -91,28 +92,40 @@ class _TableRowCounter(HTMLParser):
     ) -> None:
         if tag == "tbody":
             self._depth_in_tbody += 1
+            attr_dict = {k: v for k, v in attrs}
+            classes = (attr_dict.get("class") or "").split()
+            if "pair-rows" in classes:
+                self._depth_in_pair_tbody += 1
         elif tag == "tr":
             self.rows_anywhere += 1
+            if self._depth_in_pair_tbody > 0:
+                self.rows_in_pair_tbody += 1
             if self._depth_in_tbody > 0:
                 self.rows_in_tbody += 1
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "tbody" and self._depth_in_tbody > 0:
-            self._depth_in_tbody -= 1
+        if tag == "tbody":
+            if self._depth_in_pair_tbody > 0:
+                self._depth_in_pair_tbody -= 1
+            if self._depth_in_tbody > 0:
+                self._depth_in_tbody -= 1
 
 
 def _count_pair_rows(html: str) -> int:
     """Return the number of pair rows in ``html``.
 
-    Prefer ``<tbody><tr>`` count; fall back to ``<tr>`` count minus
-    one (assumed header row) when ``<tbody>`` is absent.
+    Priority order:
+        1. ``<tbody class="pair-rows">`` count (spec 023 + 024 idiom).
+        2. Any ``<tbody>`` count (legacy single-table templates).
+        3. Top-level ``<tr>`` count minus a single header row.
     """
     parser = _TableRowCounter()
     parser.feed(html)
+    if parser.rows_in_pair_tbody > 0:
+        return parser.rows_in_pair_tbody
     if parser.rows_in_tbody > 0:
         return parser.rows_in_tbody
     if parser.rows_anywhere > 0:
-        # Header row in <thead> or top-level <tr>.
         return max(parser.rows_anywhere - 1, 0)
     return 0
 

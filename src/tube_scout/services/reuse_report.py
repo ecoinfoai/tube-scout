@@ -170,6 +170,7 @@ def generate_report(
     all_pairs = _fetch_pairs(db_path, run_id, limit=None)
     top_pairs = all_pairs if top_n == 0 else all_pairs[:top_n]
     run_meta = _fetch_run_meta(db_path, run_id)
+    enrichment_summary = _summarize_enrichment(db_path, run_id)
 
     index_html_path = output_dir / "index.html"
     report_data_path = output_dir / "report-data.json"
@@ -182,6 +183,7 @@ def generate_report(
         pair_rows=top_pairs,
         pair_total=len(all_pairs),
         top_n=top_n,
+        enrichment_summary=enrichment_summary,
     )
 
     _atomic_write_json(
@@ -306,6 +308,7 @@ def _render_index_html(
     pair_rows: list[dict[str, Any]],
     pair_total: int,
     top_n: int,
+    enrichment_summary: dict[str, Any] | None = None,
 ) -> None:
     """Render the index.html.j2 template into ``path``.
 
@@ -318,6 +321,10 @@ def _render_index_html(
         pair_total: Total threshold-passing pair count (for the
             "표시 건수" caption — independent of ``pair_rows`` length).
         top_n: Effective ``top_n`` argument (0 means "전수").
+        enrichment_summary: Spec 024 enrichment aggregates (4 surfaces
+            — pattern distribution, layer-action distribution, grade
+            distribution, suspicion histogram). Always supplied in
+            production; tests may pass ``None`` to skip the section.
     """
     env = Environment(
         loader=FileSystemLoader(str(_TEMPLATE_DIR)),
@@ -340,8 +347,120 @@ def _render_index_html(
         pair_rows=pair_rows,
         pair_total=pair_total,
         top_n=top_n,
+        enrichment_summary=enrichment_summary or {},
     )
     path.write_text(html, encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Spec 024 T028 — enrichment summary aggregates for the 4 new surfaces
+# ---------------------------------------------------------------------------
+
+
+_SCORE_BINS: tuple[tuple[int, int], ...] = (
+    (0, 10), (10, 20), (20, 30), (30, 40), (40, 50),
+    (50, 60), (60, 70), (70, 80), (80, 90), (90, 100),
+)
+
+
+def _summarize_enrichment(db_path: Path, run_id: str) -> dict[str, Any]:
+    """Aggregate spec 024 enrichment counts for the report's 4 surfaces.
+
+    Returns a dict shaped as:
+
+        {
+          "pattern_counts": {<pattern>: int, ...},
+          "layer_action_counts": {<layer>: {<action>: int}, ...},
+          "grade_counts": {"critical": int, "high": int, ...},
+          "score_histogram": [(label, count), ...]  # 10 bins
+        }
+
+    Args:
+        db_path: SQLite v9 database.
+        run_id: Restrict the aggregate to a single run.
+
+    Returns:
+        Aggregated counts as plain Python dicts/lists ready for
+        Jinja2 rendering.
+    """
+    conn = _open_readonly(db_path)
+    try:
+        # Spec 024 enrichment columns may be absent on legacy fixtures
+        # (pre-v2 DBs, mocked test schemas). Probe column existence and
+        # fall back to an empty summary so the report still renders.
+        existing_cols = {
+            row["name"]
+            for row in conn.execute(
+                "PRAGMA table_info('comparison_results')"
+            ).fetchall()
+        }
+        required = {
+            "reuse_pattern", "grade", "suspicion_score", "layer_attribution"
+        }
+        if not required.issubset(existing_cols):
+            return {
+                "pattern_counts": {},
+                "layer_action_counts": {"A": {}, "B": {}, "C": {}, "D": {}},
+                "grade_counts": {
+                    "critical": 0, "high": 0, "moderate": 0, "normal": 0
+                },
+                "score_histogram": [
+                    (f"{low}-{high}", 0) for (low, high) in _SCORE_BINS
+                ],
+            }
+        rows = conn.execute(
+            "SELECT reuse_pattern, grade, suspicion_score, layer_attribution "
+            "FROM comparison_results WHERE run_id = ?",
+            (run_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    pattern_counts: dict[str, int] = {}
+    grade_counts: dict[str, int] = {
+        "critical": 0, "high": 0, "moderate": 0, "normal": 0
+    }
+    layer_action_counts: dict[str, dict[str, int]] = {
+        "A": {}, "B": {}, "C": {}, "D": {}
+    }
+    histogram: list[int] = [0] * len(_SCORE_BINS)
+
+    for row in rows:
+        pattern = row["reuse_pattern"]
+        if pattern:
+            pattern_counts[pattern] = pattern_counts.get(pattern, 0) + 1
+        grade = row["grade"]
+        if grade in grade_counts:
+            grade_counts[grade] += 1
+        score = row["suspicion_score"]
+        if score is not None:
+            for idx, (low, high) in enumerate(_SCORE_BINS):
+                if low <= score < high or (idx == len(_SCORE_BINS) - 1 and score == high):
+                    histogram[idx] += 1
+                    break
+        attribution_json = row["layer_attribution"]
+        if attribution_json:
+            try:
+                parsed = json.loads(attribution_json)
+            except (json.JSONDecodeError, TypeError):
+                parsed = []
+            for item in parsed:
+                layer = item.get("layer")
+                action = item.get("action")
+                if layer in layer_action_counts and action:
+                    bucket = layer_action_counts[layer]
+                    bucket[action] = bucket.get(action, 0) + 1
+
+    score_histogram = [
+        (f"{low}-{high}", histogram[idx])
+        for idx, (low, high) in enumerate(_SCORE_BINS)
+    ]
+    return {
+        "pattern_counts": pattern_counts,
+        "layer_action_counts": layer_action_counts,
+        "grade_counts": grade_counts,
+        "score_histogram": score_histogram,
+    }
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
