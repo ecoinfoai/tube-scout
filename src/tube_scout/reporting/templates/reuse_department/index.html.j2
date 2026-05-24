@@ -32,6 +32,14 @@
 <body>
     <h1>학과 풀 재사용 분석 보고서</h1>
 
+    {# Spec 024 FR-014: top-of-page link to the operator-facing metrics guide. #}
+    {# PDF wins when both exist (better print/readability for 교무과 meetings). #}
+    {% if metrics_guide_pdf_exists %}
+    <p class="metrics-guide-link"><a href="docs/reuse-metrics-guide.pdf">📖 메트릭 산출 방식 보기 (PDF)</a></p>
+    {% elif metrics_guide_md_exists %}
+    <p class="metrics-guide-link"><a href="docs/reuse-metrics-guide.md">📖 메트릭 산출 방식 보기 (Markdown)</a></p>
+    {% endif %}
+
     <section class="meta">
         <h2>분석 회차 메타</h2>
         <dl>

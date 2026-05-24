@@ -300,6 +300,23 @@ def _fetch_run_meta(db_path: Path, run_id: str) -> dict[str, Any]:
     return dict(row)
 
 
+def _detect_metrics_guide_presence() -> tuple[bool, bool]:
+    """Probe ``docs/`` for the spec 024 metrics-guide artifacts (FR-014).
+
+    Returns:
+        Tuple ``(pdf_exists, md_exists)``. Both are computed against
+        :func:`Path.cwd` because the report HTML embeds *relative*
+        links (``href="docs/reuse-metrics-guide.{pdf,md}"``) — the
+        operator opens the HTML inside the same repo root where
+        ``docs/`` lives. Tests that need to control the detection
+        ``monkeypatch.chdir`` to a fake tree.
+    """
+    docs_dir = Path("docs")
+    pdf_exists = (docs_dir / "reuse-metrics-guide.pdf").exists()
+    md_exists = (docs_dir / "reuse-metrics-guide.md").exists()
+    return pdf_exists, md_exists
+
+
 def _render_index_html(
     path: Path,
     *,
@@ -331,6 +348,12 @@ def _render_index_html(
         autoescape=select_autoescape(["html", "xml"]),
     )
     template = env.get_template(_INDEX_TEMPLATE_NAME)
+    # Spec 024 FR-014 — embed the "메트릭 산출 방식 보기" link at the top
+    # of the report when either docs/reuse-metrics-guide.{pdf,md} is
+    # present on disk. PDF wins when both exist.
+    metrics_guide_pdf_exists, metrics_guide_md_exists = (
+        _detect_metrics_guide_presence()
+    )
     html = template.render(
         run_id=run_id,
         department=run_meta.get("department", ""),
@@ -348,6 +371,8 @@ def _render_index_html(
         pair_total=pair_total,
         top_n=top_n,
         enrichment_summary=enrichment_summary or {},
+        metrics_guide_pdf_exists=metrics_guide_pdf_exists,
+        metrics_guide_md_exists=metrics_guide_md_exists,
     )
     path.write_text(html, encoding="utf-8")
 
