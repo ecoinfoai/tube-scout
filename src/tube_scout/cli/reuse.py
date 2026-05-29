@@ -711,6 +711,29 @@ def analyze(
                 err=True,
             )
 
+    # ── Spec 024 enrichment: spec 011 권위 analysis columns ──────────
+    # The Rust worker writes only the raw 4-tier signals + match_spans;
+    # the operator-facing grade / suspicion_score / i6-i8 / reuse_pattern
+    # / layer_attribution columns are computed here, right after the
+    # worker ends (data-model.md §4.1). Without this call every run
+    # leaves those columns NULL and the report + admin UI grade surface
+    # is empty (spec 024 audit, 2026-05-30). A DB-level fault is surfaced
+    # but must not mask the analyze success so the operator still gets
+    # the raw-signal report; a genuine config error (missing policy)
+    # propagates so it is loud, not silently swallowed.
+    if outcome.status == "success" and outcome.pairs_total > 0:
+        try:
+            reuse_orchestrator._apply_enrichment_layer(
+                db_path=db_path,
+                run_id=outcome.run_id,
+                department_alias=department,
+            )
+        except sqlite3.Error as exc:
+            typer.echo(
+                f"Spec 024 enrichment failed for run {outcome.run_id}: {exc}",
+                err=True,
+            )
+
     # ── Render the report on a clean success ─────────────────────────
     # The orchestrator pre-populates ``outcome.report_path`` with the
     # predicted destination so the audit row is truthful even before

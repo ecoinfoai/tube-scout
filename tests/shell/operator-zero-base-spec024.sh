@@ -108,11 +108,25 @@ if [ "$RUN_COUNT" -lt 2 ]; then
     exit 3
 fi
 
-# I2 enrichment NULL 0% on 적격 페어 (i6 >= 30s 면 suspicion_score 산출 의무).
+# I2 enrichment 적재 검증. 두 단계로 나눈다:
+#   (a) enrichment 자체가 돌았는가 — layer_attribution 는 Layer-A 제외
+#       페어까지 포함해 *모든* enrich 된 행에 기록되므로, 한 행도 없으면
+#       enrichment 훅이 호출조차 안 된 것이다. 옛 게이트는 이 경우를
+#       못 잡았다: i6 가 전부 NULL 이면 `NULL >= 30` 이 거짓이 되어
+#       (b) 의 COUNT 가 공허하게 0 → PASS (spec 024 audit, 2026-05-30).
+#   (b) 적격 페어(i6 >= 30s)의 suspicion_score 는 모두 산출돼 있어야 한다.
+ENRICHED_ROWS=$(sqlite3 "$DB" "SELECT COUNT(*) FROM comparison_results \
+    WHERE layer_attribution IS NOT NULL")
+echo "    I2a enrichment 실행 행수 (layer_attribution NOT NULL): ${ENRICHED_ROWS}"
+if [ "$ENRICHED_ROWS" -eq 0 ]; then
+    echo "I2 FAIL: layer_attribution 이 모든 페어에서 NULL — enrichment 훅이 reuse analyze 경로에서 호출되지 않음 (CLI 미배선)" >&2
+    exit 4
+fi
 NULL_ON_ELIGIBLE=$(sqlite3 "$DB" "SELECT COUNT(*) FROM comparison_results \
-    WHERE i6_longest_contiguous_seconds >= 30 \
+    WHERE i6_longest_contiguous_seconds IS NOT NULL \
+    AND i6_longest_contiguous_seconds >= 30 \
     AND suspicion_score IS NULL")
-echo "    I2 enrichment NULL on 적격 페어: ${NULL_ON_ELIGIBLE}"
+echo "    I2b enrichment NULL on 적격 페어: ${NULL_ON_ELIGIBLE}"
 if [ "$NULL_ON_ELIGIBLE" -ne 0 ]; then
     echo "I2 FAIL: ${NULL_ON_ELIGIBLE} 적격 페어 (i6 >= 30s) 의 suspicion_score IS NULL — Stream X enrichment 미적재" >&2
     exit 4

@@ -38,6 +38,7 @@ from typing import Any, Protocol
 import polars as pl
 
 from tube_scout.models.reuse_v2 import ChunkSpec
+from tube_scout.services.synthetic_ids import is_synthetic_video_id
 from tube_scout.storage import parquet_store
 
 DEFAULT_MODEL: str = "intfloat/multilingual-e5-large"
@@ -113,6 +114,11 @@ def _read_transcripts(transcripts_dir: Path) -> list[tuple[str, str]]:
         video_id = d.get("video_id")
         if not isinstance(video_id, str) or not video_id:
             raise ValueError(f"transcript {fp} missing 'video_id'")
+
+        # Skip operator-seeded synthetic fixtures so they never enter the
+        # embeddings parquet and contaminate real analysis (spec 024 audit).
+        if is_synthetic_video_id(video_id):
+            continue
 
         segments = d.get("segments") or []
         parts: list[str] = []
