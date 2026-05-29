@@ -8,10 +8,13 @@ extra) each live in a dedicated venv under
 leak into the main process.
 
 The main process invokes wrappers via :func:`invoke_wrapper`, which runs
-``uv run --project <repo-root> --python <venv>/bin/python -m <module>``
-and parses the wrapper's final stdout line as JSON. Exit codes follow
-the Rust-worker convention (0 = success, 1 = user fault, 2 = system
-fault) so retry policy stays consistent across language boundaries.
+the isolated venv's interpreter directly (``<venv>/bin/python -m
+<module>``) and parses the wrapper's final stdout line as JSON. (Spec 022
+F11: it deliberately does NOT wrap with ``uv run --project`` — that
+re-resolves sys.path back to the lean main ``.venv`` and breaks the heavy
+ML imports.) Exit codes follow the Rust-worker convention (0 = success,
+1 = user fault, 2 = system fault) so retry policy stays consistent across
+language boundaries.
 
 Constitution II (Fail-Fast): every non-zero exit raises a typed
 exception with the wrapper's English stderr forwarded — no silent
@@ -237,9 +240,11 @@ def invoke_wrapper(
 ) -> dict[str, Any]:
     """Invoke a wrapper module in an isolated venv.
 
-    Calls ``uv run --project <repo-root> --python <venv>/bin/python -m
-    <module>``, piping ``stdin_json`` to the wrapper's stdin. Parses the
-    last stdout line as JSON and returns the resulting dict. Earlier
+    Calls the isolated venv's interpreter directly
+    (``<venv>/bin/python -m <module>``), piping ``stdin_json`` to the
+    wrapper's stdin. Parses the last stdout line as JSON and returns the
+    resulting dict. (Spec 022 F11: it does NOT use ``uv run --project``,
+    which would re-resolve sys.path to the lean main ``.venv``.) Earlier
     stdout lines (progress events) are discarded; wrappers should emit
     progress on stderr per R-2.
 

@@ -39,8 +39,17 @@ def _normalize_indicators(
     duration_a_seconds: float,
     duration_b_seconds: float,
     total_terms_b: int,
+    unavailable_indicators: frozenset[str] = frozenset(),
 ) -> dict[str, float]:
-    """Normalise indicators to [0, 1] per contracts/enrichment_columns.md."""
+    """Normalise indicators to [0, 1] per contracts/enrichment_columns.md.
+
+    ``unavailable_indicators`` lists indicator keys whose underlying
+    signal cannot be trusted for this pair (e.g. i3/i4 placeholders
+    pending the spec 025 NLP layer, or duration-normalised i5/i6 when
+    duration metadata is absent). Each such key is forced to ``0.0`` so
+    it contributes nothing — see the inline note below for why this
+    matters for the *inverted* drift indicators.
+    """
     min_duration = max(min(duration_a_seconds, duration_b_seconds), 1.0)
     i4_total = max(total_terms_b, 1)
     # Spec 011 (tasks.md T038a): i3 / i4 / i5 are *drift* indicators — low
@@ -51,7 +60,7 @@ def _normalize_indicators(
     i3_norm = max(0.0, min(1.0, i3_change_rate))
     i4_norm = max(0.0, min(1.0, i4_new_term_count / i4_total))
     i5_norm = max(0.0, min(1.0, i5_duration_diff_seconds / min_duration))
-    return {
+    norm = {
         "i1": max(0.0, min(1.0, i1_cosine)),
         "i2": max(0.0, min(1.0, i2_subtitle_jaccard)),
         "i3": 1.0 - i3_norm,
@@ -61,6 +70,16 @@ def _normalize_indicators(
         "i7": max(0.0, min(1.0, i7_distribution_dispersion)),
         "i8": max(0.0, min(1.0, i8_position_diversity)),
     }
+    # spec 024 fix: an indicator marked *unavailable* contributes 0.0 —
+    # NOT its inverted-from-zero full weight. The drift indicators i3/i4/i5
+    # are inverted above (1 - norm), so a placeholder zero (i3=i4=0) would
+    # otherwise resolve to 1.0 and floor a fixed +weight onto EVERY pair's
+    # suspicion score (i3+i4 = +15 pts by default), inflating grades. Same
+    # for duration-normalised i5/i6 when duration metadata is missing.
+    for key in unavailable_indicators:
+        if key in norm:
+            norm[key] = 0.0
+    return norm
 
 
 def compute_suspicion_score(
@@ -78,6 +97,7 @@ def compute_suspicion_score(
     total_terms_b: int,
     layer_attribution: list[LayerAttribution],
     policy: PolicyConfig,
+    unavailable_indicators: frozenset[str] = frozenset(),
 ) -> float:
     """Return the spec 011 권위 weighted suspicion score in [0.0, 100.0].
 
@@ -102,6 +122,10 @@ def compute_suspicion_score(
         layer_attribution: Layer A/B/C/D attribution list (Layer C
             demote affects :func:`map_grade`, NOT this function).
         policy: :class:`PolicyConfig` carrying ``suspicion_score_weights``.
+        unavailable_indicators: Indicator keys (e.g. ``{"i3", "i4"}``)
+            whose underlying signal is not trustworthy for this pair;
+            each is forced to ``0.0`` contribution rather than its
+            inverted-from-zero full weight (spec 024 floor fix).
 
     Returns:
         Weighted composite in [0.0, 100.0]. Clamped at the boundary.
@@ -123,6 +147,7 @@ def compute_suspicion_score(
         duration_a_seconds=duration_a_seconds,
         duration_b_seconds=duration_b_seconds,
         total_terms_b=total_terms_b,
+        unavailable_indicators=unavailable_indicators,
     )
     raw = sum(weights[k] * norm[k] for k in norm)
     return max(0.0, min(100.0, raw))

@@ -436,7 +436,8 @@ class TimeAxisResult(BaseModel):
 
     Attributes:
         i6_longest_contiguous_seconds: I-6: length of the longest matching span.
-        i7_distribution_dispersion: I-7: dispersion of span lengths (stdev-based).
+        i7_distribution_dispersion: I-7: positional dispersion of spans along
+            the video-A timeline, stdev-of-bucket-counts based (1=even, 0=clustered).
         i8_position_diversity: I-8: spread across early/middle/late timeline thirds.
         spans: All matching spans found by segment alignment.
     """
@@ -850,8 +851,9 @@ class EnrichmentResult(BaseModel):
         pair_id: Primary key from ``comparison_results.id``.
         i6_longest_contiguous_seconds: Longest contiguous match seconds
             from match_spans; NULL when Layer A excludes the pair.
-        i7_distribution_dispersion: Stddev/mean of match-span lengths;
-            NULL when Layer A excludes the pair.
+        i7_distribution_dispersion: Positional dispersion of spans along the
+            video-A timeline (stdev/mean of per-bucket span-midpoint counts,
+            1=spread evenly, 0=clustered); NULL when Layer A excludes the pair.
         i8_position_diversity: Spread across early/middle/late thirds
             in [0.0, 1.0]; NULL when Layer A excludes the pair.
         suspicion_score: Weighted i1..i8 composite in [0.0, 100.0];

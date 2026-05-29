@@ -158,6 +158,7 @@ markers = [
     "perf: marks performance baseline tests (run explicitly with '-m perf')",
     "gpu: requires real GPU + isolated venvs (spec 022 quickstart only)",
     "real_archive: requires a real Google Takeout export on disk",
+    "integration: marks integration tests (cross-module / DB-backed)",
 ]
 # Default deselect — `slow`-marked tests (archive + ASR + faster-whisper)
 # are excluded from `uv run pytest` because they peak above the 10 GiB

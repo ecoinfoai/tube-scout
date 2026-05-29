@@ -1225,10 +1225,18 @@ def _apply_enrichment_layer(
 
             # Compute i6/i7/i8 from match_spans before Layer A check.
             i6 = compute_i6_longest_contiguous(spans)
-            video_length = max(duration_a, 1.0)
+            # spec 024 fix: pass the REAL duration_a (do NOT floor to 1.0s).
+            # compute_i7/i8 already return 0.0 when video_length <= 0, so a
+            # missing-duration pair yields honest 0.0 position metrics
+            # instead of degenerate values computed against a fake 1.0s.
+            video_length = duration_a
             i7 = compute_i7_distribution_dispersion(spans, video_length)
             i8 = compute_i8_position_diversity(spans, video_length)
-            tier1_cosine = pair["tier1_cosine_score"] or 0.0
+            # spec 024: tier1 cosine from the Rust GEMM is mathematically in
+            # [-1, 1]; clamp to [0, 1] so the synthetic ComparisonResult's
+            # i2_cosine_similarity Field(ge=0, le=1) never rejects a slightly
+            # out-of-range float and aborts the whole enrichment transaction.
+            tier1_cosine = max(0.0, min(1.0, pair["tier1_cosine_score"] or 0.0))
             # spec 024: tier2_subtitle_score does not exist as a native
             # column in the spec 023 schema; substitute tier2_evidence_score
             # (the blended signal) as the subtitle proxy. The strict
@@ -1313,6 +1321,19 @@ def _apply_enrichment_layer(
             duration_a_safe = max(duration_a, 1.0)
             duration_b_safe = max(duration_b, 1.0)
 
+            # spec 024 fix: i3/i4 are still hardcoded placeholders (real
+            # drift signals are a spec 025 NLP deliverable), so mark them
+            # *unavailable* — otherwise their inverted-from-zero value floors
+            # +15 pts onto EVERY pair's suspicion score and inflates grades.
+            # i5/i6 are duration-normalised, meaningful only when BOTH videos
+            # carry a usable duration; without it the prior code floored
+            # duration to 1.0s and i5/i6 resolved to a spurious full-weight
+            # 1.0. i5 (= |dur_a - dur_b|) stays available when both durations
+            # are present, because the duration difference IS a real signal.
+            unavailable_indicators = {"i3", "i4"}
+            if not (duration_a > 0.0 and duration_b > 0.0):
+                unavailable_indicators.update({"i5", "i6"})
+
             suspicion = compute_suspicion_score(
                 i1_cosine=tier1_cosine,
                 i2_subtitle_jaccard=tier2_subtitle,
@@ -1327,6 +1348,7 @@ def _apply_enrichment_layer(
                 total_terms_b=200,
                 layer_attribution=layer_attribution,
                 policy=policy,
+                unavailable_indicators=frozenset(unavailable_indicators),
             )
             grade = map_grade(suspicion, layer_attribution, policy)
 
@@ -1479,6 +1501,15 @@ def get_pair_enrichment(
     try:
         raw_attr = json.loads(row["layer_attribution"])
     except (json.JSONDecodeError, TypeError):
+        # spec 024 fix: a *corrupt* layer_attribution JSON is not the same
+        # as an *absent* one — log it so a malformed enrichment row surfaces
+        # instead of silently presenting as "no enrichment" in the admin UI.
+        # Still return None to preserve the caller contract.
+        _logger.warning(
+            "get_pair_enrichment: corrupt layer_attribution JSON for "
+            "pair_id=%s; treating as no enrichment",
+            pair_id,
+        )
         return None
     attributions: list[LayerAttribution] = []
     for item in raw_attr:

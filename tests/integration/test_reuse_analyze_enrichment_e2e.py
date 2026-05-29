@@ -26,6 +26,7 @@ def _seed_v9_db_with_pairs(
     *,
     long_match_seconds: float = 1200.0,
     short_match_seconds: float = 10.0,
+    with_durations: bool = True,
 ) -> tuple[Path, str, int, int]:
     """Seed a v9 SQLite DB with one Layer-A-pass + one Layer-A-fail pair.
 
@@ -34,6 +35,8 @@ def _seed_v9_db_with_pairs(
         long_match_seconds: i6 length for the eligible pair.
         short_match_seconds: i6 length for the ineligible pair
             (below ``layer_a_min_seconds=30`` default).
+        with_durations: when False, video_metadata rows are inserted with
+            NULL ``duration_seconds`` (spec 024 missing-duration regression).
 
     Returns:
         (db_path, run_id, eligible_pair_id, ineligible_pair_id).
@@ -66,17 +69,17 @@ def _seed_v9_db_with_pairs(
     cur.execute(
         "INSERT INTO video_metadata (video_id, channel_id, title, duration_seconds, "
         "source, ingested_at) VALUES (?, ?, ?, ?, 'takeout', ?)",
-        ("vidA", "ch_nursing", "강의 A", 1800.0, now),
+        ("vidA", "ch_nursing", "강의 A", 1800.0 if with_durations else None, now),
     )
     cur.execute(
         "INSERT INTO video_metadata (video_id, channel_id, title, duration_seconds, "
         "source, ingested_at) VALUES (?, ?, ?, ?, 'takeout', ?)",
-        ("vidB", "ch_nursing", "강의 B", 1820.0, now),
+        ("vidB", "ch_nursing", "강의 B", 1820.0 if with_durations else None, now),
     )
     cur.execute(
         "INSERT INTO video_metadata (video_id, channel_id, title, duration_seconds, "
         "source, ingested_at) VALUES (?, ?, ?, ?, 'takeout', ?)",
-        ("vidC", "ch_nursing", "강의 C", 1500.0, now),
+        ("vidC", "ch_nursing", "강의 C", 1500.0 if with_durations else None, now),
     )
     cur.execute(
         "INSERT INTO video_metadata (video_id, channel_id, title, duration_seconds, "
@@ -201,6 +204,40 @@ def test_layer_a_excluded_pairs_remain_null(tmp_path: Path) -> None:
     assert isinstance(parsed, list)
     a_attrs = [a for a in parsed if a.get("layer") == "A"]
     assert any(a.get("action") == "excluded" for a in a_attrs)
+
+
+def test_missing_duration_pair_not_inflated(tmp_path: Path) -> None:
+    """spec 024 fix: a Layer-A-pass pair whose videos lack duration metadata
+    must NOT receive the inverted-placeholder (i3/i4) + floored-duration
+    (i5/i6) suspicion floor. Before the fix, missing duration forced those
+    indicators to a spurious full-weight 1.0 and inflated the grade.
+    """
+    from tube_scout.services.reuse_orchestrator import _apply_enrichment_layer
+
+    db_path, run_id, eligible_pair_id, _ = _seed_v9_db_with_pairs(
+        tmp_path, with_durations=False
+    )
+    _apply_enrichment_layer(
+        db_path=db_path, run_id=run_id, department_alias="nursing"
+    )
+
+    conn = sqlite3.connect(str(db_path))
+    row = conn.execute(
+        "SELECT suspicion_score, grade FROM comparison_results WHERE id = ?",
+        (eligible_pair_id,),
+    ).fetchone()
+    conn.close()
+
+    suspicion, grade = row
+    # The pair still passes Layer A (long span) so it IS scored …
+    assert suspicion is not None
+    # … but with i3/i4 placeholders + missing-duration i5/i6 contributing 0,
+    # only i1 (cosine) + i2 (tier2 evidence) remain live. The removed floor
+    # (≈ +20..35 pts) must not inflate it into the high/critical buckets.
+    assert grade not in ("critical", "high"), (
+        f"missing-duration pair inflated to {grade!r} (suspicion={suspicion})"
+    )
+    assert suspicion < 50.0, f"placeholder floor not removed: {suspicion}"
 
 
 def test_html_report_renders_4_distribution_surfaces(tmp_path: Path) -> None:

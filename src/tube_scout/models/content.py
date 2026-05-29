@@ -140,7 +140,9 @@ class ComparisonResult(BaseModel):
         matching_mode: Analysis mode — M-default (spec 007) or M-nC2 (spec 011).
         professor_id: Professor pool identifier (spec 011 nC2 runs only).
         i6_longest_contiguous_seconds: I-6: Longest contiguous matching span (seconds).
-        i7_distribution_dispersion: I-7: Dispersion of matching span lengths.
+        i7_distribution_dispersion: I-7: Positional dispersion of matching spans
+            along the video-A timeline (1=spread evenly, 0=clustered). Matches
+            match_metrics.compute_i7_distribution_dispersion.
         i8_position_diversity: I-8: Spread of spans across timeline thirds (0-1).
         reuse_pattern: 4-way pattern classification (spec 011 only).
         layer_attribution: Defense-layer audit trail for this pair.

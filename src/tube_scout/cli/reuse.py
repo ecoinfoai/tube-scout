@@ -665,6 +665,14 @@ def analyze(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from None
 
+    # NOTE (spec 024 audit): the Spec 023 R-5 ``embeddings.filtered.parquet``
+    # sidecar is intentionally RETAINED beside the authoritative
+    # embeddings.parquet — it is pinned by
+    # test_reuse_min_duration_integration as a persisted artifact and is
+    # deterministically overwritten on the next analyze (bounded to one
+    # copy, not unbounded growth). Cleanup would require a product decision
+    # + that test's contract update, so it is deliberately NOT removed here.
+
     # ── Idempotent short-circuit (cli-commands.md §4) ────────────────
     if outcome.status == "success" and outcome.reason == "already_analyzed":
         typer.echo(
@@ -1086,12 +1094,17 @@ def status(
             run_id=run_id,
             limit=limit if run_id is None else 1,
         )
-    except sqlite3.OperationalError:
-        # Spec 022 FR-003 (c): legacy DB that carries a spec-019 stamp
+    except sqlite3.OperationalError as exc:
+        # Spec 022 FR-003 (c): a legacy DB that carries a spec-019 stamp
         # but is missing the reuse_runs table (mismatched migration
-        # state). Surface a one-line operator hint instead of crashing
-        # with a raw traceback.
-        conn.close()
+        # state) surfaces a one-line operator hint instead of a raw
+        # traceback. spec 024 fix: scope this to the benign "schema not
+        # migrated yet" case ONLY — genuine faults (database is locked,
+        # disk I/O error, malformed image) MUST propagate rather than
+        # masquerade as "no runs yet" and hide a real DB problem.
+        msg = str(exc).lower()
+        if "no such table" not in msg and "no such column" not in msg:
+            raise
         _print_graceful(
             f"reuse status: no reuse runs yet for "
             f"{department!r}; run `tube-scout content embed --department "

@@ -9,6 +9,8 @@ Implements the contract in contracts/enrichment_columns.md lines 84-132.
 
 from __future__ import annotations
 
+import pytest
+
 from tube_scout.models.reuse_v2 import LayerAttribution, PolicyConfig
 
 
@@ -142,3 +144,46 @@ def test_suspicion_score_clamped_to_0_100() -> None:
         policy=policy,
     )
     assert 0.0 <= score <= 100.0
+
+
+def test_unavailable_indicators_neutralize_placeholder_floor() -> None:
+    """spec 024 fix: indicators marked unavailable contribute 0.0, not their
+    inverted-from-zero full weight.
+
+    With every raw indicator at 0, the *drift* indicators i3/i4/i5 invert to
+    1.0 and floor their weight onto the score (i3+i4+i5 = 10+5+5 = 20 under
+    the default policy). Marking i3/i4 unavailable must drop exactly their
+    combined weight (15), leaving only i5.
+    """
+    from tube_scout.services.reuse_scoring import compute_suspicion_score
+
+    policy = PolicyConfig()
+    attribution = _layer_pass_attribution()
+    common = dict(
+        i1_cosine=0.0,
+        i2_subtitle_jaccard=0.0,
+        i3_change_rate=0.0,
+        i4_new_term_count=0,
+        i5_duration_diff_seconds=0.0,
+        i6_longest_contiguous_seconds=0.0,
+        i7_distribution_dispersion=0.0,
+        i8_position_diversity=0.0,
+        duration_a_seconds=1000.0,
+        duration_b_seconds=1000.0,
+        total_terms_b=200,
+        layer_attribution=attribution,
+        policy=policy,
+    )
+    weights = policy.suspicion_score_weights
+
+    floored = compute_suspicion_score(**common)
+    # i3 + i4 + i5 each invert from zero to a full-weight 1.0.
+    assert floored == pytest.approx(
+        weights["i3"] + weights["i4"] + weights["i5"]
+    )
+
+    fixed = compute_suspicion_score(
+        **common, unavailable_indicators=frozenset({"i3", "i4"})
+    )
+    assert fixed == pytest.approx(floored - weights["i3"] - weights["i4"])
+    assert fixed < floored
