@@ -52,7 +52,8 @@
         };
 
         # Rust toolchain pinned via ./rust/rust-toolchain.toml (channel
-        # 1.75 — set in spec 019 T002). Reused by devShells.default,
+        # 1.87 — introduced in spec 019 T002, bumped since; the toml is
+        # the single source of truth). Reused by devShells.default,
         # devShells.gpu, and devShells.rust so cargo behaviour is
         # identical across shells.
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile
@@ -221,7 +222,7 @@
         # feature on ndarray-linalg.
         packages.tube-scout-worker = pkgs.rustPlatform.buildRustPackage {
           pname = "tube-scout-worker";
-          version = "0.6.0";
+          version = "0.7.1";
 
           # Limit the source to ./rust so changes to Python sources do not
           # invalidate the Rust build cache. The workspace lockfile must be
