@@ -36,14 +36,18 @@ sweep finds nothing expired and reports zero.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TypedDict
 
-from tube_scout.models.config import RetentionConfig
+from tube_scout.models.config import AppConfig, RetentionConfig
 from tube_scout.services import data_deletion
 from tube_scout.services.deletion_audit import append_deletion_audit
+from tube_scout.storage.json_store import read_json
+
+logger = logging.getLogger(__name__)
 
 _REASON = "retention_expiry"
 
@@ -76,10 +80,37 @@ def _parse_iso(value: str) -> datetime | None:
     try:
         dt = datetime.fromisoformat(value)
     except (ValueError, TypeError):
+        logger.warning(
+            "retention-sweep: unparseable timestamp %r treated as recent "
+            "(not expired); inspect the DB column for corruption",
+            value,
+        )
         return None
     if dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
     return dt.astimezone(UTC)
+
+
+def _resolve_thresholds(data_dir: Path) -> RetentionConfig:
+    """Resolve retention thresholds from ``data_dir/config.json``.
+
+    Honors the contract that thresholds come from ``RetentionConfig`` with
+    a ``config.json`` override (``contracts/cli-retention-sweep.md``).
+    Loads ``data_dir/config.json`` via the established ``read_json`` +
+    ``AppConfig`` pattern and returns its ``settings.retention``; when no
+    ``config.json`` is present (not every department sweep ships one) the
+    built-in defaults (90/365/1825) are returned.
+
+    Args:
+        data_dir: Root ``data/`` directory.
+
+    Returns:
+        The deployment ``RetentionConfig`` (config override or defaults).
+    """
+    config_data = read_json(data_dir / "config.json")
+    if config_data is None:
+        return RetentionConfig()
+    return AppConfig(**config_data).settings.retention
 
 
 def _expired_tier1_video_ids(

@@ -1327,7 +1327,6 @@ def retention_sweep_cmd(
         typer.Exit: code 2 when the department DB is absent; code 1 on a
             runtime error (DB I/O).
     """
-    from tube_scout.models.config import RetentionConfig
     from tube_scout.services import retention_sweep
     from tube_scout.services.deletion_audit import resolve_operator
 
@@ -1342,12 +1341,13 @@ def retention_sweep_cmd(
         raise typer.Exit(code=2)
 
     resolved_operator = resolve_operator(operator)
+    thresholds = retention_sweep._resolve_thresholds(data_dir)
 
     try:
         counts = retention_sweep.run(
             department,
             dry_run=dry_run,
-            thresholds=RetentionConfig(),
+            thresholds=thresholds,
             operator=resolved_operator,
             data_dir=data_dir,
         )

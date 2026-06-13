@@ -19,6 +19,7 @@ matches ``tube-scout reuse analyze`` output (4 Tier-1 tables + the v6+
 from __future__ import annotations
 
 import csv
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -446,3 +447,81 @@ def test_nothing_expired_returns_zero_counts(
         if r["stage"] == "retention_sweep"
     ]
     assert len(rows) == 1
+
+
+# ─── threshold resolution (config.json override, contract) ────────────────
+
+
+def _write_config_json(data_dir: Path, retention: dict) -> None:
+    """Write a minimal valid config.json with a retention override."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "channels": [
+            {"channel_id": "UCabcdef123", "professor_name": "Dr. Test"}
+        ],
+        "settings": {"retention": retention},
+    }
+    (data_dir / "config.json").write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+
+
+def test_resolve_thresholds_defaults_when_no_config(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True)
+    cfg = retention_sweep._resolve_thresholds(data_dir)
+    assert cfg.tier1_days == 90
+    assert cfg.tier2_days == 365
+    assert cfg.tier3_days == 1825
+
+
+def test_resolve_thresholds_reads_config_override(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    _write_config_json(data_dir, {"tier1_days": 30})
+    cfg = retention_sweep._resolve_thresholds(data_dir)
+    assert cfg.tier1_days == 30
+    # Unspecified tiers keep their defaults.
+    assert cfg.tier2_days == 365
+    assert cfg.tier3_days == 1825
+
+
+def test_sweep_uses_config_override_tier1_30_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config.json tier1_days=30 expires a 40d-old video that the
+    default 90d window would have retained."""
+    monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path / "state"))
+    data_dir = tmp_path / "data"
+    db_path = _build_dept_db(data_dir, "alpha")
+    _write_config_json(data_dir, {"tier1_days": 30})
+
+    # 40 days old: expired under the 30d override, retained under 90d.
+    ts = _iso(_NOW - timedelta(days=40))
+    _seed_tier1(
+        db_path, "vid_40d",
+        collected_at=ts, fingerprinted_at=ts, fp_created_at=ts,
+        audio_extracted_at=ts, quality_checked_at=ts,
+    )
+
+    thresholds = retention_sweep._resolve_thresholds(data_dir)
+    counts = retention_sweep.run(
+        "alpha", dry_run=False, thresholds=thresholds,
+        operator="op1", data_dir=data_dir, now=_NOW,
+    )
+
+    assert counts["tier1_deleted"] == 1
+    assert _tier1_total(db_path, "vid_40d") == 0
+
+    # Sanity: with the 90d default the same video survives.
+    db_path2 = _build_dept_db(data_dir, "beta")
+    _seed_tier1(
+        db_path2, "vid_40d",
+        collected_at=ts, fingerprinted_at=ts, fp_created_at=ts,
+        audio_extracted_at=ts, quality_checked_at=ts,
+    )
+    counts_default = retention_sweep.run(
+        "beta", dry_run=False, thresholds=RetentionConfig(),
+        operator="op1", data_dir=data_dir, now=_NOW,
+    )
+    assert counts_default["tier1_deleted"] == 0
+    assert _tier1_total(db_path2, "vid_40d") == 4
