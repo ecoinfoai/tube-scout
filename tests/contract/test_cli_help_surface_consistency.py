@@ -259,3 +259,58 @@ def test_doc_options_subset_of_help(doc_path: Path) -> None:
                 f"`tube-scout {' '.join(attempt_tokens)} --help` surface."
             )
     assert not violations, "\n".join(violations)
+
+
+# Spec 025 T029 — explicit registration gate for the four data-lifecycle
+# deletion subcommands. The parametrised doc-vs-help test above can only
+# catch drift for command lines that already appear in a quickstart; this
+# gate independently asserts the commands stay wired with their required
+# options, even if the quickstart text is later edited away.
+_SPEC_025_COMMANDS: tuple[tuple[list[str], tuple[str, ...]], ...] = (
+    (["admin", "purge-video"], ("--reason", "--tier")),
+    (["admin", "purge-professor"], ("--reason", "--tier")),
+    (["admin", "retention-sweep"], ("--department",)),
+    (["admin", "cleanup-source"], ("--department",)),
+)
+
+
+@pytest.mark.parametrize(
+    ("subcmd_tokens", "required_options"),
+    _SPEC_025_COMMANDS,
+    ids=[" ".join(toks) for toks, _ in _SPEC_025_COMMANDS],
+)
+def test_spec_025_commands_registered(
+    subcmd_tokens: list[str], required_options: tuple[str, ...]
+) -> None:
+    """Each spec 025 deletion subcommand exists and advertises its options.
+
+    Runs ``tube-scout <subcmd> --help`` directly (exit 0) and confirms the
+    contract-required long options appear in the help surface. A regression
+    that unregisters a command or drops a required option FAILs here.
+    """
+    if not TUBE_SCOUT_BIN.exists():
+        pytest.skip(
+            f"tube-scout binary not found at {TUBE_SCOUT_BIN}; "
+            "the gate requires the project venv to be installed."
+        )
+
+    bin_path = _resolve_tube_scout_bin()
+    result = subprocess.run(  # noqa: S603 — argv list, no shell
+        [bin_path, *subcmd_tokens, "--help"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+        env={**os.environ, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "200"},
+    )
+    assert result.returncode == 0, (
+        f"`tube-scout {' '.join(subcmd_tokens)} --help` exited "
+        f"{result.returncode}\nstderr: {result.stderr}"
+    )
+    surface = set(_OPTION_RE.findall(result.stdout + "\n" + result.stderr))
+    missing = set(required_options) - surface
+    assert not missing, (
+        f"`tube-scout {' '.join(subcmd_tokens)} --help` missing required "
+        f"options {sorted(missing)}; surface had {sorted(surface)}"
+    )
