@@ -925,6 +925,58 @@ def _check_embeddings_chunked_schema() -> _CheckResult:
     )
 
 
+def _check_backup_plaintext_residue(
+    data_root: object | None = None,
+) -> _CheckResult:
+    """Verify no plaintext migration backups rest under ``data/``.
+
+    Spec 025 FR-016/017 closure gate: every ``.bak`` snapshot produced by
+    ``storage/migrate.py`` must be Fernet-encrypted at rest. This probe
+    scans ``data/*/02_analyze/content/*.bak`` across all departments and
+    classifies each via
+    :func:`tube_scout.storage.backup_crypto.is_encrypted`.
+
+    Args:
+        data_root: Override for the data root (Path-like). Defaults to
+            ``./data`` relative to ``Path.cwd()``.
+
+    Returns:
+        ``_CheckResult`` labelled ``"Backup plaintext residue"``. PASS
+        when no ``.bak`` files exist or all are encrypted; FAIL when any
+        is plaintext, with the count and offending path(s) in the detail.
+    """
+    from pathlib import Path  # noqa: PLC0415
+
+    from tube_scout.storage.backup_crypto import is_encrypted  # noqa: PLC0415
+
+    label = "Backup plaintext residue"
+    root = Path(str(data_root)) if data_root is not None else Path("data")
+    if not root.is_dir():
+        return _CheckResult(label, _PASS, "no data/ directory — nothing to scan")
+
+    baks = sorted(root.glob("*/02_analyze/content/*.bak"))
+    if not baks:
+        return _CheckResult(label, _PASS, "no .bak files under data/")
+
+    plaintext = [bak for bak in baks if not is_encrypted(bak)]
+    if plaintext:
+        shown = ", ".join(str(p) for p in plaintext[:3])
+        return _CheckResult(
+            label,
+            _FAIL,
+            (
+                f"{len(plaintext)}/{len(baks)} backup(s) plaintext ({shown}) — "
+                "re-run migration or "
+                "`backup_crypto.encrypt_existing_plaintext_backups`"
+            ),
+        )
+    return _CheckResult(
+        label,
+        _PASS,
+        f"all {len(baks)} backup(s) encrypted",
+    )
+
+
 def _run_checks(*, verbose: bool) -> list[_CheckResult]:
     return [
         _check_python(),
@@ -942,6 +994,7 @@ def _run_checks(*, verbose: bool) -> list[_CheckResult]:
         _check_channel_id_env_hint(),
         _check_content_reuse_v7_stamp(),
         _check_embeddings_chunked_schema(),
+        _check_backup_plaintext_residue(),
     ]
 
 
