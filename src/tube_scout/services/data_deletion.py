@@ -24,14 +24,18 @@ ids (a department-global delete by id).
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 from pathlib import Path
+from typing import TypedDict
 
 import polars as pl
 
 from tube_scout.services.deletion_audit import append_deletion_audit
 from tube_scout.web.repo import db as admin_db
+
+logger = logging.getLogger(__name__)
 
 # Tier 1 raw tables keyed on ``video_id`` (TEXT PK on each).
 _TIER1_TABLES: tuple[str, ...] = (
@@ -40,6 +44,30 @@ _TIER1_TABLES: tuple[str, ...] = (
     "audio_fingerprint",
     "quality_results",
 )
+
+# The single authoritative predicate selecting every comparison_results
+# row that touches a video across all four id columns. Defined ONCE so
+# the affected-row set can never diverge between discovery, snapshot, and
+# deletion. Bound with four positional ``video_id`` parameters.
+_FOUR_COL_MATCH: str = (
+    "? = source_video_id OR ? = target_video_id "
+    "OR ? = video_a_id OR ? = video_b_id"
+)
+
+
+class Tier1Counts(TypedDict):
+    """Counts returned by :func:`_delete_tier1`."""
+
+    rows: int
+    files: int
+    parquet_rows: int
+
+
+class Tier2Counts(TypedDict):
+    """Counts returned by :func:`_delete_tier2`."""
+
+    rows: int
+    reviews_cleared: int
 
 
 def _discover_dbs(data_dir: Path) -> list[Path]:
@@ -93,7 +121,7 @@ def _rewrite_embeddings_parquet(parquet_path: Path, video_id: str) -> int:
 
 def _delete_tier1(
     conn: sqlite3.Connection, video_id: str, *, dept_dir: Path
-) -> dict:
+) -> Tier1Counts:
     """Delete the Tier 1 raw surface for one video in one department.
 
     Removes ``video_id``-keyed rows from the 4 raw tables, unlinks the
@@ -112,14 +140,14 @@ def _delete_tier1(
             resolve transcript files and the embeddings parquet.
 
     Returns:
-        Counts dict ``{'rows': int, 'files': int, 'parquet_rows': int}``.
+        :class:`Tier1Counts` ``{'rows', 'files', 'parquet_rows'}``.
     """
     rows = 0
     for table in _TIER1_TABLES:
         cur = conn.execute(
             f"DELETE FROM {table} WHERE video_id = ?", (video_id,)
         )
-        rows += cur.rowcount if cur.rowcount > 0 else 0
+        rows += cur.rowcount
 
     files = 0
     alias = dept_dir.name
@@ -159,9 +187,7 @@ def _affected_comparison_ids(
         Affected comparison row ids.
     """
     rows = conn.execute(
-        "SELECT id FROM comparison_results WHERE "
-        "? = source_video_id OR ? = target_video_id "
-        "OR ? = video_a_id OR ? = video_b_id",
+        f"SELECT id FROM comparison_results WHERE {_FOUR_COL_MATCH}",
         (video_id, video_id, video_id, video_id),
     ).fetchall()
     return [r[0] for r in rows]
@@ -176,7 +202,7 @@ def _delete_tier2(
     reason: str,
     triggering_stage: str,
     timestamp: str,
-) -> dict:
+) -> Tier2Counts:
     """Delete the Tier 2 analysis surface for one video in one department.
 
     Affected pairs are ``comparison_results`` rows matching ``video_id``
@@ -211,21 +237,25 @@ def _delete_tier2(
         timestamp: ISO-8601 UTC timestamp for the snapshot row.
 
     Returns:
-        Counts dict ``{'rows': int, 'reviews_cleared': int}``.
+        :class:`Tier2Counts` ``{'rows', 'reviews_cleared'}``.
     """
     conn.execute("PRAGMA foreign_keys = ON")
 
+    # Single source of truth for which rows are affected. Snapshot and
+    # delete both key off these ids so they can never select different
+    # rows than discovery did.
     affected_ids = _affected_comparison_ids(conn, video_id)
     if not affected_ids:
         return {"rows": 0, "reviews_cleared": 0}
 
+    id_placeholders = ", ".join("?" for _ in affected_ids)
+
     if snapshot_decisions:
         snapshot_rows = conn.execute(
             "SELECT id, source_video_id, target_video_id, review_status, "
-            "reviewed_at, reviewed_by FROM comparison_results WHERE "
-            "? = source_video_id OR ? = target_video_id "
-            "OR ? = video_a_id OR ? = video_b_id",
-            (video_id, video_id, video_id, video_id),
+            f"reviewed_at, reviewed_by FROM comparison_results "
+            f"WHERE id IN ({id_placeholders})",
+            affected_ids,
         ).fetchall()
         for cmp_id, src, tgt, status, reviewed_at, reviewed_by in snapshot_rows:
             if status == "UNREVIEWED":
@@ -247,12 +277,10 @@ def _delete_tier2(
             )
 
     cur = conn.execute(
-        "DELETE FROM comparison_results WHERE "
-        "? = source_video_id OR ? = target_video_id "
-        "OR ? = video_a_id OR ? = video_b_id",
-        (video_id, video_id, video_id, video_id),
+        f"DELETE FROM comparison_results WHERE id IN ({id_placeholders})",
+        affected_ids,
     )
-    rows = cur.rowcount if cur.rowcount > 0 else 0
+    rows = cur.rowcount
 
     reviews_cleared = _clean_admin_review_status(affected_ids)
 
@@ -264,7 +292,13 @@ def _clean_admin_review_status(affected_ids: list[int]) -> int:
 
     The web admin database is optional when the lifecycle CLI runs
     standalone, so a missing ``admin.db`` is skipped silently (returns
-    ``0``) and is never created as a side effect.
+    ``0``) and is never created as a side effect. The cleanup is also
+    best-effort against connection/lock failures: if ``admin.db`` exists
+    but cannot be opened or written (e.g. the admin web UI holds a write
+    lock concurrently), the ``sqlite3.OperationalError`` is caught, a
+    warning is logged, and ``0`` is returned — the caller's Tier 2
+    deletion of the authoritative ``content_reuse.db`` rows must not be
+    aborted by a stale row in the optional mirror table.
 
     Args:
         affected_ids: Comparison ids whose review-status rows should be
@@ -273,7 +307,7 @@ def _clean_admin_review_status(affected_ids: list[int]) -> int:
 
     Returns:
         Number of ``reuse_review_status`` rows deleted (``0`` when
-        ``admin.db`` is absent).
+        ``admin.db`` is absent or its cleanup failed).
     """
     if not affected_ids:
         return 0
@@ -282,13 +316,21 @@ def _clean_admin_review_status(affected_ids: list[int]) -> int:
 
     pair_ids = [str(i) for i in affected_ids]
     placeholders = ", ".join("?" for _ in pair_ids)
-    conn = admin_db.connect()
     try:
-        with conn:
-            cur = conn.execute(
-                f"DELETE FROM reuse_review_status WHERE pair_id IN ({placeholders})",
-                pair_ids,
-            )
-        return cur.rowcount if cur.rowcount > 0 else 0
-    finally:
-        conn.close()
+        conn = admin_db.connect()
+        try:
+            with conn:
+                cur = conn.execute(
+                    "DELETE FROM reuse_review_status "
+                    f"WHERE pair_id IN ({placeholders})",
+                    pair_ids,
+                )
+            return cur.rowcount
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as exc:
+        logger.warning(
+            "admin.db reuse_review_status cleanup skipped (best-effort): %s",
+            exc,
+        )
+        return 0

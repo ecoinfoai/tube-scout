@@ -55,8 +55,6 @@ def _build_dept_db(content_dir: Path, alias: str) -> Path:
     """
     content_dir.mkdir(parents=True, exist_ok=True)
     db_path = content_dir / "content_reuse.db"
-    if db_path.exists():
-        db_path.unlink()
 
     ContentDB(db_path).close()
     migrate_to_v2(db_path)
@@ -504,6 +502,60 @@ def test_delete_tier2_admin_db_absent_succeeds(
     assert counts["rows"] == 4
     # Must not have created admin.db as a side effect.
     assert not admin_db.db_path().exists()
+
+
+def test_delete_tier2_admin_db_locked_is_best_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A locked/unopenable admin.db must not abort the tier2 deletion."""
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(state_dir))
+
+    db_path = _build_dept_db(
+        tmp_path / "data" / "alpha" / "02_analyze" / "content", "alpha"
+    )
+    video_id = "vid_target"
+    ids = _seed_comparison_four_columns(db_path, video_id)
+
+    # admin.db EXISTS (so the is_file guard passes) but connect() raises
+    # OperationalError to simulate the admin web UI holding a write lock.
+    _bootstrap_admin_db_with_pair(str(ids[0]))
+    assert admin_db.db_path().is_file()
+
+    def _raise_locked(*args: object, **kwargs: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(
+        data_deletion.admin_db, "connect", _raise_locked
+    )
+
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        counts = data_deletion._delete_tier2(
+            conn,
+            video_id,
+            snapshot_decisions=True,
+            operator="op1",
+            reason="lifecycle",
+            triggering_stage="purge_video",
+            timestamp=_NOW,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Authoritative comparison_results rows still deleted; admin cleanup
+    # degraded gracefully to 0.
+    assert counts["rows"] == 4
+    assert counts["reviews_cleared"] == 0
+    conn = sqlite3.connect(str(db_path))
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM comparison_results"
+        ).fetchone()[0] == 0
+    finally:
+        conn.close()
 
 
 def test_delete_tier2_idempotent(
