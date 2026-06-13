@@ -67,6 +67,28 @@ def pytest_collection_modifyitems(  # type: ignore[no-untyped-def]
             item.add_marker(skip_manual)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _session_backup_key() -> None:
+    """Export a session-wide Fernet backup key for migration runners.
+
+    Spec 025 FR-016 wired ``resolve_backup_key()`` into the schema
+    migration path, so any migration that writes a ``.bak`` now requires
+    ``TUBE_SCOUT_BACKUP_KEY_B64``. The per-test ``_isolated_tokens_dir``
+    fixture sets it via ``monkeypatch``, but *module/session-scoped*
+    fixtures (e.g. the ``scope="module"`` reuse-analyze runners) execute
+    outside any function-scoped ``monkeypatch`` context and would
+    otherwise hit ``BackupKeyError``. Setting it once at session scope on
+    the real environment covers those broader-scoped fixtures; the
+    function-scoped fixture still re-sets a fresh key per test, and
+    key-absence tests ``delenv`` it within their own monkeypatch context.
+    """
+    from cryptography.fernet import Fernet
+
+    os.environ.setdefault(
+        "TUBE_SCOUT_BACKUP_KEY_B64", Fernet.generate_key().decode()
+    )
+
+
 @pytest.fixture(autouse=True)
 def _isolated_tokens_dir(
     tmp_path_factory: pytest.TempPathFactory,

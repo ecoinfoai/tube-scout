@@ -21,7 +21,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet
 
 _ENV_KEY = "TUBE_SCOUT_BACKUP_KEY_B64"
 
@@ -60,7 +60,8 @@ def resolve_backup_key() -> bytes:
         raise BackupKeyError(
             f"{_ENV_KEY} is not set. "
             "Set it to the output of `python -c "
-            "\"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\"`"
+            '"from cryptography.fernet import Fernet; '
+            'print(Fernet.generate_key().decode())"`'
             " (via agenix for production deployments)."
         )
 

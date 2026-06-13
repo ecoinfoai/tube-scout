@@ -10,7 +10,6 @@ from __future__ import annotations
 import csv
 import getpass
 import os
-from pathlib import Path
 
 from tube_scout.web.paths import get_state_dir
 
