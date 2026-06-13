@@ -116,8 +116,12 @@ def migrate_to_v5(db_path: Path) -> None:
        spec-018} AND the v4 required tables are present. Fail fast
        with :class:`MigrationPreconditionError` otherwise (§1, spec
        020 F-5).
-    3. Copy the database to ``<db_path>.v4.bak`` via
-       :func:`shutil.copy2` so a manual rollback is always possible (§8).
+    3. Write an encrypted ``<db_path>.v4.bak`` backup via
+       :func:`_write_encrypted_backup` so a manual rollback is always
+       possible (§8). The Fernet key is resolved first, so a missing
+       key raises
+       :class:`tube_scout.storage.backup_crypto.BackupKeyError` before
+       any plaintext snapshot is produced (spec 025 FR-016).
     4. Open a fresh connection with ``foreign_keys = ON`` and
        ``journal_mode = WAL`` (PRAGMAs that change persistent state
        must run outside a transaction).
@@ -137,6 +141,9 @@ def migrate_to_v5(db_path: Path) -> None:
             a required v4 table is missing or ``_schema_version``
             lacks any row from spec-011/013/017/018 (spec 020 F-5
             closure).
+        tube_scout.storage.backup_crypto.BackupKeyError: The Fernet
+            backup key is absent or invalid; raised before any plaintext
+            snapshot is produced (spec 025 FR-016).
         sqlite3.Error: An underlying SQLite execution failure occurred.
     """
     db_path = Path(db_path)
@@ -480,6 +487,9 @@ def migrate_to_v6(db_path: Path) -> None:
             absent from the database (pre-ingest state). A missing
             ``_schema_version`` table alone is *not* a precondition
             failure — the runner creates it.
+        tube_scout.storage.backup_crypto.BackupKeyError: The Fernet
+            backup key is absent or invalid; raised before any plaintext
+            snapshot is produced (spec 025 FR-016).
         sqlite3.Error: An underlying SQLite execution failure occurred.
     """
     db_path = Path(db_path)
@@ -577,6 +587,9 @@ def migrate_to_v7(db_path: Path) -> None:
 
     Raises:
         FileNotFoundError: ``db_path`` does not exist on disk.
+        tube_scout.storage.backup_crypto.BackupKeyError: The Fernet
+            backup key is absent or invalid; raised before any plaintext
+            snapshot is produced (spec 025 FR-016).
         sqlite3.Error: An underlying SQLite execution failure occurred.
     """
     db_path = Path(db_path)
@@ -665,6 +678,9 @@ def migrate_to_v8(db_path: Path) -> None:
 
     Raises:
         FileNotFoundError: ``db_path`` does not exist on disk.
+        tube_scout.storage.backup_crypto.BackupKeyError: The Fernet
+            backup key is absent or invalid; raised before any plaintext
+            snapshot is produced (spec 025 FR-016).
         sqlite3.Error: An underlying SQLite execution failure occurred.
     """
     db_path = Path(db_path)
@@ -761,6 +777,9 @@ def migrate_to_v9(db_path: Path) -> None:
             absent from the database (pre-ingest state). A missing
             ``_schema_version`` table alone is *not* a precondition
             failure — the runner creates it.
+        tube_scout.storage.backup_crypto.BackupKeyError: The Fernet
+            backup key is absent or invalid; raised before any plaintext
+            snapshot is produced (spec 025 FR-016).
         sqlite3.Error: An underlying SQLite execution failure occurred
             (the transaction is rolled back before the exception
             propagates).
