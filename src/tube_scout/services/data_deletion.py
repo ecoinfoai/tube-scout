@@ -273,23 +273,70 @@ def _delete_tier2(
     Returns:
         :class:`Tier2Counts` ``{'rows', 'reviews_cleared'}``.
     """
-    conn.execute("PRAGMA foreign_keys = ON")
-
     # Single source of truth for which rows are affected. Snapshot and
     # delete both key off these ids so they can never select different
     # rows than discovery did.
+    conn.execute("PRAGMA foreign_keys = ON")
     affected_ids = _affected_comparison_ids(conn, video_id)
-    if not affected_ids:
+    return _delete_comparison_ids(
+        conn,
+        affected_ids,
+        snapshot_decisions=snapshot_decisions,
+        operator=operator,
+        reason=reason,
+        triggering_stage=triggering_stage,
+        timestamp=timestamp,
+    )
+
+
+def _delete_comparison_ids(
+    conn: sqlite3.Connection,
+    comparison_ids: list[int],
+    *,
+    snapshot_decisions: bool,
+    operator: str,
+    reason: str,
+    triggering_stage: str,
+    timestamp: str,
+) -> Tier2Counts:
+    """Delete an explicit set of ``comparison_results`` rows by id.
+
+    The single implementation of the Tier 2 deletion core (snapshot of
+    non-UNREVIEWED verdicts + ``match_spans`` cascade + ``admin.db``
+    ``reuse_review_status`` cleanup). Both :func:`_delete_tier2` (4-column
+    video match → ids) and ``retention_sweep`` (expired ids) delegate here
+    so the snapshot/cascade/admin-cleanup logic exists exactly once.
+
+    The caller owns the transaction on ``conn`` and must set
+    ``PRAGMA foreign_keys = ON`` so the ``match_spans`` cascade fires; this
+    function executes the ``DELETE`` but does NOT commit. The ``admin.db``
+    cleanup uses its own connection and commits independently.
+
+    Args:
+        conn: Open connection to the department ``content_reuse.db``.
+        comparison_ids: Exact comparison row ids to delete.
+        snapshot_decisions: Whether to snapshot non-UNREVIEWED verdicts
+            before deletion (lifecycle) or not (erasure, FR-018).
+        operator: Resolved operator identity for the audit row.
+        reason: Non-empty deletion reason (enforced by the audit writer).
+        triggering_stage: Lifecycle stage that triggered the snapshot
+            (e.g. ``purge_video``, ``retention_sweep``).
+        timestamp: ISO-8601 UTC timestamp for the snapshot row.
+
+    Returns:
+        :class:`Tier2Counts` ``{'rows', 'reviews_cleared'}``.
+    """
+    if not comparison_ids:
         return {"rows": 0, "reviews_cleared": 0}
 
-    id_placeholders = ", ".join("?" for _ in affected_ids)
+    id_placeholders = ", ".join("?" for _ in comparison_ids)
 
     if snapshot_decisions:
         snapshot_rows = conn.execute(
             "SELECT id, source_video_id, target_video_id, review_status, "
             f"reviewed_at, reviewed_by FROM comparison_results "
             f"WHERE id IN ({id_placeholders})",
-            affected_ids,
+            comparison_ids,
         ).fetchall()
         for cmp_id, src, tgt, status, reviewed_at, reviewed_by in snapshot_rows:
             if status == "UNREVIEWED":
@@ -312,11 +359,11 @@ def _delete_tier2(
 
     cur = conn.execute(
         f"DELETE FROM comparison_results WHERE id IN ({id_placeholders})",
-        affected_ids,
+        comparison_ids,
     )
     rows = cur.rowcount
 
-    reviews_cleared = _clean_admin_review_status(affected_ids)
+    reviews_cleared = _clean_admin_review_status(comparison_ids)
 
     return {"rows": rows, "reviews_cleared": reviews_cleared}
 

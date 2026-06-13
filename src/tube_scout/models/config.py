@@ -109,6 +109,24 @@ class ChannelConfig(BaseModel):
         return v.strip()
 
 
+class RetentionConfig(BaseModel):
+    """Per-tier retention thresholds for ``retention-sweep`` (spec 025).
+
+    The defaults are the single source of truth defined in
+    ``docs/data-retention-policy.md`` (Tier 1 = 90 days, Tier 2 = 365 days,
+    Tier 3 = 1825 days). A contract test pins doc ↔ default parity so the
+    two can never drift.
+    """
+
+    tier1_days: int = Field(90, gt=0, description="Raw tier retention (days)")
+    tier2_days: int = Field(
+        365, gt=0, description="Analysis tier retention (days)"
+    )
+    tier3_days: int = Field(
+        1825, gt=0, description="Records tier retention, report-only (days)"
+    )
+
+
 class Settings(BaseModel):
     """Application settings."""
 
@@ -123,6 +141,7 @@ class Settings(BaseModel):
     rate_limit_youtube_api: RateLimitProfile = Field(
         default_factory=lambda: YOUTUBE_API_PROFILE.model_copy()
     )
+    retention: RetentionConfig = Field(default_factory=RetentionConfig)
 
 
 class AppConfig(BaseModel):

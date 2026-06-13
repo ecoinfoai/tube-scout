@@ -1283,3 +1283,91 @@ def purge_video(
         f"t1_rows={result['t1_rows']} t2_rows={result['t2_rows']} "
         f"files_removed={result['files_removed']} result={result['result']}"
     )
+
+
+@admin_app.command("retention-sweep")
+def retention_sweep_cmd(
+    department: str = typer.Option(
+        ...,
+        "--department",
+        help="대상 학과 alias (미존재 → Exit 2)",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="파기 후보만 보고하고 아무것도 삭제하지 않음 (FR-009)",
+    ),
+    operator: str | None = typer.Option(
+        None,
+        "--operator",
+        help="감사 '누가' override ($TUBE_SCOUT_OPERATOR | getpass.getuser())",
+    ),
+    data_dir: Path = typer.Option(
+        Path("data"),
+        "--data-dir",
+        help="데이터 루트 디렉토리",
+    ),
+) -> None:
+    """Expire Tier 1 + Tier 2 data past their retention windows (SC-2).
+
+    Tier 3 (reports/exports/audit) is never deleted — only the 5y+ expired
+    items are listed for an institutional decision (FR-008). There is no
+    confirmation prompt (Tier 0/3 untouched → low blast radius, FR-011).
+    The reason is the fixed policy string ``retention_expiry``. Exactly one
+    ``retention_sweep`` audit row is written per invocation, including
+    dry-runs and nothing-expired runs.
+
+    Args:
+        department: Target department alias.
+        dry_run: Report candidates without deleting (FR-009).
+        operator: Audit operator override.
+        data_dir: Root data directory (defaults to ``./data``).
+
+    Raises:
+        typer.Exit: code 2 when the department DB is absent; code 1 on a
+            runtime error (DB I/O).
+    """
+    from tube_scout.models.config import RetentionConfig
+    from tube_scout.services import retention_sweep
+    from tube_scout.services.deletion_audit import resolve_operator
+
+    db_path = (
+        data_dir / department / "02_analyze" / "content" / "content_reuse.db"
+    )
+    if not db_path.is_file():
+        err_console.print(
+            f"Department '{department}' has no analysis database at "
+            f"{db_path}; nothing to sweep."
+        )
+        raise typer.Exit(code=2)
+
+    resolved_operator = resolve_operator(operator)
+
+    try:
+        counts = retention_sweep.run(
+            department,
+            dry_run=dry_run,
+            thresholds=RetentionConfig(),
+            operator=resolved_operator,
+            data_dir=data_dir,
+        )
+    except (OSError, sqlite3.Error) as exc:
+        err_console.print(f"[red]retention-sweep 런타임 오류: {exc}[/red]")
+        raise typer.Exit(code=1)
+
+    total = counts["tier1_deleted"] + counts["tier2_deleted"]
+    label = "[cyan]미리보기 (dry-run)[/cyan]" if dry_run else "[green]✓ 완료[/green]"
+    if total == 0 and counts["tier3_reported"] == 0:
+        console.print(
+            f"{label} retention-sweep department={department} — "
+            "nothing expired (만료 데이터 없음)."
+        )
+        return
+
+    verb = "후보" if dry_run else "파기"
+    console.print(
+        f"{label} retention-sweep department={department} "
+        f"tier1_deleted={counts['tier1_deleted']} "
+        f"tier2_deleted={counts['tier2_deleted']} "
+        f"tier3_reported={counts['tier3_reported']} ({verb})"
+    )

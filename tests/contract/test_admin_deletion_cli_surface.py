@@ -257,3 +257,73 @@ def test_help_documents_options(runner: CliRunner) -> None:
     for token in ("--tier", "--reason", "--department", "--operator",
                   "--data-dir", "--yes"):
         assert token in out, f"{token} missing from --help: {out}"
+
+
+# ─── retention-sweep CLI surface (spec 025 T020) ──────────────────────────
+
+
+def test_retention_sweep_help_documents_options(runner: CliRunner) -> None:
+    result = runner.invoke(admin_app, ["retention-sweep", "--help"])
+    assert result.exit_code == 0, result.output
+    out = result.output
+    for token in ("--department", "--dry-run", "--operator", "--data-dir"):
+        assert token in out, f"{token} missing from --help: {out}"
+
+
+def test_retention_sweep_missing_department_exit_2(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FR + contract: a department with no DB → exit 2."""
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(state_dir))
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True)
+
+    result = runner.invoke(
+        admin_app,
+        [
+            "retention-sweep",
+            "--department",
+            "ghost",
+            "--data-dir",
+            str(data_dir),
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+
+
+# ─── Single-source retention-policy gate (spec 025 T021, spec 021 precedent)
+
+
+def test_retention_policy_doc_matches_config_defaults() -> None:
+    """``docs/data-retention-policy.md`` is the single number authority.
+
+    Parses the "숫자 요약" line and asserts the three day counts equal
+    ``RetentionConfig()`` defaults so policy and code can never drift.
+    """
+    import re
+
+    from tube_scout.models.config import RetentionConfig
+
+    repo_root = Path(__file__).resolve().parents[2]
+    policy = (repo_root / "docs" / "data-retention-policy.md").read_text(
+        encoding="utf-8"
+    )
+
+    # Match the "숫자 요약: Tier 1 = **90일**, Tier 2 = **365일**,
+    # Tier 3 = **1825일**" line; ** markdown bold is optional.
+    pattern = re.compile(
+        r"숫자\s*요약.*?Tier\s*1\s*=\s*\**\s*(\d+)\s*일.*?"
+        r"Tier\s*2\s*=\s*\**\s*(\d+)\s*일.*?"
+        r"Tier\s*3\s*=\s*\**\s*(\d+)\s*일",
+        re.DOTALL,
+    )
+    m = pattern.search(policy)
+    assert m is not None, "숫자 요약 line not found in data-retention-policy.md"
+    doc_t1, doc_t2, doc_t3 = (int(g) for g in m.groups())
+
+    cfg = RetentionConfig()
+    assert cfg.tier1_days == doc_t1
+    assert cfg.tier2_days == doc_t2
+    assert cfg.tier3_days == doc_t3
