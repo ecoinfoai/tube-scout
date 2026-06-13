@@ -27,7 +27,9 @@ import json
 import logging
 import os
 import re
+import sqlite3
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -1162,3 +1164,119 @@ def gate_report(
 
     out_path = write(report, report_dir)
     console.print(f"[green]✓ 통합 게이트 보고서 작성: {out_path}[/green]")
+
+
+# ---------------------------------------------------------------------------
+# Spec 025 — data-lifecycle deletion (purge-video, US1 MVP)
+# ---------------------------------------------------------------------------
+
+
+class PurgeTier(StrEnum):
+    """Deletion tier for ``purge-video`` (contracts/cli-purge-video.md)."""
+
+    raw = "raw"
+    analysis = "analysis"
+    all = "all"
+
+
+@admin_app.command("purge-video")
+def purge_video(
+    video_id: str = typer.Argument(..., help="대상 YouTube video id"),
+    tier: PurgeTier = typer.Option(
+        ...,
+        "--tier",
+        help="raw=Tier1 / analysis=Tier2 / all=완전 파기(Tier1+2+리포트+메타)",
+    ),
+    reason: str = typer.Option(
+        "",
+        "--reason",
+        help="파기 사유 (빈 값/누락 → 거부, FR-001)",
+    ),
+    department: str | None = typer.Option(
+        None,
+        "--department",
+        help="해당 학과 DB 만 (없으면 data/*/.../content_reuse.db 전 학과 스캔)",
+    ),
+    operator: str | None = typer.Option(
+        None,
+        "--operator",
+        help="감사 '누가' override ($TUBE_SCOUT_OPERATOR | getpass.getuser())",
+    ),
+    data_dir: Path = typer.Option(
+        Path("data"),
+        "--data-dir",
+        help="데이터 루트 디렉토리",
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        help="--tier all 의 최종 확인 프롬프트 생략 (비대화 실행)",
+    ),
+) -> None:
+    """Purge one video's data at the requested tier (spec 025 FR-005~007).
+
+    ``--tier all`` is irreversible complete erasure (Tier 1 + Tier 2 +
+    regenerable reports/exports + video_metadata); it prompts for
+    confirmation unless ``--yes`` is given. The deletion-audit CSV gains
+    exactly one ``purge_video`` row per successful invocation (SC-3).
+
+    Args:
+        video_id: Target YouTube video id.
+        tier: Deletion tier enum (``raw`` | ``analysis`` | ``all``).
+        reason: Non-empty deletion reason; empty/missing is refused.
+        department: Specific department alias, or ``None`` to scan all.
+        operator: Audit operator override.
+        data_dir: Root data directory (defaults to ``./data``).
+        yes: Bypass the ``--tier all`` confirmation prompt.
+
+    Raises:
+        typer.Exit: code 2 on input-validation failure (empty reason,
+            video not found); code 1 on runtime error (I/O, backup key).
+    """
+    from tube_scout.services.data_deletion import VideoNotFoundError
+    from tube_scout.services.data_deletion import purge_video as run_purge
+    from tube_scout.services.deletion_audit import resolve_operator
+    from tube_scout.storage.backup_crypto import BackupKeyError
+
+    if not reason.strip():
+        err_console.print(
+            "--reason is required; deletion without a recorded reason "
+            "is refused"
+        )
+        raise typer.Exit(code=2)
+
+    if tier is PurgeTier.all and not yes:
+        scope = department or "ALL departments"
+        console.print(
+            f"[yellow]--tier all 은 비가역 완전 파기입니다 "
+            f"(video={video_id}, scope={scope}).[/yellow]"
+        )
+        if not typer.confirm("계속하시겠습니까?"):
+            console.print(
+                "[yellow]취소되었습니다 — 아무것도 삭제하지 않았습니다.[/yellow]"
+            )
+            raise typer.Exit(code=0)
+
+    resolved_operator = resolve_operator(operator)
+
+    try:
+        result = run_purge(
+            video_id,
+            tier=tier.value,
+            reason=reason.strip(),
+            operator=resolved_operator,
+            department=department,
+            data_dir=data_dir,
+        )
+    except VideoNotFoundError as exc:
+        err_console.print(str(exc))
+        raise typer.Exit(code=2)
+    except (BackupKeyError, OSError, sqlite3.Error) as exc:
+        err_console.print(f"[red]파기 중 런타임 오류: {exc}[/red]")
+        raise typer.Exit(code=1)
+
+    console.print(
+        f"[green]✓ purge-video 완료[/green] video={video_id} tier={tier.value} "
+        f"t1_rows={result['t1_rows']} t2_rows={result['t2_rows']} "
+        f"files_removed={result['files_removed']} result={result['result']}"
+    )

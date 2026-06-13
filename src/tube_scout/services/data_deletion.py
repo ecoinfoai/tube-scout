@@ -33,9 +33,19 @@ from typing import TypedDict
 import polars as pl
 
 from tube_scout.services.deletion_audit import append_deletion_audit
+from tube_scout.services.source_video_cleanup import _check_path_containment
+from tube_scout.storage.backup_crypto import encrypt_existing_plaintext_backups
 from tube_scout.web.repo import db as admin_db
 
 logger = logging.getLogger(__name__)
+
+
+class VideoNotFoundError(Exception):
+    """Raised when a video_id is absent from every targeted department DB.
+
+    The message is in English so operators can act without translation.
+    Maps to CLI exit code 2 (FR-003 — refuse a purge that targets nothing).
+    """
 
 # Tier 1 raw tables keyed on ``video_id`` (TEXT PK on each).
 _TIER1_TABLES: tuple[str, ...] = (
@@ -334,3 +344,283 @@ def _clean_admin_review_status(affected_ids: list[int]) -> int:
             exc,
         )
         return 0
+
+
+def _delete_video_metadata(conn: sqlite3.Connection, video_id: str) -> int:
+    """Delete the ``video_metadata`` row for ``video_id`` (parameterized).
+
+    Used ONLY by ``--tier all`` — complete erasure of the video's
+    identity/PII (title, published_at, mp4_relative_path). ``raw`` and
+    ``analysis`` tiers preserve this row so the video can be re-derived
+    or cleaned up at the source. Idempotent: an already-absent row
+    reports ``0``.
+
+    The caller owns the transaction: this executes the ``DELETE`` but
+    does NOT commit.
+
+    Args:
+        conn: Open connection to the department ``content_reuse.db``.
+        video_id: Video whose metadata row is removed.
+
+    Returns:
+        Number of rows deleted (``0`` or ``1``).
+    """
+    cur = conn.execute(
+        "DELETE FROM video_metadata WHERE video_id = ?", (video_id,)
+    )
+    return cur.rowcount
+
+
+def _scrub_reports_exports(dept_dir: Path, video_id: str) -> int:
+    """Remove regenerable report/export files referencing ``video_id``.
+
+    Scope is strictly the department's ``03_report`` subtree (HTML
+    reports under ``content/v2`` and export CSV/XLSX/JSON under
+    ``exports/``). A file matches when ``video_id`` appears in its
+    filename OR in its byte content (``video_id.encode() in data``). A
+    file that cannot be read is skipped (not a match). Each candidate is
+    path-containment checked against ``03_report`` to defeat symlink
+    escape before it is unlinked. Idempotent: a missing tree or already-
+    removed files report ``0``.
+
+    This NEVER touches the DB, ``.bak`` backups, or transcript JSONs —
+    Tier 1 owns those (FR-017: backups are preserved + re-encrypted).
+
+    Args:
+        dept_dir: The department's ``data/<alias>`` directory.
+        video_id: Video whose regenerable artifacts are removed.
+
+    Returns:
+        Number of files unlinked.
+    """
+    report_root = dept_dir / "03_report"
+    if not report_root.is_dir():
+        return 0
+
+    needle = video_id.encode()
+    removed = 0
+    for path in report_root.rglob("*"):
+        if not path.is_file():
+            continue
+
+        if video_id in path.name:
+            matched = True
+        else:
+            try:
+                matched = needle in path.read_bytes()
+            except OSError:
+                continue
+
+        if not matched:
+            continue
+
+        # Symlink-escape guard: the candidate must resolve inside the
+        # 03_report tree. A path that points outside raises ValueError.
+        _check_path_containment(path, [report_root])
+        path.unlink(missing_ok=True)
+        removed += 1
+
+    return removed
+
+
+def _video_present(conn: sqlite3.Connection, video_id: str) -> bool:
+    """Return whether ``video_id`` appears anywhere in one department DB.
+
+    Searches ``video_metadata`` (PK), ``processing_status`` (PK), and the
+    four ``comparison_results`` id columns — the union used by FR-003 to
+    decide a purge has a real target.
+
+    Args:
+        conn: Open connection to the department ``content_reuse.db``.
+        video_id: Video to look for.
+
+    Returns:
+        ``True`` if at least one row references the video.
+    """
+    if conn.execute(
+        "SELECT 1 FROM video_metadata WHERE video_id = ? LIMIT 1", (video_id,)
+    ).fetchone():
+        return True
+    if conn.execute(
+        "SELECT 1 FROM processing_status WHERE video_id = ? LIMIT 1",
+        (video_id,),
+    ).fetchone():
+        return True
+    if conn.execute(
+        f"SELECT 1 FROM comparison_results WHERE {_FOUR_COL_MATCH} LIMIT 1",
+        (video_id, video_id, video_id, video_id),
+    ).fetchone():
+        return True
+    return False
+
+
+def _resolve_target_dbs(
+    data_dir: Path, department: str | None
+) -> list[Path]:
+    """Return the department ``content_reuse.db`` path(s) to operate on.
+
+    Args:
+        data_dir: Root ``data/`` directory.
+        department: Specific department alias, or ``None`` to scan every
+            department (D-6).
+
+    Returns:
+        List of existing ``content_reuse.db`` paths (possibly empty when
+        a named department has no DB yet).
+    """
+    if department is not None:
+        db_path = (
+            data_dir / department / "02_analyze" / "content"
+            / "content_reuse.db"
+        )
+        return [db_path] if db_path.is_file() else []
+    return _discover_dbs(data_dir)
+
+
+def purge_video(
+    video_id: str,
+    tier: str,
+    reason: str,
+    operator: str,
+    *,
+    department: str | None = None,
+    data_dir: Path,
+) -> dict:
+    """Purge one video across the relevant department database(s).
+
+    Orchestrates the shared Tier primitives (data-model §2). For each
+    target DB the dept-DB transaction is committed atomically; counts are
+    aggregated across DBs and a single ``purge_video`` audit row is
+    appended for the whole invocation.
+
+    Boundaries:
+        ``reason`` must be non-empty and ``tier`` must be one of
+        ``{'raw', 'analysis', 'all'}`` (validated at the CLI boundary;
+        re-checked here for direct callers). If ``video_id`` is present
+        in no target DB, :class:`VideoNotFoundError` is raised before any
+        deletion (FR-003).
+
+    Tier semantics:
+        - ``raw``: Tier 1 only (rows + transcripts + parquet rows).
+        - ``analysis``: Tier 2 only, snapshotting non-UNREVIEWED verdicts
+          first (FR-018).
+        - ``all``: Tier 1 + Tier 2 (NO snapshot — complete erasure) +
+          ``03_report`` scrub + ``video_metadata`` row.
+
+    Idempotency:
+        Already-absent rows/files count as ``0``, never an error (FR-004).
+
+    Args:
+        video_id: Target YouTube video id.
+        tier: ``'raw'`` | ``'analysis'`` | ``'all'``.
+        reason: Non-empty deletion reason (audited).
+        operator: Resolved operator identity (audited).
+        department: Specific department alias, or ``None`` to scan all.
+        data_dir: Root ``data/`` directory.
+
+    Returns:
+        Aggregate ``{'t1_rows', 't2_rows', 'files_removed', 'result'}``.
+
+    Raises:
+        ValueError: ``reason`` is empty or ``tier`` is unknown.
+        VideoNotFoundError: ``video_id`` is absent from every target DB.
+    """
+    if not reason or not reason.strip():
+        raise ValueError(
+            "reason must be a non-empty string; deletion without a "
+            "recorded reason is refused"
+        )
+    if tier not in ("raw", "analysis", "all"):
+        raise ValueError(
+            f"tier must be one of 'raw', 'analysis', 'all'; got {tier!r}"
+        )
+
+    from datetime import UTC, datetime
+
+    timestamp = datetime.now(UTC).isoformat()
+    db_paths = _resolve_target_dbs(data_dir, department)
+
+    found = False
+    for db_path in db_paths:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            if _video_present(conn, video_id):
+                found = True
+                break
+        finally:
+            conn.close()
+
+    if not found:
+        raise VideoNotFoundError(
+            f"Video '{video_id}' not found in any department database"
+        )
+
+    t1_rows = 0
+    t2_rows = 0
+    files_removed = 0
+    result = "success"
+
+    for db_path in db_paths:
+        dept_dir = db_path.parent.parent.parent  # data/<alias>/...content/db
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("PRAGMA foreign_keys = ON")
+        try:
+            # FR-017: ensure sibling .bak backups stay encrypted; never
+            # delete them. Run before deletion so a key error aborts the
+            # DB before any rows are touched.
+            encrypt_existing_plaintext_backups(db_path)
+
+            if tier in ("raw", "all"):
+                t1 = _delete_tier1(conn, video_id, dept_dir=dept_dir)
+                t1_rows += t1["rows"]
+                files_removed += t1["files"]
+
+            if tier in ("analysis", "all"):
+                t2 = _delete_tier2(
+                    conn,
+                    video_id,
+                    snapshot_decisions=(tier != "all"),
+                    operator=operator,
+                    reason=reason,
+                    triggering_stage="purge_video",
+                    timestamp=timestamp,
+                )
+                t2_rows += t2["rows"]
+
+            if tier == "all":
+                files_removed += _scrub_reports_exports(dept_dir, video_id)
+                _delete_video_metadata(conn, video_id)
+
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            result = "partial"
+            logger.exception(
+                "purge_video failed for db %s; transaction rolled back",
+                db_path,
+            )
+        finally:
+            conn.close()
+
+    append_deletion_audit(
+        "purge_video",
+        {
+            "timestamp": timestamp,
+            "operator": operator,
+            "video_id": video_id,
+            "department": department or "*",
+            "tier": tier,
+            "reason": reason,
+            "t1_rows": t1_rows,
+            "t2_rows": t2_rows,
+            "files_removed": files_removed,
+            "result": result,
+        },
+    )
+
+    return {
+        "t1_rows": t1_rows,
+        "t2_rows": t2_rows,
+        "files_removed": files_removed,
+        "result": result,
+    }
