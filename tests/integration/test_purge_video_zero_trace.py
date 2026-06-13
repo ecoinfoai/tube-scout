@@ -236,6 +236,18 @@ def test_tier_all_zero_trace_and_backup_preserved(
     assert video_id.encode() not in residue, "video_id residue in DB/WAL"
     assert pii_title.encode() not in residue, "PII title residue in DB/WAL"
 
+    # Happy-path checkpoint contract: with no other connection holding the
+    # DB, the WAL was fully truncated (busy == 0). The busy != 0 path —
+    # where the operator must close the admin web UI and retry — is
+    # documented on _checkpoint_truncate_or_raise / ZeroTraceError and is
+    # not simulated here (it requires a concurrent reader).
+    conn = sqlite3.connect(str(db_path))
+    try:
+        busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        assert busy == 0
+    finally:
+        conn.close()
+
     # Backup STILL EXISTS and stays encrypted (FR-017 — purge never
     # touches .bak).
     assert bak.exists()

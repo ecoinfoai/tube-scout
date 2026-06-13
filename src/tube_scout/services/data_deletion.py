@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypedDict
 
@@ -45,6 +47,19 @@ class VideoNotFoundError(Exception):
 
     The message is in English so operators can act without translation.
     Maps to CLI exit code 2 (FR-003 — refuse a purge that targets nothing).
+    """
+
+
+class ZeroTraceError(Exception):
+    """Raised when ``--tier all`` cannot guarantee byte-level zero-trace.
+
+    The message is in English so operators can act without translation.
+    Maps to CLI exit code 1 (runtime error). The canonical cause is a
+    busy WAL checkpoint: another connection (typically the admin web UI)
+    holds a read transaction, so ``wal_checkpoint(TRUNCATE)`` cannot
+    fully flush + truncate the ``-wal`` sidecar and video_id / PII bytes
+    would survive there. Reporting success in that state would silently
+    break SC-1, so we refuse instead.
     """
 
 # Tier 1 raw tables keyed on ``video_id`` (TEXT PK on each).
@@ -78,6 +93,15 @@ class Tier2Counts(TypedDict):
 
     rows: int
     reviews_cleared: int
+
+
+class PurgeVideoResult(TypedDict):
+    """Aggregate result returned by :func:`purge_video`."""
+
+    t1_rows: int
+    t2_rows: int
+    files_removed: int
+    result: str
 
 
 def _discover_dbs(data_dir: Path) -> list[Path]:
@@ -376,12 +400,15 @@ def _scrub_reports_exports(dept_dir: Path, video_id: str) -> int:
 
     Scope is strictly the department's ``03_report`` subtree (HTML
     reports under ``content/v2`` and export CSV/XLSX/JSON under
-    ``exports/``). A file matches when ``video_id`` appears in its
-    filename OR in its byte content (``video_id.encode() in data``). A
-    file that cannot be read is skipped (not a match). Each candidate is
-    path-containment checked against ``03_report`` to defeat symlink
-    escape before it is unlinked. Idempotent: a missing tree or already-
-    removed files report ``0``.
+    ``exports/``). A file matches when ``video_id`` appears as a substring
+    of its filename OR as a token-bounded occurrence in its byte content.
+    The content match uses ``[A-Za-z0-9_-]`` token boundaries so a
+    ``video_id`` that is merely a substring of a longer id-like token in
+    an unrelated file is NOT a match (avoids deleting in the wrong
+    direction). A file that cannot be read is skipped (not a match). Each
+    candidate is path-containment checked against ``03_report`` to defeat
+    symlink escape before it is unlinked. Idempotent: a missing tree or
+    already-removed files report ``0``.
 
     This NEVER touches the DB, ``.bak`` backups, or transcript JSONs —
     Tier 1 owns those (FR-017: backups are preserved + re-encrypted).
@@ -398,6 +425,11 @@ def _scrub_reports_exports(dept_dir: Path, video_id: str) -> int:
         return 0
 
     needle = video_id.encode()
+    # Token-bounded content matcher: the video_id must stand alone (not be
+    # a substring of a longer id-like token) to count as content residue.
+    content_re = re.compile(
+        rb"(?<![A-Za-z0-9_-])" + re.escape(needle) + rb"(?![A-Za-z0-9_-])"
+    )
     removed = 0
     for path in report_root.rglob("*"):
         if not path.is_file():
@@ -407,7 +439,7 @@ def _scrub_reports_exports(dept_dir: Path, video_id: str) -> int:
             matched = True
         else:
             try:
-                matched = needle in path.read_bytes()
+                matched = content_re.search(path.read_bytes()) is not None
             except OSError:
                 continue
 
@@ -477,6 +509,41 @@ def _resolve_target_dbs(
     return _discover_dbs(data_dir)
 
 
+def _checkpoint_truncate_or_raise(
+    conn: sqlite3.Connection, db_path: Path, *, attempts: int = 3
+) -> None:
+    """Run ``wal_checkpoint(TRUNCATE)`` and refuse to proceed if busy.
+
+    ``PRAGMA wal_checkpoint(TRUNCATE)`` returns one row
+    ``(busy, log_frames, checkpointed_frames)``. A non-zero ``busy``
+    means another connection holds a read transaction (typically the
+    admin web UI), so the WAL is NOT fully truncated and video_id / PII
+    bytes survive in the ``-wal`` sidecar. For the zero-trace tier that
+    must never be reported as success — we retry a few times and then
+    raise :class:`ZeroTraceError` (CLI → exit 1).
+
+    Args:
+        conn: Open connection to the department DB.
+        db_path: Path to the DB (for the operator-facing message).
+        attempts: Maximum checkpoint attempts before giving up.
+
+    Raises:
+        ZeroTraceError: The checkpoint stayed busy across all attempts.
+    """
+    busy = 1
+    for _ in range(attempts):
+        row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        # row may be None on a non-WAL DB; treat that as fully flushed.
+        busy = row[0] if row else 0
+        if busy == 0:
+            return
+    raise ZeroTraceError(
+        f"Cannot guarantee zero-trace for {db_path}: WAL checkpoint stayed "
+        "busy (another connection holds a read transaction). Close other "
+        "connections to the database (stop the admin web UI) and retry."
+    )
+
+
 def purge_video(
     video_id: str,
     tier: str,
@@ -485,7 +552,7 @@ def purge_video(
     *,
     department: str | None = None,
     data_dir: Path,
-) -> dict:
+) -> PurgeVideoResult:
     """Purge one video across the relevant department database(s).
 
     Orchestrates the shared Tier primitives (data-model §2). For each
@@ -519,11 +586,14 @@ def purge_video(
         data_dir: Root ``data/`` directory.
 
     Returns:
-        Aggregate ``{'t1_rows', 't2_rows', 'files_removed', 'result'}``.
+        :class:`PurgeVideoResult` ``{'t1_rows', 't2_rows',
+        'files_removed', 'result'}``.
 
     Raises:
         ValueError: ``reason`` is empty or ``tier`` is unknown.
         VideoNotFoundError: ``video_id`` is absent from every target DB.
+        ZeroTraceError: ``--tier all`` could not flush the WAL (busy
+            checkpoint) so byte-level zero-trace cannot be guaranteed.
     """
     if not reason or not reason.strip():
         raise ValueError(
@@ -534,8 +604,6 @@ def purge_video(
         raise ValueError(
             f"tier must be one of 'raw', 'analysis', 'all'; got {tier!r}"
         )
-
-    from datetime import UTC, datetime
 
     timestamp = datetime.now(UTC).isoformat()
     db_paths = _resolve_target_dbs(data_dir, department)
@@ -599,13 +667,15 @@ def purge_video(
 
             # --tier all is complete erasure: flush the WAL into the main
             # file and shrink it so NO residue (freed pages, WAL frames)
-            # survives the byte-grep gate (SC-1, quickstart.md:30). VACUUM
+            # survives the byte-grep gate (SC-1, quickstart.md:30). The
+            # busy-aware checkpoint refuses (ZeroTraceError) rather than
+            # reporting success when the WAL cannot be truncated. VACUUM
             # rewrites the whole DB and must run outside a transaction.
             # It operates only on the live DB — the encrypted .bak is
             # untouched (FR-017). raw/analysis intentionally keep video
             # identity, so they skip VACUUM.
             if tier == "all":
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                _checkpoint_truncate_or_raise(conn, db_path)
                 conn.execute("VACUUM")
         except (sqlite3.Error, OSError):
             # Expected runtime faults (DB I/O, filesystem) degrade this

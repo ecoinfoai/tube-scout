@@ -587,3 +587,49 @@ def test_delete_tier2_idempotent(
         conn.close()
 
     assert again["rows"] == 0
+
+
+# ─── _scrub_reports_exports ──────────────────────────────────────────────
+
+
+def test_scrub_reports_exports_token_boundary_content_match(
+    tmp_path: Path,
+) -> None:
+    """Content match is token-bounded: an exact-id file is scrubbed but a
+    file where the id is a substring of a LONGER id-like token is kept."""
+    dept_dir = tmp_path / "data" / "alpha"
+    report_dir = dept_dir / "03_report" / "alpha" / "content" / "v2"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    video_id = "abc123XYZ"
+
+    # Exact standalone occurrence in body → scrubbed.
+    exact = report_dir / "report_exact.html"
+    exact.write_text(f"<p>pair id {video_id} score 0.9</p>", encoding="utf-8")
+
+    # video_id is a substring of a longer id-like token → NOT scrubbed.
+    superstring = report_dir / "report_other.html"
+    superstring.write_text(
+        f"<p>unrelated id {video_id}EXTRA0 here</p>", encoding="utf-8"
+    )
+
+    removed = data_deletion._scrub_reports_exports(dept_dir, video_id)
+
+    assert removed == 1
+    assert not exact.exists()
+    assert superstring.exists()
+
+
+def test_scrub_reports_exports_filename_substring_match(tmp_path: Path) -> None:
+    """Filename match stays a plain substring (filenames embed the id)."""
+    dept_dir = tmp_path / "data" / "alpha"
+    report_dir = dept_dir / "03_report" / "alpha" / "content" / "v2"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    video_id = "abc123XYZ"
+
+    named = report_dir / f"{video_id}.html"
+    named.write_text("<p>no id in body</p>", encoding="utf-8")
+
+    removed = data_deletion._scrub_reports_exports(dept_dir, video_id)
+
+    assert removed == 1
+    assert not named.exists()

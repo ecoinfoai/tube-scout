@@ -1233,7 +1233,10 @@ def purge_video(
         typer.Exit: code 2 on input-validation failure (empty reason,
             video not found); code 1 on runtime error (I/O, backup key).
     """
-    from tube_scout.services.data_deletion import VideoNotFoundError
+    from tube_scout.services.data_deletion import (
+        VideoNotFoundError,
+        ZeroTraceError,
+    )
     from tube_scout.services.data_deletion import purge_video as run_purge
     from tube_scout.services.deletion_audit import resolve_operator
     from tube_scout.storage.backup_crypto import BackupKeyError
@@ -1271,7 +1274,7 @@ def purge_video(
     except VideoNotFoundError as exc:
         err_console.print(str(exc))
         raise typer.Exit(code=2)
-    except (BackupKeyError, OSError, sqlite3.Error) as exc:
+    except (BackupKeyError, ZeroTraceError, OSError, sqlite3.Error) as exc:
         err_console.print(f"[red]파기 중 런타임 오류: {exc}[/red]")
         raise typer.Exit(code=1)
 
