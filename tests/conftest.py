@@ -101,6 +101,14 @@ def _isolated_tokens_dir(
     config_dir = tmp_path_factory.mktemp("tube_scout_config")
     monkeypatch.setenv("TUBE_SCOUT_CONFIG_DIR", str(config_dir))
 
+    # Spec 025 FR-016: migration runners now resolve a Fernet backup key
+    # before any plaintext copy. Provide a fresh per-test key so the 58
+    # migration-touching test files keep producing (and reading) backups
+    # within the same process. Tests that assert key-absence delenv it.
+    from cryptography.fernet import Fernet
+
+    monkeypatch.setenv("TUBE_SCOUT_BACKUP_KEY_B64", Fernet.generate_key().decode())
+
     now = datetime.now(UTC).isoformat()
     registry = {
         "nursing": {

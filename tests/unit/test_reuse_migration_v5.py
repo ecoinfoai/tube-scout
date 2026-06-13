@@ -347,11 +347,20 @@ def test_v5_creates_backup_file_named_v4_bak(v4_db: Path) -> None:
     assert backup.exists(), (
         f"expected backup file {backup} to exist after migrate_to_v5"
     )
-    # Backup must be a real SQLite file (header check), not an empty
-    # placeholder.
-    header = backup.read_bytes()[:16]
+    # Spec 025 FR-016: the backup is Fernet-encrypted at rest, never a
+    # plaintext SQLite file. Decrypting with the active key must yield a
+    # real SQLite database.
+    import os
+
+    from cryptography.fernet import Fernet
+
+    from tube_scout.storage.backup_crypto import is_encrypted
+
+    assert is_encrypted(backup), "backup must be Fernet-encrypted (FR-016)"
+    key = os.environ["TUBE_SCOUT_BACKUP_KEY_B64"].encode()
+    header = Fernet(key).decrypt(backup.read_bytes())[:16]
     assert header.startswith(b"SQLite format 3"), (
-        f"backup file is not a SQLite database: header={header!r}"
+        f"decrypted backup is not a SQLite database: header={header!r}"
     )
 
 

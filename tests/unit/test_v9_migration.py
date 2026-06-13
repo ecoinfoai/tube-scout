@@ -329,8 +329,18 @@ def test_migrate_v9_byte_identical_backup(tmp_path: Path) -> None:
 
     backup = db.with_suffix(db.suffix + ".v8.bak")
     assert backup.exists(), "v9 must write a .v8.bak backup before DDL"
-    assert backup.read_bytes() == pre_bytes, (
-        "backup must be byte-identical to the pre-migration database"
+    # Spec 025 FR-016: backup is Fernet-encrypted at rest; decrypting with
+    # the active key must yield the byte-identical pre-migration database.
+    import os
+
+    from cryptography.fernet import Fernet
+
+    from tube_scout.storage.backup_crypto import is_encrypted
+
+    assert is_encrypted(backup), "backup must be Fernet-encrypted (FR-016)"
+    key = os.environ["TUBE_SCOUT_BACKUP_KEY_B64"].encode()
+    assert Fernet(key).decrypt(backup.read_bytes()) == pre_bytes, (
+        "decrypted backup must be byte-identical to the pre-migration database"
     )
 
 

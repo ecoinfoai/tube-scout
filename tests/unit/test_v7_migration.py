@@ -306,12 +306,22 @@ def test_migrate_v7_preserves_v6_bak(v6_db: Path) -> None:
     assert backup.exists(), (
         f"expected backup file {backup} to exist after migrate_to_v7"
     )
-    header = backup.read_bytes()[:16]
-    assert header.startswith(b"SQLite format 3"), (
-        f"backup file is not a SQLite database: header={header!r}"
+    # Spec 025 FR-016: backup is Fernet-encrypted at rest; decrypting with
+    # the active key must yield the byte-identical pre-migration database.
+    import os
+
+    from cryptography.fernet import Fernet
+
+    from tube_scout.storage.backup_crypto import is_encrypted
+
+    assert is_encrypted(backup), "backup must be Fernet-encrypted (FR-016)"
+    key = os.environ["TUBE_SCOUT_BACKUP_KEY_B64"].encode()
+    decrypted = Fernet(key).decrypt(backup.read_bytes())
+    assert decrypted[:16].startswith(b"SQLite format 3"), (
+        f"decrypted backup is not a SQLite database: header={decrypted[:16]!r}"
     )
-    assert backup.read_bytes() == pre_bytes, (
-        "backup must be a byte-identical copy of the pre-migration DB"
+    assert decrypted == pre_bytes, (
+        "decrypted backup must be a byte-identical copy of the pre-migration DB"
     )
 
 

@@ -30,6 +30,35 @@ import shutil
 import sqlite3
 from pathlib import Path
 
+from tube_scout.storage.backup_crypto import (
+    encrypt_backup_file,
+    encrypt_existing_plaintext_backups,
+    resolve_backup_key,
+)
+
+
+def _write_encrypted_backup(db_path: Path, backup_path: Path) -> None:
+    """Create an encrypted migration backup, never a plaintext one.
+
+    Resolves the Fernet key first so a missing key fails fast (FR-016)
+    before any plaintext bytes are written; converts any pre-existing
+    plaintext sibling backups once (idempotent), then copies and encrypts.
+
+    Args:
+        db_path: Filesystem path to the live SQLite database being migrated.
+        backup_path: Destination ``.vN.bak`` path for the encrypted snapshot.
+
+    Raises:
+        BackupKeyError: ``TUBE_SCOUT_BACKUP_KEY_B64`` is not set or invalid.
+            Raised before any plaintext copy is produced (FR-016).
+        OSError: A filesystem error occurred during copy or encryption.
+    """
+    resolve_backup_key()  # BackupKeyError before plaintext is produced
+    encrypt_existing_plaintext_backups(db_path)
+    shutil.copy2(db_path, backup_path)
+    encrypt_backup_file(backup_path)
+
+
 _V5_SQL_PATH = Path(__file__).parent / "migrations" / "v5.sql"
 _V6_SQL_PATH = Path(__file__).parent / "migrations" / "v6.sql"
 _V7_SQL_PATH = Path(__file__).parent / "migrations" / "v7.sql"
@@ -117,7 +146,7 @@ def migrate_to_v5(db_path: Path) -> None:
     _assert_v4(db_path)
 
     backup_path = db_path.with_suffix(db_path.suffix + ".v4.bak")
-    shutil.copy2(db_path, backup_path)
+    _write_encrypted_backup(db_path, backup_path)
 
     # ``isolation_level=None`` puts the connection in autocommit mode so
     # the runner controls transaction boundaries explicitly. PRAGMAs
@@ -493,7 +522,7 @@ def migrate_to_v6(db_path: Path) -> None:
     # Out-of-band backup before any destructive DDL (parity with the v5
     # runner's ``.v4.bak`` precedent).
     backup_path = db_path.with_suffix(db_path.suffix + ".v5.bak")
-    shutil.copy2(db_path, backup_path)
+    _write_encrypted_backup(db_path, backup_path)
 
     # Apply v6.sql inside an explicit transaction (autocommit mode).
     conn = sqlite3.connect(str(db_path), isolation_level=None)
@@ -578,7 +607,7 @@ def migrate_to_v7(db_path: Path) -> None:
     # non-reversible step in v7.sql for an already-migrated DB; the
     # backup ensures an operator can roll back manually.
     backup_path = db_path.with_suffix(db_path.suffix + ".v6.bak")
-    shutil.copy2(db_path, backup_path)
+    _write_encrypted_backup(db_path, backup_path)
 
     # Apply v7.sql inside an explicit transaction (autocommit mode).
     conn = sqlite3.connect(str(db_path), isolation_level=None)
@@ -662,7 +691,7 @@ def migrate_to_v8(db_path: Path) -> None:
 
     # Out-of-band backup before DDL (parity with v6/v7 .v5.bak / .v6.bak).
     backup_path = db_path.with_suffix(db_path.suffix + ".v7.bak")
-    shutil.copy2(db_path, backup_path)
+    _write_encrypted_backup(db_path, backup_path)
 
     # Apply v8.sql inside an explicit transaction (autocommit mode).
     conn = sqlite3.connect(str(db_path), isolation_level=None)
@@ -776,7 +805,7 @@ def migrate_to_v9(db_path: Path) -> None:
     # Out-of-band backup before any destructive DDL (parity with the
     # v6/v7/v8 .v5.bak / .v6.bak / .v7.bak precedents).
     backup_path = db_path.with_suffix(db_path.suffix + ".v8.bak")
-    shutil.copy2(db_path, backup_path)
+    _write_encrypted_backup(db_path, backup_path)
 
     # Introspect the source channel_metadata schema BEFORE the swap so
     # the INSERT SELECT can be tailored to columns that actually exist.
