@@ -262,6 +262,14 @@ async def get_pair_export_csv(request: Request) -> Response:
     if pair is None:
         return _render_pair_404(request)
 
+    _audit_export(
+        request,
+        db_path=db_path,
+        department_alias=department_alias,
+        pair_id=pair_id,
+        export_format="csv",
+    )
+
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(_CSV_HEADERS)
@@ -298,6 +306,14 @@ async def get_pair_export_json(request: Request) -> Response:
     if pair is None:
         return _render_pair_404(request)
 
+    _audit_export(
+        request,
+        db_path=db_path,
+        department_alias=department_alias,
+        pair_id=pair_id,
+        export_format="json",
+    )
+
     body = pair.model_dump_json()
     filename = f"pair-{pair_id}.json"
     headers = {
@@ -329,6 +345,48 @@ def _username(request: Request) -> str:
     """Return the verified session's username (empty when no session)."""
     session = getattr(request.state, "session", None)
     return session.username if session is not None else ""
+
+
+def _audit_export(
+    request: Request,
+    *,
+    db_path: Path,
+    department_alias: str,
+    pair_id: int,
+    export_format: str,
+) -> None:
+    """Append one ``web_export`` audit row next to the department DB.
+
+    Privacy audit H-2 (2026-06-13): the export endpoints hand evaluation
+    data (suspicion scores, review verdicts, narrative) out of the
+    system, so each download leaves a who/when/what trail. Audit failure
+    never blocks the export itself (warning only).
+    """
+    try:
+        from datetime import UTC, datetime
+
+        from tube_scout.services.audit_writer import AuditWriter
+
+        # {state}/departments/{alias}/02_analyze/content/content_reuse.db
+        # → parents[2] is the department directory.
+        AuditWriter(db_path.parents[2]).append_row(
+            "web_export",
+            {
+                "pair_id": pair_id,
+                "department": department_alias,
+                "export_format": export_format,
+                "result": "success",
+                "reason": "pair_export",
+                "user": _username(request),
+                "timestamp": datetime.now(UTC).isoformat(),
+            },
+        )
+    except OSError as exc:
+        LOGGER.warning(
+            "web_export audit row not written for pair_id=%s (%s)",
+            pair_id,
+            exc,
+        )
 
 
 async def _form_or_422(request: Request):  # type: ignore[no-untyped-def]

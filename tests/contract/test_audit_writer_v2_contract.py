@@ -15,18 +15,22 @@ from tube_scout.services.audit_writer import (
 
 
 def test_stage_fieldnames_has_known_stages() -> None:
-    """STAGE_FIELDNAMES must include the 8 spec 013 + 2 spec 017 + 1 spec 019 stages."""
+    """STAGE_FIELDNAMES: 8 spec 013 + 2 spec 017 + 1 spec 019 + 2 audit (H-2/H-3)."""
     spec013_keys = {
         "takeout_ingest", "audio_extract", "transcripts", "fingerprint",
         "normalize", "analyze", "report", "kb_export",
     }
     spec017_keys = {"ingest_orchestrator", "source_video_cleanup"}
     spec019_keys = {"reuse_analyze"}
+    # 2026-06-13 privacy audit: evaluation-data export + review-state
+    # change leave an append-only who/when/what trail.
+    audit_keys = {"web_export", "review_change"}
     assert set(STAGE_FIELDNAMES.keys()) == (
-        spec013_keys | spec017_keys | spec019_keys
+        spec013_keys | spec017_keys | spec019_keys | audit_keys
     )
     assert len(STAGE_FIELDNAMES) == (
         len(spec013_keys) + len(spec017_keys) + len(spec019_keys)
+        + len(audit_keys)
     )
 
 

@@ -16,6 +16,7 @@ Boundary contract:
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -52,6 +53,54 @@ _TRANSITIONS: Final[dict[tuple[str, str], str]] = {
 def _now_iso() -> str:
     """Return the current UTC timestamp in ISO-8601 format."""
     return datetime.now(UTC).isoformat()
+
+
+_logger = logging.getLogger(__name__)
+
+
+def _append_review_change_audit(
+    db_path: Path,
+    *,
+    pair_id: int,
+    department_alias: str,
+    old_status: str,
+    new_status: str,
+    action: str,
+    user: str,
+) -> None:
+    """Append one ``review_change`` audit row next to the department DB.
+
+    Privacy audit H-3 (2026-06-13): ``comparison_results`` only holds the
+    *latest* review verdict (last-write-wins UPDATE), so the append-only
+    audit CSV is the transition history — who moved which pair from
+    which status to which, and when. Audit failure never aborts the
+    review itself (warning only).
+    """
+    try:
+        from tube_scout.services.audit_writer import AuditWriter
+
+        # {state}/departments/{alias}/02_analyze/content/content_reuse.db
+        # → parents[2] is the department directory.
+        AuditWriter(db_path.parents[2]).append_row(
+            "review_change",
+            {
+                "pair_id": pair_id,
+                "department": department_alias,
+                "old_status": old_status,
+                "new_status": new_status,
+                "action": action,
+                "result": "success",
+                "reason": "operator_review",
+                "user": user,
+                "timestamp": _now_iso(),
+            },
+        )
+    except OSError as exc:
+        _logger.warning(
+            "review_change audit row not written for pair_id=%s (%s)",
+            pair_id,
+            exc,
+        )
 
 
 def apply_review_action(
@@ -91,8 +140,6 @@ def apply_review_action(
         ValueError: ``pair_id`` does not exist or the transition is
             illegal for the current ``review_status``.
     """
-    del department_alias  # boundary parameter kept for CLI parity (§4 contract)
-
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     try:
@@ -129,6 +176,16 @@ def apply_review_action(
         conn.commit()
     finally:
         conn.close()
+
+    _append_review_change_audit(
+        db_path,
+        pair_id=pair_id,
+        department_alias=department_alias,
+        old_status=current_status,
+        new_status=next_status,
+        action=action.action,
+        user=user,
+    )
 
 
 def register_phrase_whitelist(

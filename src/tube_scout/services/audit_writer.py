@@ -141,6 +141,31 @@ REUSE_ANALYZE_FIELDNAMES: tuple[str, ...] = (
     "report_path",
 )
 
+# ─── 2026-06-13 privacy audit H-2/H-3 stage fieldnames ───────────────────────
+# Evaluation data (suspicion scores, review verdicts) leaving the system
+# or changing state must leave an append-only trail of who/when/what.
+
+WEB_EXPORT_FIELDNAMES: tuple[str, ...] = (
+    "pair_id",
+    "department",
+    "export_format",
+    "result",
+    "reason",
+    "user",
+    "timestamp",
+)
+REVIEW_CHANGE_FIELDNAMES: tuple[str, ...] = (
+    "pair_id",
+    "department",
+    "old_status",
+    "new_status",
+    "action",
+    "result",
+    "reason",
+    "user",
+    "timestamp",
+)
+
 STAGE_FIELDNAMES: dict[str, tuple[str, ...]] = {
     "takeout_ingest": TAKEOUT_INGEST_FIELDNAMES,
     "audio_extract": AUDIO_EXTRACT_FIELDNAMES,
@@ -153,6 +178,8 @@ STAGE_FIELDNAMES: dict[str, tuple[str, ...]] = {
     "ingest_orchestrator": INGEST_ORCHESTRATOR_FIELDNAMES,
     "source_video_cleanup": SOURCE_VIDEO_CLEANUP_FIELDNAMES,
     "reuse_analyze": REUSE_ANALYZE_FIELDNAMES,
+    "web_export": WEB_EXPORT_FIELDNAMES,
+    "review_change": REVIEW_CHANGE_FIELDNAMES,
 }
 
 # Closed vocabulary for ingest_orchestrator stage reason field (DOC-2).
