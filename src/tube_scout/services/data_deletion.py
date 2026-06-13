@@ -50,6 +50,16 @@ class VideoNotFoundError(Exception):
     """
 
 
+class ProfessorNotFoundError(Exception):
+    """Raised when a professor display_name matches no ``professor_pool`` row.
+
+    The message is in English so operators can act without translation.
+    Maps to CLI exit code 2 (FR-003 — refuse a purge that targets nothing).
+    A professor that exists but owns zero videos is NOT an error: that path
+    returns a zero-video result instead (the CLI reports it + exits 0).
+    """
+
+
 class ZeroTraceError(Exception):
     """Raised when ``--tier all`` cannot guarantee byte-level zero-trace.
 
@@ -101,6 +111,15 @@ class PurgeVideoResult(TypedDict):
     t1_rows: int
     t2_rows: int
     files_removed: int
+    result: str
+
+
+class PurgeProfessorResult(TypedDict):
+    """Aggregate result returned by :func:`purge_professor`."""
+
+    videos_affected: int
+    t1_rows: int
+    t2_rows: int
     result: str
 
 
@@ -759,5 +778,190 @@ def purge_video(
         "t1_rows": t1_rows,
         "t2_rows": t2_rows,
         "files_removed": files_removed,
+        "result": result,
+    }
+
+
+def _resolve_professor_videos_in_db(
+    conn: sqlite3.Connection, name: str
+) -> tuple[bool, list[str]]:
+    """Resolve a professor display_name to video ids within ONE department DB.
+
+    Walks the attribution chain with a single parameterized join:
+    ``professor_pool.display_name`` → ``professor_id`` →
+    ``professor_pool_membership.channel_alias`` →
+    ``channel_metadata.channel_id`` → ``video_metadata.video_id``. Scoping
+    by the professor's own ``channel_alias`` set is what naturally excludes
+    videos that belong only to other professors' channels (FR-013a).
+
+    Args:
+        conn: Open connection to the department ``content_reuse.db``.
+        name: Professor ``display_name`` to resolve.
+
+    Returns:
+        ``(exists, video_ids)``. ``exists`` is ``True`` if at least one
+        ``professor_pool`` row carries ``display_name == name`` (even with
+        zero attributed videos).
+    """
+    exists = (
+        conn.execute(
+            "SELECT 1 FROM professor_pool WHERE display_name = ? LIMIT 1",
+            (name,),
+        ).fetchone()
+        is not None
+    )
+    if not exists:
+        return False, []
+
+    rows = conn.execute(
+        "SELECT vm.video_id "
+        "FROM professor_pool pp "
+        "JOIN professor_pool_membership ppm "
+        "  ON ppm.professor_id = pp.professor_id "
+        "JOIN channel_metadata cm "
+        "  ON cm.channel_alias = ppm.channel_alias "
+        "JOIN video_metadata vm "
+        "  ON vm.channel_id = cm.channel_id "
+        "WHERE pp.display_name = ?",
+        (name,),
+    ).fetchall()
+    return True, [r[0] for r in rows]
+
+
+def resolve_professor_videos(
+    name: str, *, data_dir: Path
+) -> tuple[bool, list[str]]:
+    """Resolve a professor display_name to attributed video ids (all depts).
+
+    ``purge-professor`` has no ``--department``, so every per-department
+    ``content_reuse.db`` under ``data_dir`` is scanned and the results are
+    unioned. The attribution chain per DB is
+    ``professor_pool.display_name`` → ``professor_id`` →
+    ``professor_pool_membership.channel_alias`` →
+    ``channel_metadata.channel_id`` → ``video_metadata.video_id``. The
+    chain scopes naturally to the named professor's own channels, so a
+    video attributed only to another professor is never returned
+    (FR-013a). All SQL is parameterized.
+
+    Args:
+        name: Professor ``display_name``.
+        data_dir: Root ``data/`` directory.
+
+    Returns:
+        ``(professor_exists, video_ids)``. ``professor_exists`` is ``True``
+        when ``name`` matches a ``professor_pool`` row in ANY DB (even with
+        zero attributed videos). ``video_ids`` is deduped and sorted.
+    """
+    exists = False
+    ids: set[str] = set()
+    for db_path in _discover_dbs(data_dir):
+        conn = sqlite3.connect(str(db_path))
+        try:
+            db_exists, db_ids = _resolve_professor_videos_in_db(conn, name)
+        finally:
+            conn.close()
+        exists = exists or db_exists
+        ids.update(db_ids)
+    return exists, sorted(ids)
+
+
+def purge_professor(
+    name: str,
+    tier: str,
+    reason: str,
+    operator: str,
+    *,
+    data_dir: Path,
+) -> PurgeProfessorResult:
+    """Purge one professor's derived/analysis data across all departments.
+
+    Resolves the professor's attributed video ids (:func:`resolve_professor_videos`)
+    and delegates each to :func:`purge_video` with ``department=None`` so the
+    right department DB is discovered. Tier 3 records (HTML reports, exports,
+    and the deletion-audit CSV) are never touched by ``raw``/``analysis`` and
+    ``video_metadata`` identity is preserved — the structural guarantee behind
+    SC-4. The deletion-audit grows: each delegated ``purge_video`` writes its
+    own row and this function appends exactly one aggregate ``purge_professor``
+    row.
+
+    Boundaries:
+        ``tier`` must be ``'raw'`` or ``'analysis'`` — ``'all'`` is refused
+        (the bulk Tier 3 erasure path is intentionally unavailable here,
+        FR-012). ``reason`` must be non-empty. If ``name`` matches no
+        professor, :class:`ProfessorNotFoundError` is raised before any
+        deletion (FR-003). A professor with zero attributed videos is not an
+        error: a zero-video result is returned (the CLI reports it + exits 0).
+
+    Args:
+        name: Professor ``display_name``.
+        tier: ``'raw'`` (Tier 1) or ``'analysis'`` (Tier 2 with FR-018
+            snapshot of non-UNREVIEWED verdicts).
+        reason: Non-empty deletion reason (audited).
+        operator: Resolved operator identity (audited).
+        data_dir: Root ``data/`` directory.
+
+    Returns:
+        :class:`PurgeProfessorResult` ``{'videos_affected', 't1_rows',
+        't2_rows', 'result'}``.
+
+    Raises:
+        ValueError: ``reason`` is empty or ``tier`` is not ``raw``/``analysis``.
+        ProfessorNotFoundError: ``name`` matches no ``professor_pool`` row.
+    """
+    if not reason or not reason.strip():
+        raise ValueError(
+            "reason must be a non-empty string; deletion without a "
+            "recorded reason is refused"
+        )
+    if tier not in ("raw", "analysis"):
+        raise ValueError(
+            "tier must be 'raw' or 'analysis' for purge_professor "
+            f"('all' is refused — bulk Tier 3 erasure is unavailable); got {tier!r}"
+        )
+
+    exists, video_ids = resolve_professor_videos(name, data_dir=data_dir)
+    if not exists:
+        raise ProfessorNotFoundError(
+            f"No professor named '{name}' found in any department database"
+        )
+
+    timestamp = datetime.now(UTC).isoformat()
+    t1_rows = 0
+    t2_rows = 0
+    result = "success"
+
+    for video_id in video_ids:
+        vr = purge_video(
+            video_id,
+            tier,
+            reason,
+            operator,
+            department=None,
+            data_dir=data_dir,
+        )
+        t1_rows += vr["t1_rows"]
+        t2_rows += vr["t2_rows"]
+        if vr["result"] != "success":
+            result = "partial"
+
+    append_deletion_audit(
+        "purge_professor",
+        {
+            "timestamp": timestamp,
+            "operator": operator,
+            "professor": name,
+            "tier": tier,
+            "reason": reason,
+            "videos_affected": len(video_ids),
+            "t1_rows": t1_rows,
+            "t2_rows": t2_rows,
+            "result": result,
+        },
+    )
+
+    return {
+        "videos_affected": len(video_ids),
+        "t1_rows": t1_rows,
+        "t2_rows": t2_rows,
         "result": result,
     }

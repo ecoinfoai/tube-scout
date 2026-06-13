@@ -1285,6 +1285,140 @@ def purge_video(
     )
 
 
+class PurgeProfessorTier(StrEnum):
+    """Deletion tier for ``purge-professor`` (contracts/cli-purge-professor.md).
+
+    Intentionally offers only ``raw`` and ``analysis`` — ``all`` is absent so
+    typer rejects ``--tier all`` (exit 2), blocking bulk Tier 3 erasure of a
+    professor's reports/exports (AS-2 / FR-012).
+    """
+
+    raw = "raw"
+    analysis = "analysis"
+
+
+@admin_app.command("purge-professor")
+def purge_professor(
+    name: str = typer.Argument(
+        ..., help="교수 표시명 (professor_pool.display_name)"
+    ),
+    tier: PurgeProfessorTier = typer.Option(
+        ...,
+        "--tier",
+        help="raw=Tier1 / analysis=Tier2 (all 미제공 — Tier 3 대량 삭제 차단)",
+    ),
+    reason: str = typer.Option(
+        "",
+        "--reason",
+        help="파기 사유 (빈 값/누락 → 거부, FR-001)",
+    ),
+    operator: str | None = typer.Option(
+        None,
+        "--operator",
+        help="감사 '누가' override ($TUBE_SCOUT_OPERATOR | getpass.getuser())",
+    ),
+    data_dir: Path = typer.Option(
+        Path("data"),
+        "--data-dir",
+        help="데이터 루트 디렉토리 (전 학과 스캔 — --department 없음)",
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        help="영향 영상 N건 요약 후 확인 프롬프트 생략 (비대화 실행)",
+    ),
+) -> None:
+    """Purge a professor's derived/analysis data (spec 025 FR-012/013, SC-4).
+
+    Resolves the professor's attributed videos across every department and
+    delegates each to ``purge-video`` at the requested tier. Tier 3 records
+    (HTML reports, exports, the deletion-audit CSV) and ``video_metadata``
+    identity are never touched by ``raw``/``analysis`` — the structural SC-4
+    guarantee. Non-``UNREVIEWED`` verdicts are snapshotted before deletion
+    (FR-018). ``--tier all`` is unavailable (typer rejects it, exit 2).
+
+    Args:
+        name: Professor ``display_name``.
+        tier: ``raw`` (Tier 1) or ``analysis`` (Tier 2).
+        reason: Non-empty deletion reason; empty/missing is refused.
+        operator: Audit operator override.
+        data_dir: Root data directory (defaults to ``./data``).
+        yes: Bypass the affected-count confirmation prompt.
+
+    Raises:
+        typer.Exit: code 2 on input-validation failure (empty reason,
+            professor not found); code 1 on runtime error.
+    """
+    from tube_scout.services.data_deletion import (
+        ProfessorNotFoundError,
+        resolve_professor_videos,
+    )
+    from tube_scout.services.data_deletion import (
+        purge_professor as run_purge_professor,
+    )
+    from tube_scout.services.deletion_audit import resolve_operator
+    from tube_scout.storage.backup_crypto import BackupKeyError
+
+    if not reason.strip():
+        err_console.print(
+            "--reason is required; deletion without a recorded reason "
+            "is refused"
+        )
+        raise typer.Exit(code=2)
+
+    try:
+        exists, video_ids = resolve_professor_videos(name, data_dir=data_dir)
+    except (OSError, sqlite3.Error) as exc:
+        err_console.print(f"[red]교수 해소 중 런타임 오류: {exc}[/red]")
+        raise typer.Exit(code=1)
+
+    if not exists:
+        err_console.print(f"No professor named '{name}' found")
+        raise typer.Exit(code=2)
+
+    if not video_ids:
+        console.print(
+            f"No videos attributed to professor '{name}'; "
+            "use purge-video for unattributed videos"
+        )
+        raise typer.Exit(code=0)
+
+    if not yes:
+        console.print(
+            f"[yellow]교수 '{name}' 귀속 영상 {len(video_ids)}건이 "
+            f"tier={tier.value} 로 파기됩니다.[/yellow]"
+        )
+        if not typer.confirm("계속하시겠습니까?"):
+            console.print(
+                "[yellow]취소되었습니다 — 아무것도 삭제하지 않았습니다.[/yellow]"
+            )
+            raise typer.Exit(code=0)
+
+    resolved_operator = resolve_operator(operator)
+
+    try:
+        result = run_purge_professor(
+            name,
+            tier=tier.value,
+            reason=reason.strip(),
+            operator=resolved_operator,
+            data_dir=data_dir,
+        )
+    except ProfessorNotFoundError as exc:
+        err_console.print(str(exc))
+        raise typer.Exit(code=2)
+    except (BackupKeyError, OSError, sqlite3.Error) as exc:
+        err_console.print(f"[red]파기 중 런타임 오류: {exc}[/red]")
+        raise typer.Exit(code=1)
+
+    console.print(
+        f"[green]✓ purge-professor 완료[/green] professor={name} "
+        f"tier={tier.value} videos_affected={result['videos_affected']} "
+        f"t1_rows={result['t1_rows']} t2_rows={result['t2_rows']} "
+        f"result={result['result']}"
+    )
+
+
 @admin_app.command("retention-sweep")
 def retention_sweep_cmd(
     department: str = typer.Option(
