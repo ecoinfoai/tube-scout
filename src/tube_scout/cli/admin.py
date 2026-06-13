@@ -1556,8 +1556,10 @@ def cleanup_source(
     delegates to ``confirm_and_cleanup`` for the operator yes/no gate. No
     automatic deletion (FR-015).
 
-    After a confirmed deletion, writes one ``source_cleanup`` mirror row to the
-    canonical deletion-audit CSV (state-dir) with reason ``source_reclaim``.
+    After ``confirm_and_cleanup`` completes, writes one ``source_cleanup``
+    mirror row to the canonical deletion-audit CSV (state-dir) with reason
+    ``source_reclaim`` — including on operator decline, where ``deleted_count=0``
+    records the refusal. ``--dry-run`` writes no row (present-only, exit 0).
 
     Args:
         department: Target department alias.
@@ -1591,9 +1593,7 @@ def cleanup_source(
         raise typer.Exit(code=2)
 
     # ── query derived-complete candidates ─────────────────────────────────────
-    # Derived-complete = collected_at AND fingerprinted_at both non-NULL.
     # No failure-set exclusion beyond the timestamp gates (spec 018 §1 marker).
-    # Incomplete rows are presented as auto-excluded in the table (SC-5).
     try:
         conn = sqlite3.connect(str(db_path))
         try:
@@ -1675,6 +1675,9 @@ def cleanup_source(
         raise typer.Exit(code=1)
 
     # ── write deletion_audit mirror row (state-dir) ───────────────────────────
+    # result="success" even on decline: the command itself completed without
+    # error (retention_sweep convention). deleted_count + the project-dir
+    # source_video_cleanup stage rows carry the yes/no/refusal detail.
     append_deletion_audit(
         "source_cleanup",
         {

@@ -209,6 +209,13 @@ def test_cleanup_source_no_preserves_all(
     assert mp4_b.exists(), "vid_complete_b.mp4 should survive on no"
     assert mp4_inc.exists(), "vid_incomplete.mp4 should survive on no"
 
+    # The unconditional mirror write still records the refusal: exactly one
+    # source_cleanup row with deleted_count=0 (every invocation is audited).
+    rows = _read_source_cleanup_rows(state_dir)
+    assert len(rows) == 1, f"Expected 1 source_cleanup audit row on decline, got {rows}"
+    assert rows[0]["deleted_count"] == "0"
+    assert rows[0]["result"] == "success"
+
 
 def test_cleanup_source_dry_run_shows_candidates_deletes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
