@@ -190,7 +190,8 @@ def append_deletion_audit(stage: str, row: dict) -> None:
     unknown columns are silently dropped via ``extrasaction='ignore'``.
 
     Durability: POSIX ``flock(LOCK_EX)`` + ``os.open`` mode ``0o600`` +
-    header written on file creation only (``O_CREAT`` without ``O_TRUNC``).
+    header written only when the file is empty, decided from ``os.fstat`` under
+    the exclusive lock (no pre-lock existence check — closes a TOCTOU race).
 
     Args:
         stage: Lifecycle stage key. Must be in STAGE_FIELDNAMES; unknown value
@@ -222,7 +223,6 @@ def append_deletion_audit(stage: str, row: dict) -> None:
 
     row_with_stage = {**row, "stage": stage}
 
-    write_header = not audit_path.exists()
     fd = os.open(
         str(audit_path),
         os.O_CREAT | os.O_WRONLY | os.O_APPEND,
@@ -230,6 +230,9 @@ def append_deletion_audit(stage: str, row: dict) -> None:
     )
     try:
         _flock_ex(fd)
+        # Decide header-need under the exclusive lock to close a TOCTOU race:
+        # a pre-lock existence check lets two processes both write the header.
+        write_header = os.fstat(fd).st_size == 0
         with os.fdopen(fd, "a", newline="", encoding="utf-8", closefd=False) as f:
             writer = csv.DictWriter(
                 f, fieldnames=_CANONICAL_FIELDNAMES, extrasaction="ignore"

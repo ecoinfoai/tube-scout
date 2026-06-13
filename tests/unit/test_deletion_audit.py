@@ -197,6 +197,50 @@ def test_append_deletion_audit_header_written_once(tmp_path, monkeypatch):
     assert len(rows) == 2
 
 
+def test_append_deletion_audit_header_decided_under_lock_for_empty_file(
+    tmp_path, monkeypatch
+):
+    """Header-once holds via the in-lock size guard (TOCTOU regression).
+
+    A pre-created empty (size 0) file must receive the header on first append;
+    a subsequent append must not re-write it. This guards the os.fstat-based
+    decision that replaced the racy pre-lock existence check.
+    """
+    monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path))
+    from tube_scout.services.deletion_audit import append_deletion_audit
+
+    # Pre-create the audit file as empty (size 0) — existence check would have
+    # wrongly skipped the header; the size guard must still write it.
+    audit_dir = tmp_path / "audit"
+    audit_dir.mkdir()
+    audit_file = audit_dir / "deletion-audit.csv"
+    audit_file.touch()
+    assert audit_file.stat().st_size == 0
+
+    row = {
+        "timestamp": "2026-06-13T00:00:00+00:00",
+        "operator": "testop",
+        "video_id": "VID001",
+        "department": "nursing",
+        "tier": "raw",
+        "reason": "operator_request",
+        "t1_rows": 1,
+        "t2_rows": 0,
+        "files_removed": 0,
+        "result": "success",
+    }
+
+    append_deletion_audit("purge_video", row)
+    append_deletion_audit("purge_video", {**row, "video_id": "VID002"})
+
+    lines = audit_file.read_text(encoding="utf-8").splitlines()
+    header_count = sum(1 for line in lines if line.startswith("timestamp"))
+    assert header_count == 1, f"header should appear exactly once, found {header_count}"
+
+    rows = list(csv.DictReader(audit_file.open(encoding="utf-8")))
+    assert len(rows) == 2
+
+
 def test_append_deletion_audit_stage_column_present(tmp_path, monkeypatch):
     monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path))
     from tube_scout.services.deletion_audit import append_deletion_audit
