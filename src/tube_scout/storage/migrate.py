@@ -26,23 +26,33 @@ because:
 
 from __future__ import annotations
 
+import logging
 import shutil
 import sqlite3
 from pathlib import Path
 
 from tube_scout.storage.backup_crypto import (
     encrypt_backup_file,
-    encrypt_existing_plaintext_backups,
     resolve_backup_key,
 )
+from tube_scout.storage.file_modes import restrict_file_mode
+
+_logger = logging.getLogger(__name__)
 
 
 def _write_encrypted_backup(db_path: Path, backup_path: Path) -> None:
-    """Create an encrypted migration backup, never a plaintext one.
+    """Create an encrypted, 0600 migration backup and prune older ones.
 
-    Resolves the Fernet key first so a missing key fails fast (FR-016)
-    before any plaintext bytes are written; converts any pre-existing
-    plaintext sibling backups once (idempotent), then copies and encrypts.
+    Resolves the Fernet key first so a missing key fails fast (FR-016,
+    spec 025) before any plaintext bytes are written, then copies and
+    encrypts the snapshot. The encrypted file is restricted to 0600 — it
+    carries the same professor PII / evaluation data as the live database
+    (audit C-1).
+
+    Privacy audit H-1 (``docs/data-retention-policy.md`` §5): only the
+    newest backup is kept. Older ``.v*.bak`` siblings — encrypted or
+    pre-encryption plaintext — are pruned, since they would otherwise
+    preserve pre-correction data indefinitely and defeat rectification.
 
     Args:
         db_path: Filesystem path to the live SQLite database being migrated.
@@ -54,9 +64,22 @@ def _write_encrypted_backup(db_path: Path, backup_path: Path) -> None:
         OSError: A filesystem error occurred during copy or encryption.
     """
     resolve_backup_key()  # BackupKeyError before plaintext is produced
-    encrypt_existing_plaintext_backups(db_path)
     shutil.copy2(db_path, backup_path)
     encrypt_backup_file(backup_path)
+    restrict_file_mode(backup_path)
+    for old in db_path.parent.glob(db_path.name + ".v*.bak"):
+        if old == backup_path:
+            continue
+        try:
+            old.unlink()
+            _logger.info("Pruned superseded migration backup %s", old)
+        except OSError as exc:
+            _logger.warning(
+                "Could not prune superseded migration backup %s (%s); "
+                "it still holds pre-migration PII — remove it manually.",
+                old,
+                exc,
+            )
 
 
 _V5_SQL_PATH = Path(__file__).parent / "migrations" / "v5.sql"

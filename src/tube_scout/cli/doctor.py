@@ -977,6 +977,42 @@ def _check_backup_plaintext_residue(
     )
 
 
+def _check_migration_backup_accumulation() -> _CheckResult:
+    """Warn when superseded migration backups (``.v*.bak``) accumulate.
+
+    Privacy audit H-1 (2026-06-13, ``docs/data-retention-policy.md`` §5):
+    each backup is a full PII/evaluation-data copy that rectification
+    never reaches. The migration runners now prune to the newest backup;
+    this probe catches copies left behind by older releases or pruning
+    failures. Runs in milliseconds (glob only, no DB open).
+    """
+    label = "Migration backup retention"
+    dbs = _iter_content_reuse_dbs()
+    if not dbs:
+        return _CheckResult(label, _PASS, "no content_reuse.db found under data/")
+
+    excess: list[str] = []
+    total = 0
+    for db_path in dbs:
+        baks = sorted(db_path.parent.glob(db_path.name + ".v*.bak"))
+        total += len(baks)
+        if len(baks) > 1:
+            excess.append(f"{db_path.parent.parent.parent.name}: {len(baks)}")
+    if excess:
+        return _CheckResult(
+            label,
+            _WARN,
+            (
+                f"{len(excess)} department(s) hold >1 migration backup "
+                f"({'; '.join(excess[:3])}) — each is a full PII copy; "
+                "keep only the newest (data-retention-policy.md §5)"
+            ),
+        )
+    return _CheckResult(
+        label, _PASS, f"{total} backup(s) total, ≤1 per database"
+    )
+
+
 def _run_checks(*, verbose: bool) -> list[_CheckResult]:
     return [
         _check_python(),
@@ -995,6 +1031,7 @@ def _run_checks(*, verbose: bool) -> list[_CheckResult]:
         _check_content_reuse_v7_stamp(),
         _check_embeddings_chunked_schema(),
         _check_backup_plaintext_residue(),
+        _check_migration_backup_accumulation(),
     ]
 
 
