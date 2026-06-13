@@ -564,6 +564,10 @@ def purge_video(
         dept_dir = db_path.parent.parent.parent  # data/<alias>/...content/db
         conn = sqlite3.connect(str(db_path))
         conn.execute("PRAGMA foreign_keys = ON")
+        # SC-1/FR-007 zero-trace: secure_delete zeroes deleted cell
+        # content (incl. WAL frames) so the video_id and video_metadata
+        # PII cannot be recovered from freed pages. Set BEFORE any DELETE.
+        conn.execute("PRAGMA secure_delete = ON")
         try:
             # FR-017: ensure sibling .bak backups stay encrypted; never
             # delete them. Run before deletion so a key error aborts the
@@ -592,7 +596,23 @@ def purge_video(
                 _delete_video_metadata(conn, video_id)
 
             conn.commit()
-        except Exception:
+
+            # --tier all is complete erasure: flush the WAL into the main
+            # file and shrink it so NO residue (freed pages, WAL frames)
+            # survives the byte-grep gate (SC-1, quickstart.md:30). VACUUM
+            # rewrites the whole DB and must run outside a transaction.
+            # It operates only on the live DB — the encrypted .bak is
+            # untouched (FR-017). raw/analysis intentionally keep video
+            # identity, so they skip VACUUM.
+            if tier == "all":
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute("VACUUM")
+        except (sqlite3.Error, OSError):
+            # Expected runtime faults (DB I/O, filesystem) degrade this
+            # DB to a partial result; the aggregate audit row is still
+            # written once. A path-containment ValueError (symlink-escape
+            # — a security signal) and any unexpected exception are NOT
+            # swallowed: they propagate so the CLI maps them to exit 1.
             conn.rollback()
             result = "partial"
             logger.exception(

@@ -39,15 +39,16 @@ from tube_scout.storage.backup_crypto import encrypt_backup_file, is_encrypted
 _BACKUP_KEY = "TUBE_SCOUT_BACKUP_KEY_B64"
 
 
-def _seed_video_metadata(db_path: Path, video_id: str) -> None:
+def _seed_video_metadata(
+    db_path: Path, video_id: str, title: str = "Secret PII Title"
+) -> None:
     conn = sqlite3.connect(str(db_path))
     try:
         conn.execute(
             "INSERT INTO video_metadata "
             "(video_id, channel_id, title, published_at, source, ingested_at) "
             "VALUES (?,?,?,?,?,?)",
-            (video_id, "UC_test_channel", "Secret PII Title", _NOW,
-             "synthetic", _NOW),
+            (video_id, "UC_test_channel", title, _NOW, "synthetic", _NOW),
         )
         conn.commit()
     finally:
@@ -100,6 +101,20 @@ def _match_spans_count(db_path: Path) -> int:
         conn.close()
 
 
+def _db_residue_bytes(db_path: Path) -> bytes:
+    """Concatenate the live DB file with its ``-wal``/``-shm`` sidecars.
+
+    SC-1's acceptance greps the whole ``data/<alias>`` tree, so residue
+    in the WAL sidecar counts just as much as residue in the main file.
+    """
+    blob = db_path.read_bytes()
+    for suffix in ("-wal", "-shm"):
+        side = db_path.with_name(db_path.name + suffix)
+        if side.exists():
+            blob += side.read_bytes()
+    return blob
+
+
 def _read_audit_rows(state_dir: Path) -> list[dict]:
     audit_path = state_dir / "audit" / "deletion-audit.csv"
     if not audit_path.exists():
@@ -108,13 +123,18 @@ def _read_audit_rows(state_dir: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
-def _fully_populate(data_dir: Path, alias: str, video_id: str) -> Path:
+def _fully_populate(
+    data_dir: Path,
+    alias: str,
+    video_id: str,
+    title: str = "Secret PII Title",
+) -> Path:
     """Seed a department with the video present across every surface."""
     dept_dir = data_dir / alias
     db_path = _build_dept_db(dept_dir / "02_analyze" / "content", alias)
     _seed_tier1(db_path, video_id)
     _seed_comparison_four_columns(db_path, video_id)
-    _seed_video_metadata(db_path, video_id)
+    _seed_video_metadata(db_path, video_id, title)
 
     # Transcript JSON (Tier 1 file surface).
     tr_dir = dept_dir / "02_analyze" / "transcripts"
@@ -155,9 +175,19 @@ def test_tier_all_zero_trace_and_backup_preserved(
 
     data_dir = tmp_path / "data"
     alias = "alpha"
-    video_id = "vid_target"
-    db_path = _fully_populate(data_dir, alias, video_id)
+    # Unique markers so the byte-grep cannot accidentally match unrelated
+    # schema/template bytes in the DB file (SC-1 — quickstart.md:30).
+    video_id = "ZTRACE0marker9vid"
+    pii_title = "PII_UNIQUE_5d3f1c_Professor_Name"
+    db_path = _fully_populate(data_dir, alias, video_id, pii_title)
     dept_dir = data_dir / alias
+
+    # Pre-fix sanity: the markers ARE present in the DB residue (file +
+    # WAL sidecar) before the purge — proving the byte-grep below is a
+    # real gate, not a tautology.
+    pre = _db_residue_bytes(db_path)
+    assert video_id.encode() in pre
+    assert pii_title.encode() in pre
 
     # Pre-existing migration backup sibling, encrypted upfront.
     bak = db_path.with_name(db_path.name + ".v8.bak")
@@ -195,6 +225,16 @@ def test_tier_all_zero_trace_and_backup_preserved(
     assert not (report_dir / f"{video_id}.html").exists()
     assert not (report_dir / "index.html").exists()
     assert not export_csv.exists()
+
+    # SC-1 byte-level zero-trace: neither the video_id nor the PII title
+    # may survive as readable bytes anywhere in the DB residue (live file
+    # + any -wal/-shm sidecar). Plain DELETE leaves them in freed pages —
+    # secure_delete + wal_checkpoint(TRUNCATE) + VACUUM must remove them.
+    # This mirrors the spec's `grep -r "<video_id>" data/<alias>`
+    # acceptance (quickstart.md:30).
+    residue = _db_residue_bytes(db_path)
+    assert video_id.encode() not in residue, "video_id residue in DB/WAL"
+    assert pii_title.encode() not in residue, "PII title residue in DB/WAL"
 
     # Backup STILL EXISTS and stays encrypted (FR-017 — purge never
     # touches .bak).
