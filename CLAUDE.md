@@ -170,3 +170,11 @@ flake.nix update did not flow through to LD_LIBRARY_PATH / dlopen).
      production deployments rely on the lean default surface.
 
 <!-- MANUAL ADDITIONS END -->
+
+<!-- SPECKIT START -->
+For additional context about technologies to be used, project structure,
+shell commands, and other important information, read the current plan:
+`specs/025-data-lifecycle-deletion/plan.md` (데이터 삭제·보존 CLI — purge-video/
+purge-professor/retention-sweep/cleanup-source + 백업 Fernet 암호화; SQLite v9 무변경,
+신규 PyPI 1건 `cryptography`, flake.nix 변경 0, Rust 변경 0).
+<!-- SPECKIT END -->
