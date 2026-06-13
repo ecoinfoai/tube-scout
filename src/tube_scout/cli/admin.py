@@ -1519,3 +1519,182 @@ def retention_sweep_cmd(
         f"tier2_deleted={counts['tier2_deleted']} "
         f"tier3_reported={counts['tier3_reported']} ({verb})"
     )
+
+
+@admin_app.command("cleanup-source")
+def cleanup_source(
+    department: str = typer.Option(
+        ...,
+        "--department",
+        help="대상 학과 alias (미존재 → Exit 2)",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="회수 후보 표만 출력, 삭제 안 함 (FR-015)",
+    ),
+    operator: str | None = typer.Option(
+        None,
+        "--operator",
+        help="감사 '누가' override ($TUBE_SCOUT_OPERATOR | getpass.getuser())",
+    ),
+    data_dir: Path = typer.Option(
+        Path("data"),
+        "--data-dir",
+        help="데이터 루트 디렉토리",
+    ),
+) -> None:
+    """Reclaim Tier-0 source mp4 work copies for derived-complete videos (SC-5).
+
+    Spec 025 FR-014/015.
+
+    Only videos with BOTH ``collected_at`` AND ``fingerprinted_at`` non-NULL in
+    ``processing_status`` are offered for deletion (derived-complete marker,
+    spec 018 §1). Incomplete videos are auto-excluded and never touched (SC-5).
+
+    Requires two-step confirmation: presents candidate/excluded table, then
+    delegates to ``confirm_and_cleanup`` for the operator yes/no gate. No
+    automatic deletion (FR-015).
+
+    After a confirmed deletion, writes one ``source_cleanup`` mirror row to the
+    canonical deletion-audit CSV (state-dir) with reason ``source_reclaim``.
+
+    Args:
+        department: Target department alias.
+        dry_run: Print candidates table, delete nothing, write no audit row.
+        operator: Audit operator override.
+        data_dir: Root data directory (defaults to ``./data``).
+
+    Raises:
+        typer.Exit: code 2 when the department DB is absent; code 1 on
+            runtime error (DB I/O, lock).
+    """
+    from datetime import UTC, datetime
+
+    from rich.table import Table
+
+    from tube_scout.services.audit_writer import AuditWriter
+    from tube_scout.services.deletion_audit import (
+        append_deletion_audit,
+        resolve_operator,
+    )
+    from tube_scout.services.source_video_cleanup import confirm_and_cleanup
+
+    db_path = (
+        data_dir / department / "02_analyze" / "content" / "content_reuse.db"
+    )
+    if not db_path.is_file():
+        err_console.print(
+            f"Department '{department}' has no analysis database at "
+            f"{db_path}; nothing to clean up."
+        )
+        raise typer.Exit(code=2)
+
+    # ── query derived-complete candidates ─────────────────────────────────────
+    # Derived-complete = collected_at AND fingerprinted_at both non-NULL.
+    # No failure-set exclusion beyond the timestamp gates (spec 018 §1 marker).
+    # Incomplete rows are presented as auto-excluded in the table (SC-5).
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            rows = conn.execute(
+                """
+                SELECT vm.video_id, vm.mp4_relative_path,
+                       ps.collected_at, ps.fingerprinted_at
+                FROM video_metadata vm
+                JOIN processing_status ps USING (video_id)
+                WHERE vm.mp4_relative_path IS NOT NULL
+                ORDER BY vm.video_id
+                """,
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        err_console.print(f"[red]DB 조회 오류: {exc}[/red]")
+        raise typer.Exit(code=1)
+
+    candidates: list[str] = []
+    excluded: list[tuple[str, str]] = []  # (video_id, reason)
+
+    for video_id, mp4_rel, collected_at, fingerprinted_at in rows:
+        mp4_abs = data_dir / department / "동영상" / mp4_rel
+        if collected_at is not None and fingerprinted_at is not None:
+            candidates.append(str(mp4_abs))
+        else:
+            reason = "수집 미완료" if collected_at is None else "지문 추출 미완료"
+            excluded.append((video_id, reason))
+
+    # ── present candidate / excluded table ────────────────────────────────────
+    candidate_table = Table(
+        title="[Tier-0 회수 후보 (파생 완결)]",
+        show_header=True,
+        header_style="bold green",
+    )
+    candidate_table.add_column("mp4 경로")
+    candidate_table.add_column("상태")
+    for mp4_str in candidates:
+        candidate_table.add_row(mp4_str, "회수 후보")
+    console.print(candidate_table)
+
+    if excluded:
+        excl_table = Table(
+            title="[미완결 — 자동 보존 (SC-5)]",
+            show_header=True,
+            header_style="bold yellow",
+        )
+        excl_table.add_column("video_id")
+        excl_table.add_column("사유")
+        for vid, reason in excluded:
+            excl_table.add_row(vid, reason)
+        console.print(excl_table)
+
+    if not candidates:
+        console.print("회수 후보 없음 — 파생 완결 영상이 없습니다.")
+        raise typer.Exit(code=0)
+
+    if dry_run:
+        console.print(
+            f"[cyan]미리보기 (dry-run)[/cyan] — 후보 {len(candidates)}건, "
+            "아무것도 삭제하지 않습니다."
+        )
+        raise typer.Exit(code=0)
+
+    # ── 2-step confirm + unlink (non-dry) ─────────────────────────────────────
+    resolved_operator = resolve_operator(operator)
+    allowed_roots = [(data_dir / department / "동영상").resolve()]
+
+    try:
+        audit_writer = AuditWriter(data_dir / department)
+        cleanup_result = confirm_and_cleanup(
+            candidates,
+            audit_writer=audit_writer,
+            allowed_roots=allowed_roots,
+        )
+    except (OSError, ValueError) as exc:
+        err_console.print(f"[red]cleanup-source 런타임 오류: {exc}[/red]")
+        raise typer.Exit(code=1)
+
+    # ── write deletion_audit mirror row (state-dir) ───────────────────────────
+    append_deletion_audit(
+        "source_cleanup",
+        {
+            "timestamp": datetime.now(tz=UTC).isoformat(),
+            "operator": resolved_operator,
+            "department": department,
+            "candidate_count": cleanup_result.deletion_candidate_count,
+            "deleted_count": cleanup_result.deleted_count,
+            "reclaimed_bytes": cleanup_result.reclaimed_bytes,
+            "result": "success",
+            "reason": "source_reclaim",
+        },
+    )
+
+    mb = cleanup_result.reclaimed_bytes / (1024 * 1024)
+    label = "[green]✓ 완료[/green]"
+    console.print(
+        f"{label} cleanup-source department={department} "
+        f"candidates={cleanup_result.deletion_candidate_count} "
+        f"deleted={cleanup_result.deleted_count} "
+        f"reclaimed={mb:.2f}MB "
+        f"response={cleanup_result.operator_response}"
+    )
