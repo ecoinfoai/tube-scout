@@ -119,6 +119,82 @@ def test_append_deletion_audit_rejects_missing_reason(tmp_path, monkeypatch):
         )
 
 
+def test_append_deletion_audit_rejects_whitespace_reason(tmp_path, monkeypatch):
+    monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path))
+    from tube_scout.services.deletion_audit import append_deletion_audit
+
+    import pytest
+    with pytest.raises(ValueError, match="reason"):
+        append_deletion_audit(
+            "purge_video",
+            {
+                "timestamp": "2026-06-13T00:00:00+00:00",
+                "operator": "testop",
+                "video_id": "VID001",
+                "department": "nursing",
+                "tier": "raw",
+                "reason": "   ",
+                "t1_rows": 0,
+                "t2_rows": 0,
+                "files_removed": 0,
+                "result": "success",
+            },
+        )
+
+
+def test_append_deletion_audit_rejects_invalid_result(tmp_path, monkeypatch):
+    monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path))
+    from tube_scout.services.deletion_audit import append_deletion_audit
+
+    import pytest
+    with pytest.raises(ValueError, match="result"):
+        append_deletion_audit(
+            "purge_video",
+            {
+                "timestamp": "2026-06-13T00:00:00+00:00",
+                "operator": "testop",
+                "video_id": "VID001",
+                "department": "nursing",
+                "tier": "raw",
+                "reason": "operator_request",
+                "t1_rows": 0,
+                "t2_rows": 0,
+                "files_removed": 0,
+                "result": "ok",
+            },
+        )
+
+
+def test_append_deletion_audit_review_snapshot_without_result_succeeds(
+    tmp_path, monkeypatch
+):
+    """review_snapshot has no result column; absent result must be allowed."""
+    monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path))
+    from tube_scout.services.deletion_audit import append_deletion_audit
+
+    append_deletion_audit(
+        "review_snapshot",
+        {
+            "timestamp": "2026-06-13T00:00:00+00:00",
+            "operator": "testop",
+            "pair_id": "123",
+            "source_video_id": "S1",
+            "target_video_id": "T1",
+            "review_status": "CONFIRMED_DUPLICATE",
+            "reviewed_at": "2026-06-12T00:00:00+00:00",
+            "reviewed_by": "reviewer",
+            "triggering_stage": "retention_sweep",
+            "reason": "lifecycle_deletion",
+        },
+    )
+
+    audit_file = tmp_path / "audit" / "deletion-audit.csv"
+    rows = list(csv.DictReader(audit_file.open(encoding="utf-8")))
+    assert len(rows) == 1
+    assert rows[0]["stage"] == "review_snapshot"
+    assert rows[0]["result"] == ""
+
+
 def test_append_deletion_audit_unknown_stage_raises_key_error(tmp_path, monkeypatch):
     monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path))
     from tube_scout.services.deletion_audit import append_deletion_audit
@@ -282,8 +358,6 @@ def test_append_deletion_audit_calls_flock_ex(tmp_path, monkeypatch):
 
     with patch("fcntl.flock", side_effect=tracking_flock):
         from tube_scout.services import deletion_audit as da_mod
-        import importlib
-        importlib.reload(da_mod)
 
         da_mod.append_deletion_audit(
             "purge_video",

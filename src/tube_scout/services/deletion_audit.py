@@ -14,81 +14,17 @@ from pathlib import Path
 
 from tube_scout.web.paths import get_state_dir
 
-# ─── Stage fieldnames (spec 025, data-model §4) ───────────────────────────────
+# ─── Stage vocabulary + write schema (spec 025, data-model §4) ────────────────
 
-_PURGE_VIDEO_FIELDNAMES: tuple[str, ...] = (
-    "timestamp",
-    "operator",
-    "stage",
-    "video_id",
-    "department",
-    "tier",
-    "reason",
-    "t1_rows",
-    "t2_rows",
-    "files_removed",
-    "result",
-)
+_VALID_STAGES: frozenset[str] = frozenset({
+    "purge_video",
+    "purge_professor",
+    "retention_sweep",
+    "source_cleanup",
+    "review_snapshot",
+})
 
-_PURGE_PROFESSOR_FIELDNAMES: tuple[str, ...] = (
-    "timestamp",
-    "operator",
-    "stage",
-    "professor",
-    "tier",
-    "reason",
-    "videos_affected",
-    "t1_rows",
-    "t2_rows",
-    "result",
-)
-
-_RETENTION_SWEEP_FIELDNAMES: tuple[str, ...] = (
-    "timestamp",
-    "operator",
-    "stage",
-    "department",
-    "dry_run",
-    "tier1_deleted",
-    "tier2_deleted",
-    "tier3_reported",
-    "reason",
-    "result",
-)
-
-_SOURCE_CLEANUP_FIELDNAMES: tuple[str, ...] = (
-    "timestamp",
-    "operator",
-    "stage",
-    "department",
-    "candidate_count",
-    "deleted_count",
-    "reclaimed_bytes",
-    "reason",
-    "result",
-)
-
-_REVIEW_SNAPSHOT_FIELDNAMES: tuple[str, ...] = (
-    "timestamp",
-    "operator",
-    "stage",
-    "pair_id",
-    "source_video_id",
-    "target_video_id",
-    "review_status",
-    "reviewed_at",
-    "reviewed_by",
-    "triggering_stage",
-    "reason",
-)
-
-STAGE_FIELDNAMES: dict[str, tuple[str, ...]] = {
-    "purge_video": _PURGE_VIDEO_FIELDNAMES,
-    "purge_professor": _PURGE_PROFESSOR_FIELDNAMES,
-    "retention_sweep": _RETENTION_SWEEP_FIELDNAMES,
-    "source_cleanup": _SOURCE_CLEANUP_FIELDNAMES,
-    "review_snapshot": _REVIEW_SNAPSHOT_FIELDNAMES,
-}
+_VALID_RESULTS: frozenset[str] = frozenset({"success", "partial", "skip", "fail"})
 
 # Union of all stage-specific columns, ordered: common prefix first then extras.
 # Used as the single CSV header so every stage can append to one file
@@ -194,19 +130,23 @@ def append_deletion_audit(stage: str, row: dict) -> None:
     the exclusive lock (no pre-lock existence check — closes a TOCTOU race).
 
     Args:
-        stage: Lifecycle stage key. Must be in STAGE_FIELDNAMES; unknown value
+        stage: Lifecycle stage key. Must be in ``_VALID_STAGES``; unknown value
             raises ``KeyError`` (boundary fail-fast).
         row: Audit row dict. Must contain a non-empty ``reason`` value;
             missing or empty ``reason`` raises ``ValueError`` (FR-001 double-defense).
+            When ``result`` is present and non-empty it must be one of
+            ``_VALID_RESULTS``; the ``review_snapshot`` stage has no ``result``
+            column, so an absent/empty ``result`` is allowed.
             ``timestamp`` must be provided by the caller as ISO-8601 UTC.
             Extra keys beyond ``_CANONICAL_FIELDNAMES`` are silently ignored.
 
     Raises:
         KeyError: ``stage`` is not in the known stage vocabulary.
-        ValueError: ``row['reason']`` is absent or empty.
+        ValueError: ``row['reason']`` is absent/empty, or ``row['result']`` is
+            present but not in ``_VALID_RESULTS``.
     """
-    if stage not in STAGE_FIELDNAMES:
-        valid = sorted(STAGE_FIELDNAMES)
+    if stage not in _VALID_STAGES:
+        valid = sorted(_VALID_STAGES)
         raise KeyError(
             f"Unknown deletion audit stage: {stage!r}. Valid stages: {valid}"
         )
@@ -215,6 +155,12 @@ def append_deletion_audit(stage: str, row: dict) -> None:
     if not reason or not str(reason).strip():
         raise ValueError(
             f"row['reason'] must be a non-empty string for stage {stage!r}"
+        )
+
+    result = row.get("result")
+    if result not in (None, "") and result not in _VALID_RESULTS:
+        raise ValueError(
+            f"row['result'] must be one of {sorted(_VALID_RESULTS)}, got {result!r}"
         )
 
     audit_dir = get_state_dir() / "audit"
