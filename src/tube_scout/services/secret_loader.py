@@ -64,8 +64,14 @@ def _runtime_dir() -> Path:
     d.mkdir(parents=True, exist_ok=True)
     try:
         d.chmod(0o700)
-    except OSError:  # pragma: no cover — non-POSIX runners.
-        pass
+    except OSError as exc:  # pragma: no cover — non-POSIX runners.
+        _logger.warning(
+            "Could not chmod %s to 0700 (%s); the decoded client-secret "
+            "tmpfile is still 0600 but its parent directory keeps the "
+            "permissions set upstream — verify it is not world-readable.",
+            d,
+            exc,
+        )
     return d
 
 

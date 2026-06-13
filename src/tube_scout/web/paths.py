@@ -16,10 +16,13 @@ direct overrides ``TUBE_SCOUT_LOG_DIR`` / ``TUBE_SCOUT_LOCK_DIR``.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
 _APP_NAME = "tube-scout"
+
+_logger = logging.getLogger(__name__)
 
 
 def _resolve_with_priority(
@@ -115,10 +118,17 @@ def ensure_runtime_dirs() -> None:
         directory.mkdir(parents=True, exist_ok=True)
         try:
             directory.chmod(0o700)
-        except PermissionError:
-            # intentional-skip: chmod can fail on tmpfs / CI bind-mounts;
-            # the directory already exists with whatever perms upstream set.
-            pass
+        except PermissionError as exc:
+            # chmod can fail on tmpfs / CI bind-mounts; the directory
+            # already exists with whatever perms upstream set. The 0600
+            # expectation on SQLite files below it then rests entirely on
+            # the upstream perms, so surface it instead of passing silently.
+            _logger.warning(
+                "Could not chmod %s to 0700 (%s); verify the directory is "
+                "not readable by other users — it will hold evaluation data.",
+                directory,
+                exc,
+            )
 
 
 CONFIG_DIR: Path = _resolve_config_dir()
