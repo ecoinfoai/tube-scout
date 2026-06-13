@@ -1366,24 +1366,29 @@ def purge_professor(
         )
         raise typer.Exit(code=2)
 
-    try:
-        exists, video_ids = resolve_professor_videos(name, data_dir=data_dir)
-    except (OSError, sqlite3.Error) as exc:
-        err_console.print(f"[red]교수 해소 중 런타임 오류: {exc}[/red]")
-        raise typer.Exit(code=1)
-
-    if not exists:
-        err_console.print(f"No professor named '{name}' found")
-        raise typer.Exit(code=2)
-
-    if not video_ids:
-        console.print(
-            f"No videos attributed to professor '{name}'; "
-            "use purge-video for unattributed videos"
-        )
-        raise typer.Exit(code=0)
-
+    # Pre-resolve only for the interactive confirmation count. The --yes path
+    # skips this scan and relies on the service-side ProfessorNotFoundError /
+    # zero-video handling for correctness, so all DBs are scanned only once.
     if not yes:
+        try:
+            exists, video_ids = resolve_professor_videos(
+                name, data_dir=data_dir
+            )
+        except (OSError, sqlite3.Error) as exc:
+            err_console.print(f"[red]교수 해소 중 런타임 오류: {exc}[/red]")
+            raise typer.Exit(code=1)
+
+        if not exists:
+            err_console.print(f"No professor named '{name}' found")
+            raise typer.Exit(code=2)
+
+        if not video_ids:
+            console.print(
+                f"No videos attributed to professor '{name}'; "
+                "use purge-video for unattributed videos"
+            )
+            raise typer.Exit(code=0)
+
         console.print(
             f"[yellow]교수 '{name}' 귀속 영상 {len(video_ids)}건이 "
             f"tier={tier.value} 로 파기됩니다.[/yellow]"
@@ -1410,6 +1415,15 @@ def purge_professor(
     except (BackupKeyError, OSError, sqlite3.Error) as exc:
         err_console.print(f"[red]파기 중 런타임 오류: {exc}[/red]")
         raise typer.Exit(code=1)
+
+    # On the --yes path the service may resolve to 0 videos (it returns
+    # rather than raising). Report it the same way the interactive path does.
+    if result["videos_affected"] == 0:
+        console.print(
+            f"No videos attributed to professor '{name}'; "
+            "use purge-video for unattributed videos"
+        )
+        raise typer.Exit(code=0)
 
     console.print(
         f"[green]✓ purge-professor 완료[/green] professor={name} "

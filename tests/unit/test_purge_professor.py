@@ -21,10 +21,12 @@ what ``tube-scout reuse analyze`` / registry ops produce.
 
 from __future__ import annotations
 
+import csv
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from tube_scout.services import data_deletion
@@ -255,3 +257,102 @@ def test_purge_professor_cli_rejects_tier_all(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 2
+
+
+def test_purge_professor_cli_empty_reason_rejected(tmp_path: Path) -> None:
+    """Empty --reason → exit 2, no deletion, no audit (FR-001 gate)."""
+    from tube_scout.cli.admin import admin_app
+
+    state_dir = tmp_path / "state"
+    data_dir = tmp_path / "data"
+    db = _build_dept_db(
+        data_dir / "alpha" / "02_analyze" / "content", "alpha", "UC_alpha"
+    )
+    _seed_professor(db, "prof-a", "Dr Kim", "alpha")
+    _seed_video(db, "vid1", "UC_alpha")
+
+    runner = CliRunner()
+    result = runner.invoke(
+        admin_app,
+        [
+            "purge-professor",
+            "Dr Kim",
+            "--tier",
+            "analysis",
+            "--reason",
+            "",
+            "--data-dir",
+            str(data_dir),
+            "--yes",
+        ],
+        env={"TUBE_SCOUT_STATE_DIR": str(state_dir)},
+    )
+
+    assert result.exit_code == 2
+    # No deletion happened: the deletion-audit CSV must not have been created.
+    assert not (state_dir / "audit" / "deletion-audit.csv").exists()
+
+
+# ─── purge_professor TOCTOU skip (REQUIRED — SC-3 audit completeness) ─────
+
+
+def test_purge_professor_skips_vanished_video_and_still_audits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A video that vanishes between resolution and purge is skipped, the
+    other id is purged, and the aggregate purge_professor audit row is
+    still written (SC-3)."""
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(state_dir))
+
+    data_dir = tmp_path / "data"
+    db = _build_dept_db(
+        data_dir / "alpha" / "02_analyze" / "content", "alpha", "UC_alpha"
+    )
+    _seed_professor(db, "prof-a", "Dr Kim", "alpha")
+    _seed_video(db, "vid1", "UC_alpha")
+    _seed_video(db, "vid2", "UC_alpha")
+
+    purged: list[str] = []
+
+    def _fake_purge_video(
+        video_id: str, tier: str, reason: str, operator: str, **kwargs: object
+    ) -> dict:
+        if video_id == "vid1":
+            raise data_deletion.VideoNotFoundError(f"{video_id} vanished")
+        purged.append(video_id)
+        return {
+            "t1_rows": 0,
+            "t2_rows": 3,
+            "files_removed": 0,
+            "result": "success",
+        }
+
+    monkeypatch.setattr(data_deletion, "purge_video", _fake_purge_video)
+
+    result = data_deletion.purge_professor(
+        "Dr Kim",
+        tier="analysis",
+        reason="cleanup",
+        operator="op",
+        data_dir=data_dir,
+    )
+
+    # The surviving video was purged; the vanished one was skipped.
+    assert purged == ["vid2"]
+    # videos_affected counts every resolved id (incl. the skipped one).
+    assert result["videos_affected"] == 2
+    assert result["t2_rows"] == 3
+    # A vanished video is idempotent — aggregate stays success.
+    assert result["result"] == "success"
+
+    # The mandatory aggregate audit row was written despite the skip.
+    audit_path = state_dir / "audit" / "deletion-audit.csv"
+    assert audit_path.exists()
+
+    with audit_path.open(newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    prof_rows = [r for r in rows if r["stage"] == "purge_professor"]
+    assert len(prof_rows) == 1
+    assert prof_rows[0]["videos_affected"] == "2"
+    assert prof_rows[0]["result"] == "success"

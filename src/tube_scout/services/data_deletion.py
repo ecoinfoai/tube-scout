@@ -892,6 +892,16 @@ def purge_professor(
         deletion (FR-003). A professor with zero attributed videos is not an
         error: a zero-video result is returned (the CLI reports it + exits 0).
 
+    Concurrency:
+        If a video vanishes between resolution and its delegated purge (a
+        concurrent ``purge-video --tier all``), the resulting
+        :class:`VideoNotFoundError` is swallowed and the id is skipped
+        (logged at WARNING) — an already-gone video is idempotent per
+        FR-004. It still counts toward ``videos_affected`` and the aggregate
+        ``result`` stays ``'success'`` (the desired post-condition is met);
+        ``'partial'`` is reserved for genuine delegated-purge faults. The
+        aggregate ``purge_professor`` audit row is always written (SC-3).
+
     Args:
         name: Professor ``display_name``.
         tier: ``'raw'`` (Tier 1) or ``'analysis'`` (Tier 2 with FR-018
@@ -931,14 +941,30 @@ def purge_professor(
     result = "success"
 
     for video_id in video_ids:
-        vr = purge_video(
-            video_id,
-            tier,
-            reason,
-            operator,
-            department=None,
-            data_dir=data_dir,
-        )
+        try:
+            vr = purge_video(
+                video_id,
+                tier,
+                reason,
+                operator,
+                department=None,
+                data_dir=data_dir,
+            )
+        except VideoNotFoundError:
+            # TOCTOU: a concurrent ``purge-video --tier all`` removed this
+            # video between resolution and this loop. Per FR-004 a vanished
+            # video is idempotently already-gone, not a fault — the
+            # aggregate result stays ``success`` (this is the post-condition
+            # purge_professor wanted). It still counts toward
+            # ``videos_affected`` (contributing 0 rows) so the audit row
+            # reflects every id we set out to purge. We must NOT propagate:
+            # that would skip the mandatory aggregate audit row (SC-3).
+            logger.warning(
+                "purge_professor: video %s vanished between resolution and "
+                "purge (skip)",
+                video_id,
+            )
+            continue
         t1_rows += vr["t1_rows"]
         t2_rows += vr["t2_rows"]
         if vr["result"] != "success":
