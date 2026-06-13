@@ -8,6 +8,7 @@ from typing import Any
 from jinja2 import Environment, FileSystemLoader
 from pydantic import BaseModel, Field, field_validator
 
+from tube_scout.storage.file_modes import restrict_file_mode
 from tube_scout.storage.json_store import read_json, write_json
 
 _VALID_CATEGORIES = {"length", "structure", "difficulty", "engagement", "content"}
@@ -397,6 +398,7 @@ class ChannelReportGenerator:
         output_dir.mkdir(parents=True, exist_ok=True)
         output_path = output_dir / f"{channel_id}.html"
         output_path.write_text(html, encoding="utf-8")
+        restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
         return output_path
 
     def _load_channel_meta(self, channel_id: str) -> dict[str, Any]:

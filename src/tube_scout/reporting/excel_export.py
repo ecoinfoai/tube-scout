@@ -12,6 +12,7 @@ from tube_scout.models.report import (
     DepartmentOverview,
     ProfessorDetail,
 )
+from tube_scout.storage.file_modes import restrict_file_mode
 
 # Conditional formatting fills
 _GREEN_FILL = PatternFill(start_color="28A745", end_color="28A745", fill_type="solid")
@@ -92,6 +93,7 @@ class ExcelExporter:
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         wb.save(str(output_path))
+        restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
         wb.close()
         return output_path
 

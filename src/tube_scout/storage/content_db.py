@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from tube_scout.storage.file_modes import restrict_file_mode
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS processing_status (
     video_id TEXT PRIMARY KEY,
@@ -86,6 +88,9 @@ class ContentDB:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self.db_path = db_path
         self._conn = sqlite3.connect(str(db_path))
+        # PII/evaluation data — keep the DB (and its WAL/SHM, which
+        # inherit this mode) unreadable to other users (audit C-1).
+        restrict_file_mode(db_path)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA_SQL)
 

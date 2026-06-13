@@ -18,6 +18,8 @@ import openpyxl
 from jinja2 import Environment, FileSystemLoader
 from openpyxl.styles import Font, PatternFill
 
+from tube_scout.storage.file_modes import restrict_file_mode
+
 logger = logging.getLogger(__name__)
 
 
@@ -100,6 +102,7 @@ class ContentReportGenerator:
             json.dumps(report, ensure_ascii=False, indent=2, default=str),
             encoding="utf-8",
         )
+        restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
 
     def generate_html(
         self,
@@ -271,6 +274,7 @@ class ContentReportGenerator:
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(html, encoding="utf-8")
+        restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
 
     def generate_xlsx(
         self,
@@ -395,6 +399,7 @@ class ContentReportGenerator:
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         wb.save(str(output_path))
+        restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
         wb.close()
 
 
@@ -669,6 +674,7 @@ def _generate_html(
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(html, encoding="utf-8")
+    restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
 
 
 def _generate_xlsx(
@@ -808,6 +814,7 @@ def _generate_xlsx(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(output_path))
+    restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
     wb.close()
 
 
@@ -836,6 +843,7 @@ def _generate_json(
         json.dumps(report, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
     )
+    restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
 
 
 def generate_v2_report(

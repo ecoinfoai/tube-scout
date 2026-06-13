@@ -24,6 +24,8 @@ import sqlite3
 from pathlib import Path
 from typing import Literal
 
+from tube_scout.storage.file_modes import restrict_file_mode
+
 __all__ = [
     "ExportError",
     "MissingDatabaseError",
@@ -453,6 +455,7 @@ def export_to_xlsx(
         runmeta_ws.append(row)
 
     wb.save(str(output_path))
+    restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
     return output_path
 
 
@@ -522,4 +525,5 @@ def export_to_csv(
         writer.writerow(header)
         for row in rows:
             writer.writerow(row)
+    restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
     return output_path

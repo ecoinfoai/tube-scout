@@ -11,6 +11,7 @@ from jinja2 import Environment, FileSystemLoader
 from tube_scout.cli.progress import create_progress
 from tube_scout.models.video_filter import VideoFilter
 from tube_scout.services.video_filter_service import VideoFilterService
+from tube_scout.storage.file_modes import restrict_file_mode
 from tube_scout.storage.json_store import read_json
 
 logger = logging.getLogger(__name__)
@@ -120,6 +121,7 @@ class BundleReportGenerator:
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(html, encoding="utf-8")
+        restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
         return output_path
 
     def render_pdf(self, html_path: Path) -> Path | None:
@@ -234,6 +236,7 @@ class BundleReportGenerator:
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(html, encoding="utf-8")
+        restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
         return output_path
 
     @staticmethod

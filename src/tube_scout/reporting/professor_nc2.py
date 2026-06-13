@@ -9,6 +9,7 @@ from jinja2 import Environment, FileSystemLoader
 from pydantic import BaseModel
 
 from tube_scout.storage.content_db import ContentDB
+from tube_scout.storage.file_modes import restrict_file_mode
 
 ReportFormat = Literal["pdf", "html", "both"]
 SortMetric = Literal[
@@ -322,6 +323,7 @@ def render_professor_nc2_report(
     if output_format in ("html", "both"):
         html_path = output_dir / f"{safe_prof}_nC2_report.html"
         html_path.write_text(html_str, encoding="utf-8")
+        restrict_file_mode(html_path)  # PII/evaluation data (audit C-1).
 
     if output_format in ("pdf", "both"):
         pdf_path = output_dir / f"{safe_prof}_nC2_report.pdf"

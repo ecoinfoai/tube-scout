@@ -21,6 +21,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from tube_scout.storage.file_modes import restrict_file_mode
 from tube_scout.web.paths import get_state_dir
 
 CURRENT_SCHEMA_VERSION = 1
@@ -58,6 +59,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         timeout=5.0,
         detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES,
     )
+    # Jobs/reviews carry professor names and review verdicts — keep the
+    # DB (and its WAL/SHM, which inherit this mode) at 0600 (audit C-1).
+    restrict_file_mode(target)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")

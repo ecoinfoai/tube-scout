@@ -30,6 +30,8 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from tube_scout.storage.file_modes import restrict_file_mode
+
 _TEMPLATE_DIR: Path = (
     Path(__file__).resolve().parent.parent
     / "reporting"
@@ -375,6 +377,7 @@ def _render_index_html(
         metrics_guide_md_exists=metrics_guide_md_exists,
     )
     path.write_text(html, encoding="utf-8")
+    restrict_file_mode(path)  # PII/evaluation data (audit C-1).
 
 
 # ---------------------------------------------------------------------------

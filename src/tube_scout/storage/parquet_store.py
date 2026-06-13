@@ -4,6 +4,8 @@ from pathlib import Path
 
 import polars as pl
 
+from tube_scout.storage.file_modes import restrict_file_mode
+
 
 def read_parquet(filepath: Path) -> pl.DataFrame | None:
     """Read a Parquet file into a polars DataFrame.
@@ -28,6 +30,8 @@ def write_parquet(filepath: Path, df: pl.DataFrame) -> None:
     """
     filepath.parent.mkdir(parents=True, exist_ok=True)
     df.write_parquet(filepath)
+    # Embeddings derive from lecture transcripts (PII) — audit C-1.
+    restrict_file_mode(filepath)
 
 
 def append_parquet(filepath: Path, df: pl.DataFrame) -> None:

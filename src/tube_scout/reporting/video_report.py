@@ -6,6 +6,7 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader
 
+from tube_scout.storage.file_modes import restrict_file_mode
 from tube_scout.storage.json_store import read_json
 
 
@@ -76,6 +77,7 @@ class VideoReportGenerator:
         output_dir.mkdir(parents=True, exist_ok=True)
         output_path = output_dir / f"{video_id}.html"
         output_path.write_text(html, encoding="utf-8")
+        restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
         return output_path
 
     def _load_video_meta(self, video_id: str, channel_id: str) -> dict[str, Any]:

@@ -6,6 +6,8 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader
 
+from tube_scout.storage.file_modes import restrict_file_mode
+
 
 class CommentReportGenerator:
     """Generate HTML comment insight reports with topic summaries and FAQ.
@@ -59,4 +61,5 @@ class CommentReportGenerator:
         output_dir.mkdir(parents=True, exist_ok=True)
         output_path = output_dir / f"{video_id}_comment_insight.html"
         output_path.write_text(html, encoding="utf-8")
+        restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
         return output_path

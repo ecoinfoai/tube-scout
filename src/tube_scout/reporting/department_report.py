@@ -14,6 +14,7 @@ from tube_scout.models.report import (
     ProfessorDetail,
 )
 from tube_scout.models.video import Video
+from tube_scout.storage.file_modes import restrict_file_mode
 
 
 class DepartmentReportGenerator:
@@ -402,6 +403,7 @@ class DepartmentReportGenerator:
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(html, encoding="utf-8")
+        restrict_file_mode(output_path)  # PII/evaluation data (audit C-1).
         return output_path
 
     def generate_pdf(self, html_path: Path) -> Path | None:
