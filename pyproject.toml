@@ -47,6 +47,10 @@ dependencies = [
     "itsdangerous>=2.2.0",
     "bcrypt>=4.1.0",
     "python-multipart>=0.0.9",
+    # Backup encryption — Fernet symmetric cipher for SQLite .bak files
+    # (spec 025). openssl already in flake.nix commonBuildInputs; no
+    # flake.nix change needed.
+    "cryptography>=42.0.0",
 ]
 
 [project.optional-dependencies]
