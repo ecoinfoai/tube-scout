@@ -64,10 +64,10 @@ def resolve_backup_key() -> bytes:
             " (via agenix for production deployments)."
         )
 
-    key_bytes = raw.encode() if isinstance(raw, str) else raw
+    key_bytes = raw.encode()
     try:
         Fernet(key_bytes)  # validates format: must be url-safe b64 of 32 bytes
-    except (ValueError, Exception) as exc:
+    except ValueError as exc:
         raise BackupKeyError(
             f"{_ENV_KEY} is not a valid Fernet key: {exc}. "
             "The value must be the exact output of Fernet.generate_key() — "

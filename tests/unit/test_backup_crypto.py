@@ -210,6 +210,49 @@ class TestEncryptBackupFile:
         assert len(files) == 1
         assert files[0] == p
 
+    def test_temp_file_cleaned_up_on_write_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A write failure mid-encrypt leaves no temp file and original intact."""
+        key = _make_key()
+        monkeypatch.setenv("TUBE_SCOUT_BACKUP_KEY_B64", key.decode())
+
+        original = b"SQLite format 3\x00" + os.urandom(84)
+        p = tmp_path / "content_reuse.db.v5.bak"
+        p.write_bytes(original)
+
+        # Force the write to the temp sibling to fail mid-way by making the
+        # file object's write raise OSError. The real fd is still opened and
+        # must be closed; os.fdopen returns our wrapper instead.
+        real_fdopen = os.fdopen
+
+        class _FailingWriter:
+            def __init__(self, fileobj: object) -> None:
+                self._fileobj = fileobj
+
+            def write(self, _data: bytes) -> int:
+                raise OSError("simulated write failure")
+
+            def __enter__(self) -> "_FailingWriter":
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                self._fileobj.close()
+
+        def fake_fdopen(fd: int, mode: str = "r", *args: object, **kwargs: object) -> object:
+            return _FailingWriter(real_fdopen(fd, mode, *args, **kwargs))
+
+        monkeypatch.setattr(os, "fdopen", fake_fdopen)
+
+        with pytest.raises(OSError, match="simulated write failure"):
+            encrypt_backup_file(p)
+
+        # Original plaintext must be untouched, no temp leftover.
+        assert p.read_bytes() == original
+        assert not is_encrypted(p)
+        files = list(tmp_path.iterdir())
+        assert files == [p]
+
 
 # ---------------------------------------------------------------------------
 # encrypt_existing_plaintext_backups
@@ -307,12 +350,8 @@ class TestEncryptExistingPlaintextBackups:
         assert first == 2
         assert second == 0
 
-    def test_no_siblings_returns_zero(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        key = _make_key()
-        monkeypatch.setenv("TUBE_SCOUT_BACKUP_KEY_B64", key.decode())
-
+    def test_no_siblings_returns_zero(self, tmp_path: Path) -> None:
+        # No key is set: the zero-sibling path never resolves a key.
         db_path = tmp_path / "content_reuse.db"
         db_path.write_bytes(_SQLITE_HEADER)
 
