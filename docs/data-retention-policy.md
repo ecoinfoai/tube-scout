@@ -7,6 +7,13 @@
 `RetentionConfig` 기본값(`tier1_days=90`, `tier2_days=365`, `tier3_days=1825`)은
 본 문서의 숫자를 정확하게 반영한다 — 정책과 코드가 불일치하면 본 문서가 권위다.
 
+법적 근거: 개인정보 보호법 제21조 (보유기간 경과 시 지체 없는 파기 의무),
+제36조 (정정·삭제 요구권 — 단, 다른 법령·기관 규정이 수집을 명시한 경우 예외).
+본 시스템의 판정 기록(Tier 3)은 기관 감사 기록으로서 교수 개인의 삭제 요구
+대상이 아니다. 보존기한은 2026-06-13 운영자 결정으로 확정되었으며(Tier 1 = 90일,
+Tier 2 = 365일, Tier 3 = 1825일), 기관 규정 개정 등으로 변경이 필요하면 본 문서를
+갱신하고 `RetentionConfig` / retention-sweep 설정값을 함께 조정한다.
+
 ---
 
 ## 범위 (Scope)
@@ -16,6 +23,20 @@ JSON, `embeddings.parquet`, HTML 리포트, CSV/XLSX/JSON export, 마이그레�
 
 **제외**: sentiment 분석, topic 분석, EQS 분석 데이터. 본 정책은 *재사용 감사
 파이프라인(spec 007~025)* 에만 적용된다.
+
+---
+
+## 운영 모델 (Operating Model)
+
+- **단일 관리자 모델**: 학과별 계정·권한 분리(RBAC) 없이 **교무과 또는 지정
+  운영자**가 모든 작업을 직접 수행한다 (2026-06-13 운영 결정).
+- 입력 원본 영상(Tier 0)의 **원본 보존 책임은 교무과**에 있다. 본 시스템이
+  보유하는 영상 파일은 분석용 작업 사본(working copy)이며, 삭제 후 재분석이
+  필요하면 교무과에서 재수령한다.
+- 교수 본인의 삭제 요구는 시스템 self-service 로 처리하지 않는다. 기관
+  개인정보보호책임자가 제36조 예외 해당 여부를 판단·승인한 뒤, 운영자가 CLI 로
+  집행한다. 모든 파기 집행은 `deletion-audit.csv` 에 기록되며 그 기록 자체는
+  Tier 3 으로 영구 보존된다.
 
 ---
 
@@ -120,6 +141,28 @@ JSON, `embeddings.parquet`, HTML 리포트, CSV/XLSX/JSON export, 마이그레�
 5. **Tier 3 차단**: `data_deletion` 엔진은 HTML 리포트·export·감사 CSV 를
    삭제 대상에 포함시키지 않는다 — 코드 경계에서 강제.
 
+### 즉시 파기 사유 (보존기한과 무관)
+
+- **오귀속·오수집 정정**: 다른 교수의 영상이 잘못된 학과/교수로 수집된 경우.
+  정확성 원칙 위반의 시정이므로 Tier 0~3 전부, 마이그레이션 백업(`.bak`) 포함
+  완전 파기가 정당하다. 민감 정정 후에는 백업도 함께 점검·삭제한다
+  (`tube-scout doctor` 의 *Migration backup retention* / *Backup plaintext residue*
+  probe 로 잔존 여부 확인).
+- **FALSE_POSITIVE 확정 페어**: Tier 2 보존기한과 무관하게 즉시 파기 가능.
+
+---
+
+## 파기 명령 (CLI)
+
+| 명령 | 대상 | 등급 |
+|---|---|---|
+| `tube-scout admin cleanup-source --department <alias> [--dry-run]` | 파생 완결된 원본 영상 (2-step 확인 — 실패 영상 자동 보존) | Tier 0 |
+| `tube-scout admin purge-video <video_id> --tier {raw\|analysis\|all} --reason <사유>` | 영상 1건의 파생 데이터 (`all` 은 오귀속 정정 전용) | Tier 1~3 |
+| `tube-scout admin purge-professor <name> --tier {raw\|analysis} --reason <사유>` | 교수 1명의 파생 데이터 (`all` 미제공 — Tier 3 보호) | Tier 1~2 |
+| `tube-scout admin retention-sweep --department <alias> [--dry-run]` | 보존기한 만료 Tier 1/2 일괄 파기, Tier 3 은 목록만 보고 | Tier 1~2 |
+
+모든 파기는 `--reason` 필수이며 `deletion-audit.csv` 에 집행자·일시·사유·대상이 기록된다.
+
 ---
 
 ## 관련 문서
@@ -127,3 +170,7 @@ JSON, `embeddings.parquet`, HTML 리포트, CSV/XLSX/JSON export, 마이그레�
 - `docs/retention-scheduling-guide.md` — `retention-sweep` cron 실행 절차
 - `docs/reuse-metrics-guide.md` — 재사용 의심 분류기 메트릭 해설
 - `specs/025-data-lifecycle-deletion/` — 구현 상세 (spec 025)
+
+---
+
+*최종 갱신: 2026-06-13 (보존기한 확정 — Tier 1 90일 / Tier 2 365일 / Tier 3 1825일)*
