@@ -11,11 +11,9 @@ Covers:
 """
 
 import csv
-import os
 import stat
 from pathlib import Path
-from unittest.mock import MagicMock, patch
-
+from unittest.mock import patch
 
 # ─── resolve_operator ────────────────────────────────────────────────────────
 
@@ -75,9 +73,9 @@ def test_resolve_operator_rejects_empty_resolved_value(monkeypatch):
 
 def test_append_deletion_audit_rejects_empty_reason(tmp_path, monkeypatch):
     monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path))
-    from tube_scout.services.deletion_audit import append_deletion_audit
-
     import pytest
+
+    from tube_scout.services.deletion_audit import append_deletion_audit
     with pytest.raises(ValueError, match="reason"):
         append_deletion_audit(
             "purge_video",
@@ -98,9 +96,9 @@ def test_append_deletion_audit_rejects_empty_reason(tmp_path, monkeypatch):
 
 def test_append_deletion_audit_rejects_missing_reason(tmp_path, monkeypatch):
     monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path))
-    from tube_scout.services.deletion_audit import append_deletion_audit
-
     import pytest
+
+    from tube_scout.services.deletion_audit import append_deletion_audit
     with pytest.raises(ValueError, match="reason"):
         append_deletion_audit(
             "purge_video",
@@ -121,9 +119,9 @@ def test_append_deletion_audit_rejects_missing_reason(tmp_path, monkeypatch):
 
 def test_append_deletion_audit_rejects_whitespace_reason(tmp_path, monkeypatch):
     monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path))
-    from tube_scout.services.deletion_audit import append_deletion_audit
-
     import pytest
+
+    from tube_scout.services.deletion_audit import append_deletion_audit
     with pytest.raises(ValueError, match="reason"):
         append_deletion_audit(
             "purge_video",
@@ -144,9 +142,9 @@ def test_append_deletion_audit_rejects_whitespace_reason(tmp_path, monkeypatch):
 
 def test_append_deletion_audit_rejects_invalid_result(tmp_path, monkeypatch):
     monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path))
-    from tube_scout.services.deletion_audit import append_deletion_audit
-
     import pytest
+
+    from tube_scout.services.deletion_audit import append_deletion_audit
     with pytest.raises(ValueError, match="result"):
         append_deletion_audit(
             "purge_video",
@@ -197,9 +195,9 @@ def test_append_deletion_audit_review_snapshot_without_result_succeeds(
 
 def test_append_deletion_audit_unknown_stage_raises_key_error(tmp_path, monkeypatch):
     monkeypatch.setenv("TUBE_SCOUT_STATE_DIR", str(tmp_path))
-    from tube_scout.services.deletion_audit import append_deletion_audit
-
     import pytest
+
+    from tube_scout.services.deletion_audit import append_deletion_audit
     with pytest.raises(KeyError):
         append_deletion_audit(
             "nonexistent_stage",

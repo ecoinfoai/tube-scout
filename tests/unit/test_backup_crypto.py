@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 
-
 # ---------------------------------------------------------------------------
 # Import the module under test (expected to be absent in RED phase)
 # ---------------------------------------------------------------------------
@@ -22,7 +21,6 @@ from tube_scout.storage.backup_crypto import (
     is_encrypted,
     resolve_backup_key,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -233,7 +231,7 @@ class TestEncryptBackupFile:
             def write(self, _data: bytes) -> int:
                 raise OSError("simulated write failure")
 
-            def __enter__(self) -> "_FailingWriter":
+            def __enter__(self) -> _FailingWriter:
                 return self
 
             def __exit__(self, *exc: object) -> None:
