@@ -364,3 +364,63 @@ class TestIngestResultExtraFields:
 
         assert result.mp4_present_count + result.mp4_absent_count == result.total_videos
         assert result.elapsed_seconds >= 0.0
+
+
+# ---------------------------------------------------------------------------
+# P1 (0.7.2 fix): non-mp4 video containers must not be silently dropped
+# ---------------------------------------------------------------------------
+
+
+class TestNonMp4VideoContainers:
+    """P1 regression — wmv/mkv/mov videos are ingest candidates too.
+
+    Handoff ecoinfonix: 91 non-mp4 videos (27 wmv + 64 mkv) were silently
+    excluded because assemble_channel_work_dir and the evidence-score loop
+    globbed only ``*.mp4``.
+    """
+
+    def _make_video_dir(self, tmp_path: Path) -> Path:
+        src_video_dir = tmp_path / "YouTube 및 YouTube Music" / "동영상"
+        src_video_dir.mkdir(parents=True)
+        return src_video_dir
+
+    def test_assemble_links_mkv_and_wmv(self, tmp_path: Path) -> None:
+        """mkv/wmv/mov files must appear in the work dir alongside mp4."""
+        from tube_scout.services.takeout_ingest import assemble_channel_work_dir
+
+        src_video_dir = self._make_video_dir(tmp_path)
+        for name in ("a.mp4", "b.mkv", "c.wmv", "d.mov"):
+            (src_video_dir / name).write_bytes(b"\x00")
+
+        work_dir = assemble_channel_work_dir(
+            tmp_path, "nursing", tmp_path / "data", use_symlinks=False
+        )
+
+        dest_names = {p.name for p in (work_dir / "동영상").iterdir()}
+        assert dest_names == {"a.mp4", "b.mkv", "c.wmv", "d.mov"}
+
+    def test_assemble_ignores_non_video_files(self, tmp_path: Path) -> None:
+        """Sidecar files (e.g. .txt, .json) must not be linked as videos."""
+        from tube_scout.services.takeout_ingest import assemble_channel_work_dir
+
+        src_video_dir = self._make_video_dir(tmp_path)
+        (src_video_dir / "a.mp4").write_bytes(b"\x00")
+        (src_video_dir / "a.txt").write_text("caption")
+
+        work_dir = assemble_channel_work_dir(
+            tmp_path, "nursing", tmp_path / "data", use_symlinks=False
+        )
+
+        dest_names = {p.name for p in (work_dir / "동영상").iterdir()}
+        assert dest_names == {"a.mp4"}
+
+    def test_iter_video_files_whitelist(self, tmp_path: Path) -> None:
+        """_iter_video_files yields only whitelisted extensions, sorted."""
+        from tube_scout.services.takeout_ingest import _iter_video_files
+
+        src_video_dir = self._make_video_dir(tmp_path)
+        for name in ("z.mkv", "a.mp4", "m.wmv", "note.txt"):
+            (src_video_dir / name).write_bytes(b"\x00")
+
+        got = [p.name for p in _iter_video_files(src_video_dir)]
+        assert got == ["a.mp4", "m.wmv", "z.mkv"]

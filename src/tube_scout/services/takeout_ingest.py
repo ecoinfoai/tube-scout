@@ -46,6 +46,29 @@ _META_SUBDIR = "동영상 메타데이터"
 _CHANNEL_SUBDIR = "채널"
 _VIDEO_SUBDIR = "동영상"
 
+# P1 (0.7.2): Takeout archives contain non-mp4 containers (wmv/mkv/mov).
+# Globbing only "*.mp4" silently dropped 91 nursing videos. ffmpeg decodes
+# all of these directly, so the downstream WAV pipeline is container-agnostic.
+_VIDEO_EXTS: frozenset[str] = frozenset(
+    {".mp4", ".mkv", ".wmv", ".mov", ".m4v", ".webm", ".avi"}
+)
+
+
+def _iter_video_files(src_video_dir: Path) -> list[Path]:
+    """Return sorted video files under a directory, filtered by extension.
+
+    Args:
+        src_video_dir: Directory to scan (non-recursive).
+
+    Returns:
+        Sorted list of files whose suffix is in ``_VIDEO_EXTS`` (case-insensitive).
+    """
+    return sorted(
+        p
+        for p in src_video_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in _VIDEO_EXTS
+    )
+
 # Minimum required columns — real Takeout export (defect-4 fix: drop absent URL column)
 _VIDEO_CSV_REQUIRED = {
     "동영상 ID",
@@ -326,7 +349,7 @@ def assemble_channel_work_dir(
         return work_dir
 
     takeout_dir_resolved = takeout_dir.resolve()
-    for mp4 in src_video_dir.glob("*.mp4"):
+    for mp4 in _iter_video_files(src_video_dir):
         dest = video_dir / mp4.name
         if dest.exists() or dest.is_symlink():
             continue
@@ -510,7 +533,7 @@ def ingest_takeout(
     unmapped_mp4_entries: list[dict] = []
 
     if src_video_dir.exists():
-        for mp4 in sorted(src_video_dir.glob("*.mp4")):
+        for mp4 in _iter_video_files(src_video_dir):
             decision = decide_mapping(mp4, video_list)
             mp4_video_id_map[mp4.name] = decision.video_id
             if decision.confidence == "high":
