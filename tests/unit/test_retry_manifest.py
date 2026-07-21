@@ -349,3 +349,116 @@ def test_retry_manifest_entry_both_none_raises() -> None:
             last_attempt_at=NOW,
             attempt_count=1,
         )
+
+
+# ---------------------------------------------------------------------------
+# P2-b (0.7.2 fix): deterministic failures must not burn the retry budget
+# ---------------------------------------------------------------------------
+
+
+def _make_entry_class(failure_class: str, attempt_count: int = 1):
+    from tube_scout.models.content import RetryManifestEntry
+
+    return RetryManifestEntry(
+        video_id="abc123def45",
+        mp4_filename=None,
+        title="corrupt clip",
+        failed_stage="asr",
+        failure_reason="audio_decode_failed: ffmpeg failed (exit 234)",
+        last_attempt_at=NOW,
+        attempt_count=attempt_count,
+        failure_class=failure_class,
+    )
+
+
+def test_classify_failure_reason_audio_decode_is_deterministic() -> None:
+    from tube_scout.services.retry_manifest import classify_failure_reason
+
+    assert (
+        classify_failure_reason("audio_decode_failed: ffmpeg failed (exit 234)")
+        == "deterministic"
+    )
+    assert classify_failure_reason("model_loading_failed") == "transient"
+
+
+def test_select_retry_targets_excludes_deterministic_after_one_attempt() -> None:
+    from tube_scout.services.retry_manifest import RetryManifest, select_retry_targets
+
+    manifest = RetryManifest(
+        schema_version=2,
+        alias="nursing",
+        updated_at=NOW,
+        entries=[_make_entry_class("deterministic", attempt_count=1)],
+    )
+    # max_attempts=5 would keep a transient entry, but deterministic caps at 1.
+    assert select_retry_targets(manifest, max_attempts=5) == []
+
+
+def test_select_retry_targets_keeps_transient_below_max() -> None:
+    from tube_scout.services.retry_manifest import RetryManifest, select_retry_targets
+
+    manifest = RetryManifest(
+        schema_version=2,
+        alias="nursing",
+        updated_at=NOW,
+        entries=[_make_entry_class("transient", attempt_count=1)],
+    )
+    assert select_retry_targets(manifest, max_attempts=5) == ["abc123def45"]
+
+
+def test_add_or_update_stamps_failure_class_from_reason(tmp_path: Path) -> None:
+    from tube_scout.models.content import FailureEntry
+    from tube_scout.services.retry_manifest import RetryManifest, add_or_update_failures
+
+    manifest = RetryManifest(schema_version=2, alias="nursing", updated_at=NOW, entries=[])
+    add_or_update_failures(
+        manifest,
+        [
+            FailureEntry(
+                video_id="RF-3mYejams",
+                title="해부학 2주차",
+                failed_stage="fingerprint",
+                failure_reason="audio_decode_failed: ffmpeg failed (exit 234)",
+                attempted_at=NOW,
+            )
+        ],
+        now=NOW,
+    )
+    assert manifest.entries[0].failure_class == "deterministic"
+
+
+def test_manifest_roundtrip_preserves_failure_class() -> None:
+    from tube_scout.services.retry_manifest import RetryManifest
+
+    manifest = RetryManifest(
+        schema_version=2,
+        alias="nursing",
+        updated_at=NOW,
+        entries=[_make_entry_class("deterministic")],
+    )
+    restored = RetryManifest.from_dict(manifest.to_dict())
+    assert restored.entries[0].failure_class == "deterministic"
+
+
+def test_manifest_from_dict_defaults_failure_class_transient() -> None:
+    """Pre-0.7.2 manifests lack failure_class → default transient (5x retry)."""
+    from tube_scout.services.retry_manifest import RetryManifest
+
+    data = {
+        "schema_version": 2,
+        "alias": "nursing",
+        "updated_at": NOW.isoformat(),
+        "entries": [
+            {
+                "video_id": "abc123def45",
+                "mp4_filename": None,
+                "title": "old entry",
+                "failed_stage": "asr",
+                "failure_reason": "model_loading_failed",
+                "last_attempt_at": NOW.isoformat(),
+                "attempt_count": 2,
+            }
+        ],
+    }
+    restored = RetryManifest.from_dict(data)
+    assert restored.entries[0].failure_class == "transient"

@@ -527,6 +527,10 @@ class RetryManifestEntry(BaseModel):
         failure_reason: Failure cause token.
         last_attempt_at: UTC timestamp of the last attempt.
         attempt_count: Per-stage independent attempt counter (minimum 1).
+        failure_class: Retry policy class. "deterministic" failures (e.g. a
+            corrupt source that fails to decode) are not retried repeatedly;
+            "transient" failures exhaust the normal attempt budget. Defaults to
+            "transient" for backward compatibility with pre-0.7.2 manifests.
     """
 
     video_id: str | None
@@ -543,6 +547,7 @@ class RetryManifestEntry(BaseModel):
     failure_reason: str
     last_attempt_at: datetime
     attempt_count: int = Field(..., ge=1)
+    failure_class: Literal["transient", "deterministic"] = "transient"
 
     @model_validator(mode="after")
     def _pk_at_least_one_id(self) -> "RetryManifestEntry":

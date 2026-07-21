@@ -136,3 +136,54 @@ def test_extract_raises_on_ffmpeg_failure(tmp_path: Path) -> None:
     with patch("subprocess.run", return_value=fail_result):
         with pytest.raises(RuntimeError, match="ffmpeg"):
             extract_wav_16k_mono(FIXTURE_MP4, wav_path)
+
+
+# ---------------------------------------------------------------------------
+# P2-a (0.7.2 fix): lenient decode fallback recovers partial/corrupt input
+# ---------------------------------------------------------------------------
+
+def test_extract_lenient_fallback_recovers_after_strict_failure(tmp_path: Path) -> None:
+    """When strict ffmpeg fails, a lenient retry (+discardcorrupt) must run.
+
+    Handoff ecoinfonix P2-a: corrupt originals failed with exit 234 and were
+    discarded wholesale. A tolerant second pass recovers the readable span.
+    """
+    from tube_scout.services import audio_extract
+
+    wav_path = tmp_path / "out.wav"
+
+    strict = MagicMock(spec=subprocess.CompletedProcess)
+    strict.returncode = 234
+    strict.stderr = "Invalid data found when processing input"
+    lenient_ok = MagicMock(spec=subprocess.CompletedProcess)
+    lenient_ok.returncode = 0
+    lenient_ok.stderr = ""
+
+    calls: list = []
+
+    def side_effect(cmd, **kwargs):
+        calls.append(cmd)
+        return strict if len(calls) == 1 else lenient_ok
+
+    with patch("subprocess.run", side_effect=side_effect):
+        result = audio_extract.extract_wav_16k_mono(FIXTURE_MP4, wav_path)
+
+    assert result == wav_path
+    assert len(calls) == 2, "strict attempt must be followed by one lenient retry"
+    second = [str(a) for a in calls[1]]
+    assert "+discardcorrupt" in second, "lenient retry must pass -fflags +discardcorrupt"
+    assert "ignore_err" in second, "lenient retry must pass -err_detect ignore_err"
+
+
+def test_extract_raises_when_lenient_also_fails(tmp_path: Path) -> None:
+    """If both strict and lenient decode fail, RuntimeError is raised."""
+    from tube_scout.services import audio_extract
+
+    wav_path = tmp_path / "out.wav"
+    fail = MagicMock(spec=subprocess.CompletedProcess)
+    fail.returncode = 234
+    fail.stderr = "Invalid data found"
+
+    with patch("subprocess.run", return_value=fail):
+        with pytest.raises(RuntimeError, match="ffmpeg"):
+            audio_extract.extract_wav_16k_mono(FIXTURE_MP4, wav_path)

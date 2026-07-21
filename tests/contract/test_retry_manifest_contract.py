@@ -98,7 +98,7 @@ def test_contract_entry_field_set_complete(tmp_path: Path) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     assert len(data["entries"]) == 1
     row = data["entries"][0]
-    required = {"video_id", "mp4_filename", "title", "failed_stage", "failure_reason", "last_attempt_at", "attempt_count"}
+    required = {"video_id", "mp4_filename", "title", "failed_stage", "failure_reason", "last_attempt_at", "attempt_count", "failure_class"}
     assert required == set(row.keys()), f"Entry fields mismatch: {set(row.keys())}"
 
 

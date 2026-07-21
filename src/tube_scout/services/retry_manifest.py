@@ -12,6 +12,7 @@ import os
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from tube_scout.models.content import (
     FailureEntry,
@@ -61,6 +62,7 @@ class RetryManifest:
                     "failure_reason": e.failure_reason,
                     "last_attempt_at": e.last_attempt_at.isoformat(),
                     "attempt_count": e.attempt_count,
+                    "failure_class": e.failure_class,
                 }
                 for e in self.entries
             ],
@@ -119,6 +121,7 @@ class RetryManifest:
                         failure_reason=e.get("failure_reason", ""),
                         last_attempt_at=datetime.fromisoformat(e["last_attempt_at"]),
                         attempt_count=e.get("attempt_count", 1),
+                        failure_class=e.get("failure_class", "transient"),
                     )
                 )
 
@@ -132,6 +135,31 @@ class RetryManifest:
 
 def _pk(entry: RetryManifestEntry) -> tuple[str | None, str | None, str]:
     return (entry.video_id, entry.mp4_filename, entry.failed_stage)
+
+
+# P2-b (0.7.2): failure reason tokens whose outcome is invariant to retry —
+# retrying a corrupt source decode wastes GPU/I/O since the source never
+# changes. Such entries are capped at a single attempt.
+_DETERMINISTIC_REASON_TOKENS: tuple[str, ...] = ("audio_decode_failed",)
+
+
+def classify_failure_reason(failure_reason: str) -> Literal["transient", "deterministic"]:
+    """Classify a failure reason as transient or deterministic.
+
+    Deterministic failures are source-invariant (e.g. a corrupt original that
+    ffmpeg cannot decode) and are excluded from repeated automated retries.
+
+    Args:
+        failure_reason: Failure cause token as recorded on the manifest entry.
+
+    Returns:
+        "deterministic" if the reason matches a known source-invariant token,
+        else "transient".
+    """
+    reason = failure_reason.lower()
+    if any(tok in reason for tok in _DETERMINISTIC_REASON_TOKENS):
+        return "deterministic"
+    return "transient"
 
 
 def load_manifest(
@@ -297,6 +325,8 @@ def add_or_update_failures(
 
         pk = (failure.video_id if failure.video_id else None, mp4_filename, stage)
 
+        failure_class = classify_failure_reason(failure.failure_reason)
+
         if pk in existing:
             old = existing[pk]
             existing[pk] = RetryManifestEntry(
@@ -307,6 +337,7 @@ def add_or_update_failures(
                 failure_reason=failure.failure_reason,
                 last_attempt_at=now,
                 attempt_count=old.attempt_count + 1,
+                failure_class=failure_class,
             )
         else:
             existing[pk] = RetryManifestEntry(
@@ -317,6 +348,7 @@ def add_or_update_failures(
                 failure_reason=failure.failure_reason,
                 last_attempt_at=now,
                 attempt_count=1,
+                failure_class=failure_class,
             )
             added += 1
 
@@ -459,8 +491,11 @@ def select_retry_targets(
 ) -> list[str | None]:
     """Return video_ids eligible for automated retry.
 
-    Excludes entries where attempt_count >= max_attempts (operator must intervene).
-    Each (video_id, mp4_filename, stage) triple is evaluated independently.
+    Excludes entries where attempt_count >= the effective attempt cap
+    (operator must intervene). The cap is ``max_attempts`` for transient
+    failures and 1 for deterministic ones (source-invariant, e.g. a corrupt
+    original — retrying cannot change the outcome). Each (video_id,
+    mp4_filename, stage) triple is evaluated independently.
     Expired entries (attempt_count >= max_attempts) are written to overflow_path
     as a JSON manifest for operator review (ADV-54).
 
@@ -476,7 +511,10 @@ def select_retry_targets(
     result = []
     expired: list[RetryManifestEntry] = []
     for e in manifest.entries:
-        if e.attempt_count >= max_attempts:
+        # P2-b: deterministic failures (corrupt source) are capped at one
+        # attempt — retrying cannot change the outcome.
+        effective_cap = 1 if e.failure_class == "deterministic" else max_attempts
+        if e.attempt_count >= effective_cap:
             expired.append(e)
             continue
         if stage is not None and e.failed_stage != stage:
