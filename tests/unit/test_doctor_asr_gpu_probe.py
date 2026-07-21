@@ -22,6 +22,21 @@ def test_asr_gpu_probe_source_forces_cuda_model_load() -> None:
     assert "device='cuda'" in _ASR_GPU_PROBE_SRC
 
 
+def test_asr_gpu_probe_source_forces_inference_not_just_model_load() -> None:
+    """The probe must run a real inference, not merely construct the model.
+
+    CTranslate2 defers the cuBLAS/cuDNN dlopen from ``WhisperModel.__init__``
+    to the first ``encode()``. A probe that only constructs the model
+    false-PASSes outside ``.#gpu`` (verified on RTX 2070, 2026-07-21): the
+    model loads while a subsequent ``transcribe`` raises
+    ``libcublas.so.12 not found``. The source must therefore force one tiny
+    inference so the probe predicts actual ASR behavior.
+    """
+    from tube_scout.cli.doctor import _ASR_GPU_PROBE_SRC
+
+    assert "transcribe" in _ASR_GPU_PROBE_SRC
+
+
 def test_asr_gpu_probe_fails_on_cublas_dlopen_error(tmp_path: Path) -> None:
     """A cuBLAS dlopen failure must map to FAIL with GPU-devShell guidance."""
     from tube_scout.cli import doctor

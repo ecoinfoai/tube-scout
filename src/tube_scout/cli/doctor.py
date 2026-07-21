@@ -306,8 +306,15 @@ _ASR_GPU_PROBE_SRC = (
     "dc = ctranslate2.get_cuda_device_count()\n"
     "cts = ctranslate2.get_supported_compute_types('cuda') if dc > 0 else []\n"
     "if dc > 0:\n"
+    "    import numpy as np\n"
     "    from faster_whisper import WhisperModel\n"
-    "    WhisperModel('tiny', device='cuda', compute_type='int8')\n"
+    "    m = WhisperModel('tiny', device='cuda', compute_type='int8')\n"
+    # WhisperModel.__init__ does NOT dlopen cuBLAS/cuDNN — CTranslate2 defers
+    # that to the first encode(). Constructing the model alone therefore
+    # false-PASSes outside .#gpu (verified RTX 2070, 2026-07-21). Force one
+    # tiny inference on 1s of silence so the probe fails here, not days later
+    # in ingest, when libcublas is unresolvable (handoff ecoinfonix P3-a).
+    "    list(m.transcribe(np.zeros(16000, dtype=np.float32))[0])\n"
     "print(dc, *cts)\n"
 )
 
