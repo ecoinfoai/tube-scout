@@ -2789,6 +2789,49 @@ def collect_audio_extract_command(
         raise typer.Exit(code=5)
 
 
+def _preflight_gpu_libraries(preset: str | None) -> None:
+    """Fail fast when a GPU ASR preset lacks resolvable CUDA libraries.
+
+    A GPU preset (device='cuda') run outside the ``.#gpu`` devShell decodes
+    audio fingerprints fine but silently produces zero transcripts, because
+    faster-whisper cannot dlopen ``libcublas.so.12``. Abort at the CLI boundary
+    with an actionable message instead of burning days of ASR-less work
+    (handoff ecoinfonix P3-b; CLAUDE.md §4 fail-fast at boundaries).
+
+    Args:
+        preset: The ``--preset`` value, or None (resolved via env/auto-detect).
+
+    Raises:
+        typer.Exit: code 1 when the resolved preset targets CUDA but the CUDA
+            libraries are not resolvable on LD_LIBRARY_PATH.
+    """
+    from tube_scout.cli.doctor import _PASS, _check_ld_library_path
+    from tube_scout.services.asr import PRESET_TABLE, resolve_preset
+
+    try:
+        resolution = resolve_preset(preset)
+    except ValueError:
+        # Invalid preset name — let the downstream ingest path surface the
+        # canonical "Unknown ASR preset" error rather than masking it here.
+        return
+
+    if PRESET_TABLE.get(resolution.preset_name, {}).get("device") != "cuda":
+        return
+
+    if _check_ld_library_path().status == _PASS:
+        return
+
+    console.print(
+        "[red]Error: CUDA libraries not resolvable "
+        "(libcublas.so.12 not found on LD_LIBRARY_PATH), but ASR preset "
+        f"'{resolution.preset_name}' targets the GPU.[/red]\n"
+        "Run inside the GPU devShell:\n"
+        "  nix develop .#gpu --command uv run tube-scout collect ingest ...\n"
+        "Or force CPU ASR with:  --preset cpu"
+    )
+    raise typer.Exit(code=1)
+
+
 def collect_ingest_command(
     takeout_dir: str = typer.Option(
         ...,
@@ -2904,6 +2947,11 @@ def collect_ingest_command(
             f"does not exist.[/red]"
         )
         raise typer.Exit(code=1)
+
+    # P3-b: a GPU preset without resolvable CUDA libs silently yields zero
+    # transcripts. Dry-run performs no ASR, so the gate only applies otherwise.
+    if not dry_run:
+        _preflight_gpu_libraries(preset)
 
     audit = AuditWriter(work_root / alias)
 

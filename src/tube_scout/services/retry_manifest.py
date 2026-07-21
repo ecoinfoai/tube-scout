@@ -143,7 +143,9 @@ def _pk(entry: RetryManifestEntry) -> tuple[str | None, str | None, str]:
 _DETERMINISTIC_REASON_TOKENS: tuple[str, ...] = ("audio_decode_failed",)
 
 
-def classify_failure_reason(failure_reason: str) -> Literal["transient", "deterministic"]:
+def classify_failure_reason(
+    failure_reason: str,
+) -> Literal["transient", "deterministic"]:
     """Classify a failure reason as transient or deterministic.
 
     Deterministic failures are source-invariant (e.g. a corrupt original that

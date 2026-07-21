@@ -296,21 +296,39 @@ def _probe_isolated_venv_version(
     )
 
 
+# P3-a (0.7.2): device enumeration alone is a false-PASS — ctranslate2 can
+# report a CUDA device while faster-whisper still fails to dlopen libcublas
+# outside the GPU devShell, silently producing zero transcripts. Force a real
+# cuBLAS/cuDNN load so this probe predicts actual ASR behavior (handoff
+# ecoinfonix P3-a; CLAUDE.md Consistency Invariant §1 / audit v3 F-1 class).
+_ASR_GPU_PROBE_SRC = (
+    "import ctranslate2\n"
+    "dc = ctranslate2.get_cuda_device_count()\n"
+    "cts = ctranslate2.get_supported_compute_types('cuda') if dc > 0 else []\n"
+    "if dc > 0:\n"
+    "    from faster_whisper import WhisperModel\n"
+    "    WhisperModel('tiny', device='cuda', compute_type='int8')\n"
+    "print(dc, *cts)\n"
+)
+
+
 def _probe_asr_venv_gpu() -> _CheckResult:
-    """Probe functional CUDA visibility from inside the ASR isolated venv.
+    """Probe functional CUDA usability from inside the ASR isolated venv.
 
     Spec 020 follow-up: ``ASR venv`` row only proves that
     ``ctranslate2`` / ``faster-whisper`` import successfully. This probe
-    additionally confirms that the GPU is reachable by the same
-    interpreter that will actually run ASR. Runs a one-line python in
-    ``~/.cache/tube-scout/venvs/asr/bin/python`` to avoid leaking
-    heavy ML imports into the main venv (spec 020 F-3).
+    additionally confirms that the GPU is *usable* by the same
+    interpreter that will actually run ASR — it loads a ``tiny`` model on
+    ``device='cuda'`` to force the cuBLAS/cuDNN dlopen rather than merely
+    enumerating devices (handoff P3-a). Runs a one-shot python in
+    ``~/.cache/tube-scout/venvs/asr/bin/python`` to avoid leaking heavy
+    ML imports into the main venv (spec 020 F-3).
 
     Returns:
-        ``_CheckResult`` with label ``"ASR venv GPU"``. PASS when
-        ``ctranslate2.get_cuda_device_count() > 0``; WARN when 0
-        (CPU-only fallback); FAIL on import error, timeout, or
-        unparseable stdout.
+        ``_CheckResult`` with label ``"ASR venv GPU"``. PASS when a CUDA
+        device is visible and the model loads on it; WARN when 0 devices
+        (CPU-only fallback); FAIL on import/dlopen error (with ``.#gpu``
+        guidance), timeout, or unparseable stdout.
     """
     from pathlib import Path  # noqa: PLC0415
 
@@ -326,18 +344,12 @@ def _probe_asr_venv_gpu() -> _CheckResult:
         )
     python_bin = vp / "bin" / "python"
 
-    probe_src = (
-        "import ctranslate2;"
-        "dc = ctranslate2.get_cuda_device_count();"
-        "cts = ctranslate2.get_supported_compute_types('cuda') if dc > 0 else [];"
-        "print(dc, *cts)"
-    )
     try:
         result = subprocess.run(
-            [str(python_bin), "-c", probe_src],
+            [str(python_bin), "-c", _ASR_GPU_PROBE_SRC],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=30,
         )
     except subprocess.TimeoutExpired:
         return _CheckResult(label, _WARN, "probe timeout", f"venv={vp}")
@@ -350,7 +362,11 @@ def _probe_asr_venv_gpu() -> _CheckResult:
         return _CheckResult(
             label,
             _FAIL,
-            f"ctranslate2 import error: {stderr_tail[:200]}",
+            (
+                f"GPU model load failed (import or cuBLAS/cuDNN dlopen): "
+                f"{stderr_tail[:160]} — run inside the GPU devShell "
+                "(`nix develop .#gpu`) so LD_LIBRARY_PATH resolves the CUDA libs"
+            ),
             result.stderr.strip()[:500],
         )
 
