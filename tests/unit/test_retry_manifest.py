@@ -381,6 +381,23 @@ def test_classify_failure_reason_audio_decode_is_deterministic() -> None:
     assert classify_failure_reason("model_loading_failed") == "transient"
 
 
+def test_classify_audio_too_short_for_fingerprint_is_deterministic() -> None:
+    """A truncated source yielding <30s audio never clears the fingerprint
+    minimum on retry — source-invariant, so it must be deterministic (P2-b).
+
+    Observed on real data: RF-3mYejams decodes to 24s (partial/truncated
+    original) and fails fingerprint with "minimum 30s required", which would
+    otherwise burn 5 retries.
+    """
+    from tube_scout.services.retry_manifest import classify_failure_reason
+
+    reason = (
+        "Audio /data/nursing/tmp_wav/RF-3mYejams.wav is 24s; "
+        "minimum 30s required for fingerprint."
+    )
+    assert classify_failure_reason(reason) == "deterministic"
+
+
 def test_select_retry_targets_excludes_deterministic_after_one_attempt() -> None:
     from tube_scout.services.retry_manifest import RetryManifest, select_retry_targets
 

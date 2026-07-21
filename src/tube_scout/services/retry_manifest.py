@@ -139,8 +139,14 @@ def _pk(entry: RetryManifestEntry) -> tuple[str | None, str | None, str]:
 
 # P2-b (0.7.2): failure reason tokens whose outcome is invariant to retry —
 # retrying a corrupt source decode wastes GPU/I/O since the source never
-# changes. Such entries are capped at a single attempt.
-_DETERMINISTIC_REASON_TOKENS: tuple[str, ...] = ("audio_decode_failed",)
+# changes. Such entries are capped at a single attempt. "required for
+# fingerprint" covers a truncated original whose decoded audio is below the
+# fingerprint minimum duration — re-decoding the same source never lengthens
+# it (observed on real data: RF-3mYejams decodes to 24s < 30s).
+_DETERMINISTIC_REASON_TOKENS: tuple[str, ...] = (
+    "audio_decode_failed",
+    "required for fingerprint",
+)
 
 
 def classify_failure_reason(
